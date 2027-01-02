@@ -1,21 +1,40 @@
 import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
+  type AuthSessionState,
   EnvironmentId,
+  ThreadId,
+  WS_METHODS,
   type GitActionProgressEvent,
   type GitRunStackedActionResult,
+  type ParallelEditSnapshot,
   type VcsListRefsInput,
   type VcsStatusResult,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
-import type * as EnvironmentRegistry from "../connection/registry.ts";
-import type * as Persistence from "../platform/persistence.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
+import * as Persistence from "../platform/persistence.ts";
+import type * as RpcSession from "../rpc/session.ts";
 import type { AtomCommandResult } from "./runtime.ts";
-import { readRefExists, resolveQuickAction } from "./vcs.ts";
+import { createVcsEnvironmentAtoms, readRefExists, resolveQuickAction } from "./vcs.ts";
 import {
   applyVcsActionProgressEvent,
   beginVcsActionState,
@@ -414,4 +433,160 @@ describe("resolveQuickAction", () => {
       ),
     ).toEqual(commit);
   });
+});
+
+describe("createVcsEnvironmentAtoms parallelEdits visibility", () => {
+  it.live(
+    "unsubscribes subscribeParallelEdits while hidden and resubscribes when visible again",
+    () =>
+      Effect.gen(function* () {
+        let visible = true;
+        const listeners = new Set<(next: boolean) => void>();
+        const setVisible = (next: boolean) => {
+          visible = next;
+          for (const listener of listeners) listener(next);
+        };
+        const visibility: ConnectionWakeups.ClientVisibilitySource = {
+          current: () => visible,
+          onChange: (listener) => {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+        };
+
+        const subscriptions = yield* Queue.unbounded<{
+          readonly items: Queue.Queue<ParallelEditSnapshot>;
+          readonly stopped: Deferred.Deferred<void>;
+        }>();
+        const connectionState: SupervisorConnectionState = {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          attempt: 1,
+          generation: 1,
+        };
+        const stateRef = yield* SubscriptionRef.make(connectionState);
+        const target = new PrimaryConnectionTarget({
+          environmentId,
+          label: "Local",
+          httpBaseUrl: "http://127.0.0.1:4321",
+          wsBaseUrl: "ws://127.0.0.1:4321",
+        });
+        const authSessionState: AuthSessionState = {
+          authenticated: true,
+          auth: {
+            policy: "desktop-managed-local",
+            bootstrapMethods: [],
+            sessionMethods: [],
+            sessionCookieName: "t3-session",
+          },
+          scopes: [AuthOrchestrationReadScope, AuthFilesystemReadScope],
+        };
+        const rpcSession = {
+          transport: "noise",
+          closed: Effect.never,
+          authSessionState,
+          client: {
+            [WS_METHODS.subscribeParallelEdits]: () =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const items = yield* Queue.unbounded<ParallelEditSnapshot>();
+                  const stopped = yield* Deferred.make<void>();
+                  yield* Effect.addFinalizer(() => Deferred.succeed(stopped, undefined));
+                  yield* Queue.offer(subscriptions, { items, stopped });
+                  return Stream.fromQueue(items);
+                }),
+              ),
+          },
+        } as unknown as RpcSession.RpcSession;
+        const preparedRef = yield* SubscriptionRef.make(
+          Option.some({
+            environmentId,
+            label: "Local",
+            httpBaseUrl: target.httpBaseUrl,
+            socketUrl: `${target.wsBaseUrl}/ws`,
+            httpAuthorization: { _tag: "Bearer", token: "test-token" },
+            target,
+            transport: "noise",
+          } as unknown as PreparedConnection),
+        );
+        const sessionRef = yield* SubscriptionRef.make(Option.some(rpcSession));
+        const supervisor = {
+          target,
+          state: stateRef,
+          prepared: preparedRef,
+          session: sessionRef,
+        } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+
+        const registryService = EnvironmentRegistry.EnvironmentRegistry.of({
+          run: (_id, effect) =>
+            Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          followStream: (_id, stream) =>
+            Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          runStream: (_id, stream) =>
+            Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          stateChanges: () => SubscriptionRef.changes(stateRef),
+        } as Pick<
+          EnvironmentRegistry.EnvironmentRegistry["Service"],
+          "run" | "followStream" | "runStream" | "stateChanges"
+        > as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const runtimeLayer = Layer.mergeAll(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registryService),
+          Layer.succeed(
+            Persistence.EnvironmentCacheStore,
+            {} as unknown as Persistence.EnvironmentCacheStore["Service"],
+          ),
+          Layer.succeed(ConnectionWakeups.ConnectionWakeups, {
+            changes: Stream.never,
+            visibility,
+          }),
+        );
+        const runtime = Atom.runtime(runtimeLayer);
+        const vcs = createVcsEnvironmentAtoms(runtime);
+        const registry = AtomRegistry.make();
+        const atom = vcs.parallelEdits({
+          environmentId,
+          input: { threadId: ThreadId.make("thread-1") },
+        });
+        const received = yield* Queue.unbounded<ParallelEditSnapshot | null>();
+        const unmount = registry.subscribe(
+          atom,
+          (value) => {
+            Queue.offerUnsafe(received, value);
+          },
+          { immediate: true },
+        );
+
+        const takeSnapshot = Effect.fnUntraced(function* () {
+          while (true) {
+            const next = yield* Queue.take(received);
+            if (next !== null) return next;
+          }
+        });
+
+        try {
+          const firstSub = yield* Queue.take(subscriptions);
+          yield* Queue.offer(firstSub.items, { limited: false, edits: [], detail: null });
+          const first = yield* takeSnapshot();
+          expect(first.limited).toBe(false);
+
+          setVisible(false);
+          yield* Deferred.await(firstSub.stopped);
+          expect(registry.get(atom)).toBeNull();
+
+          setVisible(true);
+          const secondSub = yield* Queue.take(subscriptions);
+          yield* Queue.offer(secondSub.items, { limited: true, edits: [], detail: null });
+          const second = yield* takeSnapshot();
+          expect(second.limited).toBe(true);
+        } finally {
+          unmount();
+          registry.dispose();
+        }
+      }),
+  );
 });

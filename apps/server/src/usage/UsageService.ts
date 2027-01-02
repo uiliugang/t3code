@@ -72,6 +72,7 @@ import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   hashCacheDiscriminator,
   listTranscriptFiles,
+  makeTranscriptDirectoryCache,
   readDirectoryVolumeId,
   readTranscriptRecords,
 } from "./usageTranscriptReader.ts";
@@ -108,7 +109,8 @@ const TRANSCRIPT_READ_CONCURRENCY = 2;
 const PERSIST_DEBOUNCE_MS = 2_000;
 const SUMMARY_CACHE_CAPACITY = 16;
 const PERSISTED_SUMMARY_LIMIT = 6;
-const SUMMARY_DISK_CACHE_FILE_NAME = "usage-summary-cache-v1.json";
+const SUMMARY_DISK_CACHE_FILE_NAME = "usage-summary-cache-v2.json";
+const MAX_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
 const FILE_ROLLUP_CONTEXT_LIMIT = 2;
 
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
@@ -146,16 +148,18 @@ const RatesCacheFile = Schema.Struct({
 const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesCacheFile));
 const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
 
+const DailySummary = Schema.Struct({
+  context: Schema.String,
+  summary: UsageSummary,
+  sessionsBySource: Schema.Array(Schema.Record(Schema.String, Schema.Array(Schema.Int))),
+});
+type DailySummary = typeof DailySummary.Type;
+
 const PersistedSummaryCacheFile = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
   contractVersion: Schema.Number,
   fingerprint: Schema.String,
-  entries: Schema.Array(
-    Schema.Struct({
-      key: Schema.String,
-      summary: UsageSummary,
-    }),
-  ),
+  entries: Schema.Array(DailySummary),
 });
 const decodePersistedSummaryCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PersistedSummaryCacheFile),
@@ -347,6 +351,7 @@ export const make = Effect.gen(function* () {
   const hostname = yield* HostProcess.Hostname;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
 
+  const readDirectory = makeTranscriptDirectoryCache();
   const fileCache: ScanCache = new Map();
   let fileCacheVersion = 0;
   let persistedFileCacheVersion = -1;
@@ -987,8 +992,7 @@ export const make = Effect.gen(function* () {
     }),
   );
 
-  interface PersistedSummaryEntry {
-    readonly summary: UsageSummary;
+  interface PersistedSummaryEntry extends DailySummary {
     readonly ratesVersion: number;
     readonly fileCacheVersion: number;
     readonly fromDisk?: boolean;
@@ -1088,51 +1092,54 @@ export const make = Effect.gen(function* () {
       .sort(([a], [b]) => a.localeCompare(b)),
   });
 
-  const persistedSummaryKey = (input: UsageSummaryInput, settings: ServerSettingsValue) =>
+  const usageEnvironment = hashCacheDiscriminator(
+    encodeUsageRecordKey([
+      hostId,
+      ...[...SAFE_USAGE_ENV_KEYS, "CURSOR_API_KEY"].map((key) => hostEnvironment[key]),
+    ]),
+  );
+  const dailySummaryContext = (input: UsageSummaryInput, settings: ServerSettingsValue) =>
     JSON.stringify([
+      usageEnvironment,
       input.timeZone,
-      input.sinceDay,
-      input.untilDay,
-      input.resolution ?? "day",
       input.modelFilter ?? null,
       persistedSummarySettings(settings),
     ]);
 
-  const rememberPersistedSummary = (
-    key: string,
-    summary: UsageSummary,
-    entryRatesVersion: number,
-    entryFileCacheVersion: number,
-  ) => {
-    if (persistedSummaries.has(key)) persistedSummaries.delete(key);
-    persistedSummaries.set(key, {
-      summary,
-      ratesVersion: entryRatesVersion,
-      fileCacheVersion: entryFileCacheVersion,
-    });
+  const matchesCurrentCache = (entry: PersistedSummaryEntry) =>
+    entry.fromDisk
+      ? !ratesFileUpdatedSinceBoot && !scanCacheChangedSinceBoot
+      : entry.ratesVersion === ratesVersion && entry.fileCacheVersion === fileCacheVersion;
+
+  const rememberPersistedSummary = (entry: PersistedSummaryEntry) => {
+    const key = JSON.stringify([entry.context, entry.summary.sinceDay, entry.summary.untilDay]);
+    if (entry.fromDisk && persistedSummaries.has(key)) return;
+    persistedSummaries.delete(key);
+    persistedSummaries.set(key, entry);
     if (persistedSummaries.size > PERSISTED_SUMMARY_LIMIT) {
       const oldest = persistedSummaries.keys().next().value;
       if (oldest !== undefined) persistedSummaries.delete(oldest);
     }
-    summaryCacheDirty = true;
+    if (!entry.fromDisk) summaryCacheDirty = true;
   };
 
   const ensurePersistedSummariesLoaded = yield* Effect.cached(
     Effect.gen(function* () {
+      const { size } = yield* statFingerprint(summaryCachePath);
+      if (size === 0 || size > MAX_SUMMARY_CACHE_BYTES) return;
       const raw = yield* fileSystem.readFileString(summaryCachePath);
       const saved = yield* decodePersistedSummaryCache(raw);
       if (saved.contractVersion !== USAGE_CONTRACT_VERSION) return;
       if (saved.fingerprint !== (yield* summaryFingerprint)) return;
       persistedFingerprint = saved.fingerprint;
-      for (const entry of saved.entries) {
-        if (!persistedSummaries.has(entry.key)) {
-          persistedSummaries.set(entry.key, {
-            summary: entry.summary,
-            ratesVersion: -1,
-            fileCacheVersion: -1,
-            fromDisk: true,
-          });
-        }
+      for (const entry of saved.entries.slice(-PERSISTED_SUMMARY_LIMIT)) {
+        if (entry.sessionsBySource.length !== entry.summary.sources.length) continue;
+        rememberPersistedSummary({
+          ...entry,
+          ratesVersion: -1,
+          fileCacheVersion: -1,
+          fromDisk: true,
+        });
       }
     }).pipe(Effect.ignoreCause),
   );
@@ -1144,7 +1151,7 @@ export const make = Effect.gen(function* () {
   // removed once idle for an hour, so a write in progress from another server survives.
   let supersededFilesRemoved = false;
   const removeSupersededCacheFiles = Effect.gen(function* () {
-    for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
+    for (const fileName of [...LEGACY_SCAN_CACHE_FILE_NAMES, "usage-summary-cache-v1.json"]) {
       yield* fileSystem.remove(path.join(config.stateDir, fileName)).pipe(Effect.ignore);
     }
     // Atomic writes share the state dir with settings saves; the idle threshold spares live ones.
@@ -1224,26 +1231,27 @@ export const make = Effect.gen(function* () {
         fingerprint !== undefined
       ) {
         summaryCacheDirty = false;
-        const matchingEntries: Array<{ readonly key: string; readonly summary: UsageSummary }> = [];
+        const matchingEntries: DailySummary[] = [];
         for (const [key, entry] of persistedSummaries) {
-          const matches = entry.fromDisk
-            ? !ratesFileUpdatedSinceBoot && !scanCacheChangedSinceBoot
-            : entry.ratesVersion === ratesVersion && entry.fileCacheVersion === fileCacheVersion;
-          if (matches) {
-            matchingEntries.push({ key, summary: entry.summary });
+          if (matchesCurrentCache(entry)) {
+            matchingEntries.push(entry);
           } else {
             persistedSummaries.delete(key);
           }
         }
         if (matchingEntries.length > 0) {
           const payload = {
-            version: 1 as const,
+            version: 2 as const,
             contractVersion: USAGE_CONTRACT_VERSION,
             fingerprint,
             entries: matchingEntries,
           };
           yield* encodePersistedSummaryCache(payload).pipe(
-            Effect.flatMap((contents) => writeCacheFile(summaryCachePath, contents)),
+            Effect.flatMap((contents) =>
+              Buffer.byteLength(contents) <= MAX_SUMMARY_CACHE_BYTES
+                ? writeCacheFile(summaryCachePath, contents)
+                : fileSystem.remove(summaryCachePath, { force: true }),
+            ),
             Effect.catchCause(() =>
               Effect.sync(() => {
                 summaryCacheDirty = true;
@@ -1337,24 +1345,6 @@ export const make = Effect.gen(function* () {
     readonly update?: { readonly entry: CachedFile; readonly replaces: CachedFile | undefined };
   }> {
     const cached = fileCache.get(filePath);
-    // Provider is part of the identity: if both providers were ever pointed
-    // at one directory, a hit parsed by the other parser must not be reused.
-    if (
-      cached &&
-      cached.size === size &&
-      cached.mtimeMs === mtimeMs &&
-      cached.provider === provider
-    ) {
-      return {
-        records:
-          cached.tailRecords.length === 0
-            ? cached.records
-            : [...cached.records, ...cached.tailRecords],
-        malformedRecords: cached.malformedRecords,
-        cached,
-      };
-    }
-
     // Only a strictly grown file may resume. Same size with a new mtime, or
     // a shrunken file, means rewritten content; re-parse it whole.
     const resumeFrom =
@@ -1503,6 +1493,8 @@ export const make = Effect.gen(function* () {
     source: TranscriptSource,
     windowStartMs: number,
     fromMemory: boolean,
+    startedAtMs: number,
+    reuseDirectories: boolean,
   ) {
     const { provider, format, dir, volumeId, transcriptDirs, fileName } = source;
     const identity = {
@@ -1531,7 +1523,10 @@ export const make = Effect.gen(function* () {
     if (fromMemory) return { ...identity, files: [] } satisfies ScannedDir;
     const listings = yield* Effect.forEach(presentRoots, ({ root }) =>
       Effect.promise(() =>
-        listTranscriptFiles(root, windowStartMs, fileName === undefined ? undefined : { fileName }),
+        listTranscriptFiles(root, windowStartMs, {
+          ...(fileName === undefined ? {} : { fileName }),
+          readDirectory: (dir) => readDirectory(dir, startedAtMs, reuseDirectories),
+        }),
       ),
     );
     const files = listings.flatMap((listing) => listing.files);
@@ -1550,14 +1545,34 @@ export const make = Effect.gen(function* () {
       signal,
       claude: new Map<string, UsageRecord>(),
     };
-    const read = yield* Effect.forEach(
-      files,
+    // Only schedule filesystem work for changed transcripts. Merge in walk order
+    // because the first copy of a shared session owns its usage.
+    const cachedFiles = files.map(({ path, size, mtimeMs }) => {
+      const cached = fileCache.get(path);
+      if (cached?.provider !== provider || cached.size !== size || cached.mtimeMs !== mtimeMs)
+        return undefined;
+      return {
+        path,
+        cached,
+        update: undefined,
+        failed: undefined,
+        records:
+          cached.tailRecords.length === 0
+            ? cached.records
+            : [...cached.records, ...cached.tailRecords],
+        malformedRecords: cached.malformedRecords,
+      };
+    });
+    const changed = yield* Effect.forEach(
+      files.filter((_, index) => cachedFiles[index] === undefined),
       (file) =>
         readFileRecords(file.path, file.size, file.mtimeMs, provider, format, scan).pipe(
           Effect.map((result) => ({ path: file.path, ...result })),
         ),
       { concurrency: TRANSCRIPT_READ_CONCURRENCY },
     );
+    let changedIndex = 0;
+    const read = cachedFiles.map((cached) => cached ?? changed[changedIndex++]!);
     const parsedFiles: ScannedFile[] = read.map(
       ({ path, records, malformedRecords, cached, update }) => {
         if (update === undefined) {
@@ -1746,6 +1761,8 @@ export const make = Effect.gen(function* () {
             dir,
             windowStartMs,
             transcriptsFromMemory || freshAt !== undefined,
+            startedAtMs,
+            (maxStaleMs ?? 0) > 0,
           );
         }),
         scans,
@@ -1846,46 +1863,42 @@ export const make = Effect.gen(function* () {
       });
     }
 
-    // On a restarted server before the large scan cache is parsed, answer a provisional daily
-    // read straight from the persisted summary snapshot (validated against scan/rates cache stat)
-    // and warm the raw caches in the background for the follow-up exact scan.
-    if (provisional && input.resolution !== "hour" && !scanCacheLoaded) {
-      yield* ensurePersistedSummariesLoaded;
-      const saved = persistedSummaries.get(persistedSummaryKey(input, settings))?.summary;
-      if (saved !== undefined && persistedFingerprint !== undefined) {
-        if (persistedFingerprint === (yield* summaryFingerprint)) {
-          const countedSources = new Set<string>();
-          for (const bucket of saved.buckets) {
-            countedSources.add(`${bucket.provider}\0${bucket.sourcePath ?? ""}`);
-          }
-          let markedRefreshing = false;
-          const markedSources = saved.sources.map((source) => {
-            const hasBuckets =
-              countedSources.has(
-                `${source.fingerprint.provider}\0${source.fingerprint.resolvedHomePath}`,
-              ) || countedSources.has(`${source.fingerprint.provider}\0`);
-            if (hasBuckets) {
-              markedRefreshing = true;
-              return { ...source, refreshing: true as const };
-            }
-            return source;
-          });
-          if (markedRefreshing) {
+    if (provisional && hourlyWindow === null) {
+      if (!scanCacheLoaded) yield* ensurePersistedSummariesLoaded;
+      const context = dailySummaryContext(input, settings);
+      // A rolling window may extend past the saved scan at midnight. Never guess at
+      // earlier history or stitch scans whose duplicate ownership could differ.
+      const candidates = [...persistedSummaries.values()].filter(
+        (entry) =>
+          entry.context === context &&
+          entry.summary.sinceDay <= input.sinceDay &&
+          entry.summary.untilDay >= input.sinceDay &&
+          matchesCurrentCache(entry),
+      );
+      const saved =
+        candidates.findLast((entry) => entry.summary.untilDay >= input.untilDay) ??
+        candidates.findLast(
+          ({ summary }) =>
+            summary.sinceDay < input.sinceDay &&
+            Date.parse(input.untilDay) - Date.parse(summary.untilDay) === 86_400_000,
+        );
+      if (
+        saved !== undefined &&
+        (!saved.fromDisk ||
+          (persistedFingerprint === (yield* summaryFingerprint) && matchesCurrentCache(saved)))
+      ) {
+        const sliced = sliceDailySummary(saved, input);
+        if (sliced !== undefined) {
+          if (!scanCacheLoaded) {
             yield* Effect.all([ensureScanCacheLoaded, loadSavedRates], { concurrency: 2 }).pipe(
               Effect.forkIn(serviceScope),
             );
-            const finishedAtMs = yield* Clock.currentTimeMillis;
-            // readAt stays the scan time: clients let the newest read win when two servers share a directory.
-            return {
-              summary: {
-                ...saved,
-                sources: markedSources,
-                scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
-                revision: saved.revision ?? computeUsageSummaryRevision(input, saved.buckets),
-              },
-              fromMemory: true,
-            };
           }
+          const finishedAtMs = yield* Clock.currentTimeMillis;
+          return {
+            summary: { ...sliced, scanDurationMs: Math.max(0, finishedAtMs - startedAtMs) },
+            fromMemory: true,
+          };
         }
       }
     }
@@ -1971,6 +1984,7 @@ export const make = Effect.gen(function* () {
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
     const sources: UsageSource[] = [];
+    const sessionsBySource: Array<Record<string, number[]>> = [];
     const isDaily = input.resolution !== "hour";
 
     // Deleted transcripts' saved usage still aggregates and deduplicates normally.
@@ -2284,9 +2298,25 @@ export const make = Effect.gen(function* () {
       let scannedFiles = 0;
       let skippedFiles = 0;
       let malformedRecords = 0;
-      // Distinct per source. Buckets carry per-cell session counts, but a
-      // session spans days and models, so clients total this figure instead.
-      const sessionIds = new Set<string>();
+      // A session can span days and models. Source-local ordinals let a subrange
+      // count it once without persisting raw session IDs.
+      const sessionIds = new Map<string, number>();
+      const dailySessions = new Map<string, Set<number>>();
+      const countSession = (id: string, day: string | null | undefined) => {
+        if (id.length === 0) return;
+        let ordinal = sessionIds.get(id);
+        if (ordinal === undefined) {
+          ordinal = sessionIds.size;
+          sessionIds.set(id, ordinal);
+        }
+        if (day == null || fromMemory) return;
+        let ids = dailySessions.get(day);
+        if (ids === undefined) {
+          ids = new Set();
+          dailySessions.set(day, ids);
+        }
+        ids.add(ordinal);
+      };
       let counted = false;
       let previousClaude: readonly UsageRecord[] = [];
 
@@ -2324,7 +2354,7 @@ export const make = Effect.gen(function* () {
           for (const bucket of rollup.buckets) {
             if (aggregator.addPreAggregated(bucket, dir)) {
               counted = true;
-              for (const sessionId of bucket.sessionIds) sessionIds.add(sessionId);
+              for (const sessionId of bucket.sessionIds) countSession(sessionId, bucket.day);
             }
           }
           continue;
@@ -2375,12 +2405,20 @@ export const make = Effect.gen(function* () {
           const sessionId = file.cached?.sessionId ?? record.sessionId;
           if (aggregator.add(usageRecord, dir, sessionId)) {
             counted = true;
-            if (sessionId.length > 0) sessionIds.add(sessionId);
+            countSession(
+              sessionId,
+              fromMemory ? undefined : rollupDayFormatter?.(usageRecord.timestampMs),
+            );
           }
         }
         if (provider === "claude") previousClaude = records;
       }
 
+      if (isDaily && !fromMemory) {
+        sessionsBySource.push(
+          Object.fromEntries([...dailySessions].map(([day, ids]) => [day, [...ids]])),
+        );
+      }
       const sourceMessage =
         message ?? (files === null ? "No transcript directory on this environment." : null);
       const sourceStatus: UsageSource["status"] =
@@ -2498,12 +2536,13 @@ export const make = Effect.gen(function* () {
         effectiveScannedAtMs,
       );
       if (isDaily) {
-        rememberPersistedSummary(
-          persistedSummaryKey(input, settings),
+        rememberPersistedSummary({
+          context: dailySummaryContext(input, settings),
           summary,
-          scanRatesVersion,
-          scanFileCacheVersion,
-        );
+          sessionsBySource,
+          ratesVersion: scanRatesVersion,
+          fileCacheVersion: scanFileCacheVersion,
+        });
       }
     }
 
@@ -2613,6 +2652,47 @@ export const make = Effect.gen(function* () {
     cachedRates: loadSavedRates.pipe(Effect.map(() => rates)),
   } as const;
 });
+
+function sliceDailySummary(
+  { summary, sessionsBySource }: DailySummary,
+  input: UsageSummaryInput,
+): UsageSummary | undefined {
+  const { sinceDay, untilDay } = input;
+  const includesDay = (day: string) => day >= sinceDay && day <= untilDay;
+  const buckets = summary.buckets.filter((bucket) => includesDay(bucket.day));
+  if (buckets.length === 0) return undefined;
+  const counted = new Set(
+    buckets.map((bucket) => `${bucket.provider}\0${bucket.sourcePath ?? ""}`),
+  );
+  const sources = summary.sources.map((source, index) => {
+    const { provider, resolvedHomePath } = source.fingerprint;
+    const refreshing =
+      counted.has(`${provider}\0${resolvedHomePath}`) || counted.has(`${provider}\0`);
+    const sessions = new Set<number>();
+    for (const [day, ids] of Object.entries(sessionsBySource[index]!)) {
+      if (includesDay(day)) for (const id of ids) sessions.add(id);
+    }
+    return {
+      ...source,
+      distinctSessions: sessions.size,
+      ...(refreshing ? { refreshing: true as const } : {}),
+    };
+  });
+  // Keep the original readAt: clients let the newest read win across shared directories.
+  return {
+    ...summary,
+    sinceDay,
+    untilDay,
+    buckets,
+    sources,
+    revision:
+      sinceDay === summary.sinceDay &&
+      untilDay === summary.untilDay &&
+      summary.revision !== undefined
+        ? summary.revision
+        : computeUsageSummaryRevision(input, buckets),
+  };
+}
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 

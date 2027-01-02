@@ -61,7 +61,7 @@ function compactMenuStatus(
 
   const parts: string[] = [];
   if (gitStatus.hasWorkingTreeChanges) {
-    const count = gitStatus.workingTree.files.length;
+    const count = gitStatus.workingTree.fileCount ?? gitStatus.workingTree.files.length;
     parts.push(
       t(count === 1 ? "{count} file changed" : "{count} files changed", {
         count,

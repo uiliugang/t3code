@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { UsageSource } from "@t3tools/contracts";
 
 import {
+  customUsageWindow,
   formatDateTimeShort,
   formatDayShort,
   formatHourShort,
@@ -132,4 +133,18 @@ describe("hourly usage formatting", () => {
     expect(window.sinceTime).toBe("2026-08-10T12:37:00.000Z");
     expect(window.untilTime).toBe("2026-08-11T12:37:00.000Z");
   });
+});
+
+it("validates inclusive calendar ranges without converting a single day to rolling hours", () => {
+  const today = "2028-03-30";
+  expect(customUsageWindow(today, today, today)).toMatchObject({
+    sinceDay: today,
+    untilDay: today,
+    resolution: "day",
+  });
+  expect(customUsageWindow("2028-01-01", today, today)).not.toBeNull();
+  expect(customUsageWindow("2027-12-31", today, today)).toBeNull();
+  expect(customUsageWindow("2028-02-30", today, today)).toBeNull();
+  expect(customUsageWindow(today, "2028-03-31", today)).toBeNull();
+  expect(customUsageWindow(today, "2028-03-29", today)).toBeNull();
 });

@@ -222,6 +222,49 @@ function isRoutineBotUpdate(
 export const pullRequestWatchChecksRunning = (watch: ThreadPullRequestWatch) =>
   watch.checksPending === true && watch.checksAwaitedSince == null;
 
+interface RemarkEvaluation {
+  readonly actionable: ReadonlyArray<PullRequestComment>;
+  readonly remarksThrough: string;
+  readonly remarkIds: ReadonlyArray<string>;
+  readonly reportedPreMergeFailures: ThreadPullRequestWatch["reportedPreMergeFailures"];
+}
+
+function evaluateRemarks(
+  watch: ThreadPullRequestWatch,
+  detail: Pick<PullRequestDetail, "viewer" | "author">,
+  remarks: ReadonlyArray<PullRequestComment> | null,
+): RemarkEvaluation {
+  const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
+  const through = Date.parse(watch.remarksThrough);
+  const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
+  // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
+  const fresh = (remarks ?? []).filter((remark) => {
+    const at = Date.parse(activeAt(remark));
+    return (
+      (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
+      remark.author?.login.toLowerCase() !== own
+    );
+  });
+  let reportedPreMergeFailures = watch.reportedPreMergeFailures;
+  const actionable = fresh.filter(
+    (remark) => !isRoutineBotUpdate(remark, watch.reportedPreMergeFailures),
+  );
+  for (const remark of actionable) {
+    if (remark.kind !== "issue-comment" || botLogin(remark) !== "coderabbitai") continue;
+    const digest = preMergeFailuresDigest(remark.body);
+    if (digest !== null) reportedPreMergeFailures = { remarkId: remark.id, digest };
+    else if (reportedPreMergeFailures?.remarkId === remark.id) reportedPreMergeFailures = undefined;
+  }
+  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
+  const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
+  const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
+  const remarkIds = [
+    ...(latest === through ? watch.remarkIds : []),
+    ...atLatest.map((remark) => remark.id),
+  ];
+  return { actionable, remarksThrough, remarkIds, reportedPreMergeFailures };
+}
+
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
   detail: Pick<
@@ -422,35 +465,12 @@ export function evaluatePullRequestWatch(
     checksPending = true;
   }
 
-  const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
-  const through = Date.parse(watch.remarksThrough);
-  const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
-  // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
-  const fresh = (remarks ?? []).filter((remark) => {
-    const at = Date.parse(activeAt(remark));
-    return (
-      (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
-      remark.author?.login.toLowerCase() !== own
-    );
-  });
-  let reportedPreMergeFailures = watch.reportedPreMergeFailures;
-  const actionable = fresh.filter(
-    (remark) => !isRoutineBotUpdate(remark, watch.reportedPreMergeFailures),
+  const { actionable, remarksThrough, remarkIds, reportedPreMergeFailures } = evaluateRemarks(
+    watch,
+    detail,
+    remarks,
   );
-  for (const remark of actionable) {
-    if (remark.kind !== "issue-comment" || botLogin(remark) !== "coderabbitai") continue;
-    const digest = preMergeFailuresDigest(remark.body);
-    if (digest !== null) reportedPreMergeFailures = { remarkId: remark.id, digest };
-    else if (reportedPreMergeFailures?.remarkId === remark.id) reportedPreMergeFailures = undefined;
-  }
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
-  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
-  const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
-  const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
-  const remarkIds = [
-    ...(latest === through ? watch.remarkIds : []),
-    ...atLatest.map((remark) => remark.id),
-  ];
 
   // A conflict or rebase a push did not resolve is news for the new head. One from before the watch
   // is news too: GitHub starts no pull_request workflows on a conflict, so no check would wake it.
@@ -516,6 +536,36 @@ export function evaluatePullRequestWatch(
       ...(checksExpected && { checksExpected }),
       ...(watch.until !== undefined && { until: watch.until }),
       ...(watch.autoMerge !== undefined && { autoMerge: watch.autoMerge }),
+    },
+    exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
+  };
+}
+
+/** Comments-only report for a fingerprint reread whose checks, head and mergeability did not move. */
+export function evaluatePullRequestWatchRemarks(
+  watch: ThreadPullRequestWatch,
+  detail: Pick<PullRequestDetail, "viewer" | "author">,
+  remarks: ReadonlyArray<PullRequestComment> | null,
+): PullRequestWatchReport {
+  const { actionable, remarksThrough, remarkIds, reportedPreMergeFailures } = evaluateRemarks(
+    watch,
+    detail,
+    remarks,
+  );
+  const changes: ReadonlyArray<PullRequestWatchChange> =
+    actionable.length > 0 ? [{ kind: "remarks", remarks: actionable }] : [];
+  const commentsOnly = changes.length > 0;
+  const wakes = watch.wakes + (commentsOnly ? 1 : 0);
+  const { reportedPreMergeFailures: _previous, ...rest } = watch;
+  return {
+    changes,
+    currentFailures: [],
+    next: {
+      ...rest,
+      remarksThrough,
+      remarkIds,
+      ...(reportedPreMergeFailures !== undefined && { reportedPreMergeFailures }),
+      wakes,
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };

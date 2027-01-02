@@ -361,7 +361,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { makeNoiseHttpBridge, serveLocalBotDiagnostics } from "./auth/noiseHttp.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
-import type * as Socket from "effect/socket/Socket";
+import * as Socket from "effect/socket/Socket";
 import { serveNoiseMedia } from "./auth/noiseMedia.ts";
 import * as ConnectNoise from "./auth/connectNoise.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -6069,6 +6069,26 @@ export const WS_RPC_SERVER_OPTIONS = {
   disableFatalDefects: true,
 } as const;
 
+// A malformed Noise record fails the reader with SocketReadError, which the RPC protocol treats
+// as a defect; report it as a close so the upgraded route finishes and releases its session.
+export function closeOnSocketReadError(socket: Socket.Socket): Socket.Socket {
+  return Socket.make({
+    reader: Effect.map(socket.reader, (reader) => ({
+      ...reader,
+      pull: reader.pull.pipe(
+        Effect.catchReason("SocketError", "SocketReadError", () =>
+          Effect.fail(
+            new Socket.SocketError({
+              reason: new Socket.SocketCloseError({ code: 1002 }),
+            }),
+          ),
+        ),
+      ),
+    })),
+    writer: socket.writer,
+  });
+}
+
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
@@ -6212,7 +6232,7 @@ export const layer = Layer.unwrap(
           Object.create(request, {
             headers: { value: {} },
             upgrade: {
-              value: Effect.succeed(withSocketHeartbeat(noiseSocket)),
+              value: Effect.succeed(withSocketHeartbeat(closeOnSocketReadError(noiseSocket))),
             },
           }),
         ),

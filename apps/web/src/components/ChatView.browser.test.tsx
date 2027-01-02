@@ -2292,7 +2292,7 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
     workspace,
   };
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  const readFileInputs: ProjectReadFileInput[] = [];
+  const openedFile = Promise.withResolvers<ProjectReadFileInput>();
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -2321,7 +2321,7 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
     return Stream.concat(Stream.succeed(event), Stream.never);
   });
   using _readFile = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) => {
-    readFileInputs.push(input);
+    if (input.relativePath.endsWith("index.vue")) openedFile.resolve(input);
     return Effect.succeed({
       path: `${input.cwd}/${input.relativePath}`,
       relativePath: input.relativePath,
@@ -2380,19 +2380,11 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
         "kept",
       ),
   );
-  await expect
-    .element(page.getByRole("combobox", { name: "Repository" }), { timeout: 5000 })
-    .toHaveValue(frontendId);
-  await vi.waitFor(
-    () =>
-      expect(readFileInputs).toContainEqual(
-        expect.objectContaining({
-          cwd: frontendRoot,
-          relativePath: "src/views/monitor/cabinet/index.vue",
-        }),
-      ),
-    { timeout: 5000 },
-  );
+  expect(await openedFile.promise).toMatchObject({
+    cwd: frontendRoot,
+    relativePath: "src/views/monitor/cabinet/index.vue",
+  });
+  await expect.element(page.getByRole("combobox", { name: "Repository" })).toHaveValue(frontendId);
 });
 
 it("shows the inherited-context divider on a warm-started child thread and opens its source", async () => {

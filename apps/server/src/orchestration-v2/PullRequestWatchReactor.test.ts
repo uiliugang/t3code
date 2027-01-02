@@ -3508,6 +3508,141 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
   );
 
   it.effect(
+    "rereads only remarks when a fingerprint is unchanged and detail when status or mergeability moves",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const { threadId, watch } = yield* createWatchedThread("fingerprint-remarks");
+        assert.isDefined(watch);
+        const projectId = ProjectId.make(`${threadId}-project`);
+        const base = Date.parse(watch.remarksThrough);
+        const at = (seconds: number) =>
+          DateTime.formatIso(DateTime.makeUnsafe(base + seconds * 1_000));
+        let status = "OPEN MERGEABLE sha1 SUCCESS:1";
+        let remarks = "0  0  0";
+        let fingerprintMergeability: "mergeable" | "conflicting" = "mergeable";
+        let detailMergeability: "mergeable" | "conflicting" = "mergeable";
+        let comments: ReadonlyArray<PullRequestComment> = [];
+        let detailReads = 0;
+        let activityReads = 0;
+        const mine = (input: { readonly projectId: ProjectId }) => input.projectId === projectId;
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                watchFingerprint: (input) =>
+                  Effect.succeed(
+                    mine(input)
+                      ? { status, remarks, mergeability: fingerprintMergeability }
+                      : { status: "steady", remarks: "" },
+                  ),
+                detail: (input) =>
+                  Effect.sync(() => {
+                    if (mine(input)) detailReads += 1;
+                    return {
+                      ...watchedPullRequestDetail({
+                        projectId: input.projectId,
+                        number: input.number,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      checks: [
+                        { name: "ci", status: "success" as const, description: null, url: null },
+                      ],
+                      mergeability: mine(input) ? detailMergeability : "mergeable",
+                    };
+                  }),
+                activity: (input) =>
+                  Effect.sync(() => {
+                    if (mine(input)) activityReads += 1;
+                    return {
+                      comments: mine(input) ? comments : [],
+                      commentCount: mine(input) ? comments.length : 0,
+                      commentsTruncated: false,
+                      reviewThreads: [],
+                      commits: [],
+                    };
+                  }),
+              }),
+            ),
+          ),
+        );
+        const summaries = Effect.map(
+          orchestrator.getThreadRecords(threadId, ["messages"]),
+          ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
+        );
+        const watchOf = Effect.map(
+          orchestrator.getThreadShell(threadId),
+          (thread) => thread?.pullRequests?.[0]?.watch,
+        );
+
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.deepEqual({ detailReads, activityReads }, { detailReads: 1, activityReads: 1 });
+        assert.deepEqual(yield* summaries, []);
+
+        // A remarks fingerprint change rereads only activity, advances the watermark, and wakes.
+        const comment: PullRequestComment = {
+          id: "review-1",
+          kind: "review-comment",
+          author: { login: "reviewer", name: null, avatarUrl: null },
+          body: "First review note.",
+          createdAt: at(3),
+          url: null,
+          path: "src/index.ts",
+          reviewState: null,
+        };
+        remarks = "1  0  0";
+        comments = [comment];
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.deepEqual({ detailReads, activityReads }, { detailReads: 1, activityReads: 2 });
+        assert.deepEqual(yield* summaries, ["#7: new comments"]);
+        assert.deepEqual(
+          {
+            remarksThrough: (yield* watchOf)?.remarksThrough,
+            remarkIds: (yield* watchOf)?.remarkIds,
+            wakes: (yield* watchOf)?.wakes,
+          },
+          { remarksThrough: at(3), remarkIds: ["review-1"], wakes: 1 },
+        );
+
+        // Past FINGERPRINT_REREAD_MS an unchanged fingerprint rereads activity and sees edits.
+        comments = [{ ...comment, editedAt: at(30), body: "Edited review note." }];
+        yield* TestClock.adjust("30 minutes");
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.deepEqual({ detailReads, activityReads }, { detailReads: 1, activityReads: 3 });
+        assert.deepEqual(yield* summaries, ["#7: new comments", "#7: new comments"]);
+        assert.deepEqual(
+          {
+            remarksThrough: (yield* watchOf)?.remarksThrough,
+            wakes: (yield* watchOf)?.wakes,
+          },
+          { remarksThrough: at(30), wakes: 2 },
+        );
+
+        // A status change still fetches detail immediately.
+        comments = [];
+        status = "OPEN MERGEABLE sha1 SUCCESS:2";
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.equal(detailReads, 2);
+        assert.equal(activityReads, 3);
+
+        // So does a mergeability change.
+        fingerprintMergeability = "conflicting";
+        detailMergeability = "conflicting";
+        yield* reactor.sweep;
+        yield* worker.drain();
+        assert.equal(detailReads, 3);
+        assert.include((yield* summaries).join("\n"), "merge conflict");
+      }),
+  );
+
+  it.effect(
     "skips redundant detail reads during transient unknown mergeability in fingerprint and reads once settled differently",
     () =>
       Effect.gen(function* () {

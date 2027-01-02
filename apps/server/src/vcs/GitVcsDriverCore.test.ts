@@ -2833,9 +2833,25 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     const movedWorktree = path.join(cwd, "moved checkout");
     yield* initRepoWithCommit(cwd);
     yield* git(cwd, ["branch", "feature"]);
-    const driver = yield* GitVcsDriver.GitVcsDriver;
+    yield* git(cwd, ["branch", "deleted"]);
+    const { spawner, release, fullReads } = yield* makeGatedFullRefsSpawner();
+    yield* Deferred.succeed(release, undefined);
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     const list = driver.listRefs({ cwd, refresh: true, query: "feature" });
     yield* list;
+
+    yield* git(cwd, ["branch", "-D", "deleted"]);
+    const missing = yield* driver.listRefs({
+      cwd,
+      refKind: "local",
+      query: "deleted",
+      checkLocalBranchOnly: true,
+    });
+    assert.isFalse(missing.localBranchExists);
+    const fallback = yield* driver.listRefs({ cwd, refresh: true });
+    assert.isFalse(fallback.refs.some((ref) => ref.name === "deleted"));
 
     yield* git(cwd, ["worktree", "add", worktree, "feature"]);
     assert.equal((yield* list).refs[0]?.worktreePath, worktree);
@@ -2852,8 +2868,20 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     );
     assert.equal((yield* driver.listRefs(newBranchQuery)).refs[0]?.worktreePath, worktree);
 
+    const readsBeforeCheck = fullReads();
+    const check = driver.listRefs({
+      cwd,
+      refKind: "local",
+      query: "made-outside",
+      checkLocalBranchOnly: true,
+    });
+    assert.isFalse((yield* check).localBranchExists);
     yield* git(cwd, ["branch", "made-outside"]);
+    const verified = yield* check;
+    assert.isTrue(verified.localBranchExists);
+    assert.deepStrictEqual(verified.refs, []);
     const madeOutside = yield* driver.listRefs({ cwd, refresh: true, query: "made-outside" });
+    assert.equal(fullReads(), readsBeforeCheck);
     assert.deepStrictEqual(
       madeOutside.refs.map((ref) => [ref.name, ref.worktreePath]),
       [["made-outside", null]],

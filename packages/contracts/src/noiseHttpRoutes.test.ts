@@ -2,6 +2,15 @@ import { expect, it } from "vite-plus/test";
 import { isNoiseHttpRoute } from "./noiseHttpRoutes.ts";
 
 it.each([
+  ["GET", "/api/connect/link-state", true],
+  ["POST", "/api/connect/link-state", false],
+  ["POST", "/api/connect/reachability", true],
+  ["POST", "/api/connect/preferences", true],
+  ["POST", "/api/connect/live-activity-preference", true],
+  ["POST", "/api/connect/unlink", true],
+  ["POST", "/api/connect/link-proof", false],
+  ["POST", "/api/connect/relay-config", false],
+  ["POST", "/api/connect/relays", false],
   ["POST", "/api/auth/connect-devices/approve", true],
   ["GET", "/api/auth/connect-devices/approve", false],
   ["POST", "/api/auth/websocket-ticket/media", false],

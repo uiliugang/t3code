@@ -3007,6 +3007,67 @@ it.effect.each(["local", "mixed", "exit", "non-UTF-8 refs", "pruned ref"] as con
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("checkpoint authorship probes HEAD reflog concurrently with turn queries", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const liveProcess = yield* VcsProcess.VcsProcess;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-authorship-sync-" });
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    yield* git(["commit", "-am", "baseline"]);
+    const fromCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/authorship-sync/from");
+    const toCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/authorship-sync/to");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
+    yield* fs.writeFileString(path.join(cwd, "local.txt"), "local\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "local"]);
+    yield* driver.checkpoints.captureCheckpoint({
+      cwd,
+      checkpointRef: toCheckpointRef,
+      previousCheckpointRef: fromCheckpointRef,
+    });
+
+    const revListStarted = yield* Deferred.make<void>();
+    const probeStarted = yield* Deferred.make<void>();
+    const queryDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          const isTurnRevList =
+            input.args.includes("rev-list") &&
+            input.args.some((arg) => arg.startsWith("--max-age=")) &&
+            !input.args.includes("--stdin");
+          const isHeadProbe =
+            input.args.includes("--walk-reflogs") &&
+            input.args.includes("HEAD") &&
+            !input.args.includes("--stdin");
+          if (isTurnRevList) {
+            return Deferred.succeed(revListStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(probeStarted)),
+              Effect.andThen(liveProcess.run(input)),
+            );
+          }
+          if (isHeadProbe) {
+            return Deferred.succeed(probeStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(revListStarted)),
+              Effect.andThen(liveProcess.run(input)),
+            );
+          }
+          return liveProcess.run(input);
+        },
+      }),
+    );
+    assert.deepEqual(
+      yield* queryDriver.checkpoints.listAuthoredPaths({
+        cwd,
+        fromCheckpointRef,
+        toCheckpointRef,
+      }),
+      new Set(["local.txt"]),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint authorship reads only reflogs of refs holding the turn's commits", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

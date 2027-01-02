@@ -1,5 +1,6 @@
 const readPaths = new Set([
   "/api/bot/diagnostics",
+  "/api/connect/link-state",
   "/api/voice/cloud/keys",
   "/api/voice/cloud/openrouter/models",
   "/api/voice/status",
@@ -7,6 +8,10 @@ const readPaths = new Set([
 ]);
 
 const writePaths = new Set([
+  "/api/connect/reachability",
+  "/api/connect/preferences",
+  "/api/connect/live-activity-preference",
+  "/api/connect/unlink",
   "/api/pull-requests/diff",
   "/api/auth/pairing-token",
   "/api/auth/pairing-links/revoke",

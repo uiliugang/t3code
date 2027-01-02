@@ -27,6 +27,7 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
   environmentConnectionAtom,
+  queryVisibilityAtom,
 } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -429,9 +430,11 @@ export function createVcsEnvironmentAtoms<R, E>(
         ),
       ),
   });
+  const visibleAtom = queryVisibilityAtom(runtime);
   const parallelReader = Atom.family((key: string) =>
     Atom.make((get): ParallelEditSnapshot | null => {
       if (!key) return null;
+      if (!get(visibleAtom)) return null;
       const [environmentId, input] = JSON.parse(key) as [EnvironmentId, ParallelEditRequest];
       if (!get(setParallelEditIgnored.permissionAtom(environmentId))) return null;
       const connection = AsyncResult.getOrElse(

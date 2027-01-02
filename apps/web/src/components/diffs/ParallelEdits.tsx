@@ -45,9 +45,11 @@ function EditSummary({ edit }: { edit: ParallelEdit }) {
 export function ParallelEditBanner({
   thread,
   onOpen,
+  inert,
 }: {
   thread: ScopedThreadRef;
   onOpen: (() => void) | undefined;
+  inert: boolean;
 }) {
   const registry = useContext(RegistryContext);
   const gt = useGT();
@@ -66,12 +68,18 @@ export function ParallelEditBanner({
     onOpen?.();
   };
   return (
-    <ComposerBanner.Root variant="warning" detached>
+    <ComposerBanner.Root
+      variant="warning"
+      detached
+      data-parallel-edit-banner
+      inert={inert}
+      className="mb-2"
+    >
       <ComposerBanner.Row layout="wrap-actions">
         <ComposerBanner.Icon>
           <TriangleAlertIcon />
         </ComposerBanner.Icon>
-        <ComposerBanner.Content>
+        <ComposerBanner.Content className="@min-[560px]:basis-0">
           <span className="line-clamp-2">
             <EditSummary edit={first} />
           </span>

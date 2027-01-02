@@ -11006,6 +11006,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       yield* Cache.invalidate(listLocalRefsRefreshSnapshotCache, refreshKey);
     },
   );
+  const invalidateMissingLocalBranch = Effect.fnUntraced(function* (
+    gitCommonDir: string,
+    branch: string,
+  ) {
+    const epoch = listRefsEpochByCommonDir.get(gitCommonDir);
+    if (epoch === undefined) return;
+    const generation = currentListRefsGeneration(gitCommonDir);
+    const snapshotKey = new GitRefsSnapshotCacheKey({ gitCommonDir, epoch });
+    const refreshKey = new GitRefsRefreshCacheKey({ gitCommonDir, generation });
+    // A scan started before the deletion may still publish the branch. Failed refreshes
+    // have no snapshot and must keep their retry cooldown.
+    for (const key of loadingSnapshotBranches.keys()) {
+      if (key.gitCommonDir === gitCommonDir) {
+        return yield* invalidateListRefsSnapshots(gitCommonDir, generation);
+      }
+    }
+    const listsBranch = (snapshot: Option.Option<GitRefsSnapshot>) =>
+      Option.isSome(snapshot) && snapshot.value.localBranches.some((ref) => ref.name === branch);
+    // Refreshes can still serve an earlier epoch.
+    if (
+      listsBranch(yield* Cache.getSuccess(listRefsSnapshotCache, snapshotKey)) ||
+      listsBranch(yield* Cache.getSuccess(listLocalRefsSnapshotCache, snapshotKey)) ||
+      listsBranch(yield* Cache.getSuccess(listRefsRefreshSnapshotCache, refreshKey)) ||
+      listsBranch(yield* Cache.getSuccess(listLocalRefsRefreshSnapshotCache, refreshKey))
+    ) {
+      yield* invalidateListRefsSnapshots(gitCommonDir, generation);
+    }
+  });
   const resolveListRefsSnapshot = Effect.fn("resolveListRefsSnapshot")(function* (
     gitCommonDir: string,
     refresh: boolean,
@@ -11147,6 +11175,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return {
           refs: [],
           isRepo: false,
+          hasPrimaryRemote: false,
+          nextCursor: null,
+          totalCount: 0,
+        };
+      }
+
+      if (input.checkLocalBranchOnly && input.refKind === "local" && input.query) {
+        const localBranchExists = yield* branchExists(input.cwd, input.query);
+        if (!localBranchExists) {
+          yield* invalidateMissingLocalBranch(repositoryPaths.gitCommonDir, input.query);
+        }
+        return {
+          localBranchExists,
+          refs: [],
+          isRepo: true,
           hasPrimaryRemote: false,
           nextCursor: null,
           totalCount: 0,

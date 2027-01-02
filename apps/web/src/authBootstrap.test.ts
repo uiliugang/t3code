@@ -216,6 +216,14 @@ describe("resolveInitialServerAuthGateState", () => {
     expect(testApi.calls.browserSession).toEqual([{ credential: "desktop-bootstrap-token" }]);
   });
 
+  it("leaves a hosted token for confirmation even outside the pairing route", async () => {
+    const testWindow = installTestBrowser("http://localhost/?host=remote.example#token=remote");
+    const { takePairingTokenFromUrl } = await import("./environments/primary");
+
+    expect(takePairingTokenFromUrl()).toBeNull();
+    expect(testWindow.location.hash).toBe("#token=remote");
+  });
+
   it("takes a pairing token from the location hash and strips it immediately", async () => {
     const testWindow = installTestBrowser("http://localhost/#token=pairing-token");
     const { takePairingTokenFromUrl } = await import("./environments/primary");
