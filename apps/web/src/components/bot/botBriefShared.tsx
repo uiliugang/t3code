@@ -439,22 +439,22 @@ export function BotAutonomyBoundaryRows({
     <>
       <div className={rowClass}>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className={titleClass}>{gt`Supervise all active threads`}</span>
-          <span className={descClass}>
+          <span className={titleClass}>
             {target.settings.botGlobalSupervision
-              ? compact
-                ? gt`${{ name: target.botName }} watches all active threads automatically.`
-                : gt`Currently watching all active threads for ${{ name: target.botName }} on this machine.`
-              : compact
-                ? gt`Currently supervising only threads you @-mention.`
-                : gt`Currently supervising only threads you @-mention on this machine.`}
+              ? gt`Supervise all active threads`
+              : gt`Only threads I @-mention`}
+          </span>
+          <span className={descClass}>
+            {compact
+              ? gt`Controls which threads ${{ name: target.botName }} watches automatically.`
+              : gt`Sentinel scope for ${{ name: target.botName }} on this machine.`}
           </span>
         </div>
         <Switch
           size="sm"
           checked={target.settings.botGlobalSupervision}
           disabled={!canUpdateSettings || saving}
-          aria-label={gt`Supervise all active threads`}
+          aria-label={compact ? gt`Global supervision` : gt`Supervise all active threads`}
           onCheckedChange={(checked) =>
             void onPatch("botGlobalSupervision", {
               botGlobalSupervision: Boolean(checked),
@@ -465,11 +465,13 @@ export function BotAutonomyBoundaryRows({
 
       <div className={rowClass}>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className={titleClass}>{gt`Auto-remediate`}</span>
+          <span className={titleClass}>
+            {target.settings.botAutoRemediate ? gt`Auto-remediate on` : gt`Ask before fixing`}
+          </span>
           <span className={descClass}>
-            {target.settings.botAutoRemediate
-              ? gt`Automatically recovers stalled runs within safe retry limits.`
-              : gt`Asks you before attempting recovery on stalled runs.`}
+            {compact
+              ? gt`Allow background recovery on stalled runs before escalating.`
+              : gt`Automatically recover stalled runs within safe retry limits.`}
           </span>
         </div>
         <Switch

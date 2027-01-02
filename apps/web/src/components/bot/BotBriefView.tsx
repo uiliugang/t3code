@@ -14,14 +14,15 @@ import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import {
   ActivityIcon,
-  ArrowUpIcon,
   ArrowUpRightIcon,
   BookOpenIcon,
   CalendarClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CornerDownLeftIcon,
   GitBranchIcon,
   MessageCircleIcon,
+  MessageSquareIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -991,18 +992,23 @@ export function BotBriefView({
                   aria-label={gt`Assign a task to ${{ name: dispatchTarget.botName }}`}
                   className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
                 />
-                <Button
-                  size="icon-xs"
-                  variant={canSubmitHandoff ? "default" : "ghost"}
-                  disabled={!canSubmitHandoff}
-                  aria-label={gt`Send`}
-                  onClick={submitHandoff}
-                  className="shrink-0"
-                >
-                  <ArrowUpIcon aria-hidden strokeWidth={1.75} className="size-3.5" />
-                </Button>
+                {canSubmitHandoff ? (
+                  <Button size="xs" variant="default" onClick={submitHandoff}>
+                    {gt`Send`}
+                    <CornerDownLeftIcon aria-hidden strokeWidth={1.5} />
+                  </Button>
+                ) : null}
               </div>
             </div>
+
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => onOpenRouter(dispatchTarget.environmentId)}
+            >
+              <MessageSquareIcon aria-hidden strokeWidth={1.5} />
+              <span className="hidden sm:inline">{gt`Chat`}</span>
+            </Button>
           </div>
         </footer>
       ) : null}
