@@ -3802,6 +3802,101 @@ describe("phone alert hold", () => {
   );
 
   it.effect(
+    "recovers non-quiet settled run-3 at inherited deadline when restart persisted only dueMs for run-2",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("60 seconds");
+            const run2At = yield* DateTime.now;
+            yield* before.show(finished("run-2", run2At, { title: "Second" }));
+            // Still inside run-2's 5s confirmation window: persisted entry carries dueMs without state.
+            yield* before.pass("1 second");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        const savedBeforeRestart = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedBeforeRestart)) assert.fail("Expected saved pending removals");
+        const beforeDecoded = JSON.parse(new TextDecoder().decode(savedBeforeRestart.value)) as {
+          heldCompletions?: Array<{
+            runId: string | null;
+            state?: unknown;
+            dueMs?: number;
+            unreadSinceMs?: number;
+          }>;
+        };
+        assert.lengthOf(beforeDecoded.heldCompletions ?? [], 1);
+        const persistedRun2 = beforeDecoded.heldCompletions![0]!;
+        assert.equal(persistedRun2.runId, "run-2");
+        assert.isUndefined(persistedRun2.state);
+        assert.equal(
+          persistedRun2.dueMs,
+          DateTime.toEpochMillis(DateTime.add(run1At, { minutes: 2 })),
+        );
+        assert.equal(persistedRun2.unreadSinceMs, DateTime.toEpochMillis(run1At));
+
+        const restartAt = yield* DateTime.now;
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([computer(restartAt)]);
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+        });
+        const run3At = DateTime.add(restartAt, { seconds: 1 });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-3", run3At, {
+            title: "Third",
+            updatedAt: run3At,
+            settledOverride: "settled",
+          }),
+        );
+        yield* after.relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
+
+        const expectedAlertAt = DateTime.add(run1At, { minutes: 2 });
+        const remainingMs =
+          DateTime.toEpochMillis(expectedAlertAt) - (yield* DateTime.now).epochMilliseconds;
+        yield* TestClock.adjust(Duration.millis(remainingMs - 1_000));
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
+
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["completed"],
+        );
+        assert.equal(after.publications[0]?.state?.threadTitle, "Third");
+        assert.equal(after.publications[0]?.state?.updatedAt, DateTime.formatIso(expectedAlertAt));
+
+        yield* TestClock.adjust("5 seconds");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["completed", null],
+        );
+      }),
+  );
+
+  it.effect(
     "never resurrects an unconfirmed run-2 for a quiet run-3 while keeping run-1 deadline",
     () =>
       Effect.gen(function* () {

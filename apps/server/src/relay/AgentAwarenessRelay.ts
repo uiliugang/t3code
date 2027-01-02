@@ -1492,7 +1492,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           persisted.runId !== latestRunId &&
           thread.value.latestRunQuiet !== true &&
           thread.value.settledOverride === "settled" &&
-          persisted.state !== undefined;
+          (persisted.state !== undefined || persisted.dueMs !== undefined);
         if (sameRunSettled || quietFollowUp) {
           if (
             resultReadSince(thread.value, persisted.resultAtMs) ||
@@ -1521,7 +1521,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
                 resultAtMs: persisted.resultAtMs,
                 restarted: true,
                 confirmed: persisted.state !== undefined,
-                dueMs: persistedDueMs(persisted),
+                dueMs: persisted.dueMs ?? persistedDueMs(persisted),
               };
               heldCompletions.set(threadId, held);
             } else {
@@ -1547,15 +1547,18 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             pendingSubagentRequest: null,
           });
           if (unsettled.state?.phase === "completed") {
-            const previous: HeldCompletion = {
-              runId: persisted.runId,
-              projectId: persisted.projectId ?? thread.value.projectId,
-              state: persisted.state,
-              resultAtMs: persisted.resultAtMs,
-              restarted: true,
-              confirmed: true,
-              dueMs: persistedDueMs(persisted),
-            };
+            const previous: HeldCompletion | undefined =
+              persisted.state === undefined
+                ? undefined
+                : {
+                    runId: persisted.runId,
+                    projectId: persisted.projectId ?? thread.value.projectId,
+                    state: persisted.state,
+                    resultAtMs: persisted.resultAtMs,
+                    restarted: true,
+                    confirmed: true,
+                    dueMs: persistedDueMs(persisted),
+                  };
             const run2CompletedAtMs =
               thread.value.latestRunCompletedAt == null
                 ? nowMs
