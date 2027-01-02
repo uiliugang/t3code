@@ -3221,36 +3221,33 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
           });
           assert.deepEqual((yield* readBudgetRow())?.active[0]?.waiting, []);
 
-          // 3. Transaction rollback when an outbox trigger fails after budgets.record runs.
-          yield* sql.unsafe(`
-            CREATE TRIGGER fail_budget_outbox BEFORE INSERT ON orchestration_v2_effect_outbox
-            WHEN NEW.effect_id = 'eff:bf:rollback'
-            BEGIN
-              SELECT RAISE(ABORT, 'simulated budget rollback');
-            END;
-          `);
+          // 3. Transaction rollback when an enclosing provider batch fails after budgets.record runs.
           const rollbackExit = yield* sink
-            .writeWithEffects({
-              events: [
-                runEvent("ev:bf:run-rollback", "run.updated", {
-                  ...run,
-                  status: "completed",
-                  completedAt: now,
-                }),
-              ],
-              effects: [
-                {
-                  id: "eff:bf:rollback",
-                  commandId: CommandId.make("cmd:bf:rollback"),
-                  threadId,
-                  request: { type: "preview.cleanup" },
-                },
-              ],
-            })
+            .withProviderBatch(
+              Effect.gen(function* () {
+                yield* sink.write({
+                  events: [
+                    runEvent("ev:bf:run-rollback", "run.updated", {
+                      ...run,
+                      status: "completed",
+                      completedAt: now,
+                    }),
+                  ],
+                });
+                const inBatch = yield* readBudgetRow();
+                assert.equal(inBatch?.active.length, 0);
+                assert.equal(inBatch?.completed, true);
+                return yield* Effect.fail("simulated-budget-rollback");
+              }),
+            )
             .pipe(Effect.exit);
           assert.isTrue(Exit.isFailure(rollbackExit));
           assert.equal((yield* readBudgetRow())?.active.length, 1);
           assert.isUndefined((yield* readBudgetRow())?.completed);
+          const rolledBackEvents = yield* sql<{ event_id: string }>`
+            SELECT event_id FROM orchestration_events WHERE event_id = 'ev:bf:run-rollback'
+          `;
+          assert.lengthOf(rolledBackEvents, 0);
 
           // 4. Terminal run.updated clears active and marks completed while draining.
           yield* sink.write({

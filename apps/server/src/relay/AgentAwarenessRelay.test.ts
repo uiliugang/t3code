@@ -2927,6 +2927,253 @@ describe("phone alert hold", () => {
     }),
   );
 
+  it.effect.each([
+    {
+      outcome: "sends an unread",
+      read: false,
+      backgroundMinutes: 0,
+      holdPhoneAlertsAfterRestart: true,
+    },
+    {
+      outcome: "sends an unread with hold disabled",
+      read: false,
+      backgroundMinutes: 0,
+      holdPhoneAlertsAfterRestart: false,
+    },
+    {
+      outcome: "drops a read",
+      read: true,
+      backgroundMinutes: 0,
+      holdPhoneAlertsAfterRestart: true,
+    },
+    {
+      outcome: "drops a read with hold disabled",
+      read: true,
+      backgroundMinutes: 0,
+      holdPhoneAlertsAfterRestart: false,
+    },
+    {
+      outcome: "sends an unread background",
+      read: false,
+      backgroundMinutes: 10,
+      holdPhoneAlertsAfterRestart: true,
+    },
+  ])(
+    "$outcome settled held result after a restart",
+    ({ read, backgroundMinutes, holdPhoneAlertsAfterRestart }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let resultAt = yield* DateTime.now;
+        const result = (
+          lastVisitedAt: DateTime.Utc | null,
+          overrides: Partial<OrchestrationV2ThreadShell> = {},
+        ) => {
+          const runEndedAt = DateTime.subtract(resultAt, { minutes: backgroundMinutes });
+          return finished("run-1", runEndedAt, {
+            updatedAt: resultAt,
+            lastVisitedAt: lastVisitedAt ?? (backgroundMinutes > 0 ? runEndedAt : null),
+            ...overrides,
+          });
+        };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            resultAt = yield* DateTime.now;
+            if (backgroundMinutes > 0) yield* before.show({ ...result(null), ...inBackground });
+            yield* before.show(result(null));
+            yield* before.pass("30 seconds");
+            yield* before.show(result(null, { settledOverride: "settled" }));
+            yield* before.pass("30 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        yield* TestClock.adjust("90 seconds");
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: holdPhoneAlertsAfterRestart,
+        });
+        yield* Ref.set(
+          after.currentShell,
+          result(read ? resultAt : null, { settledOverride: "settled" }),
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.updatedAt ?? null),
+          read ? [null] : [DateTime.formatIso(DateTime.add(resultAt, { seconds: 156 })), null],
+        );
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
+  it.effect.each([
+    { reason: "archived before restart", mode: "archived" as const },
+    { reason: "deleted before restart", mode: "deleted" as const },
+    { reason: "relay binding switched after restart", mode: "switched" as const },
+  ])("drops a settled held result when $reason", ({ mode }) =>
+    Effect.gen(function* () {
+      const sharedSecrets = yield* makeSharedSecrets();
+      let resultAt = yield* DateTime.now;
+      const result = (overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+        finished("run-1", resultAt, { updatedAt: resultAt, ...overrides });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* atDesk({ sharedSecrets });
+          resultAt = yield* DateTime.now;
+          yield* before.show(result());
+          yield* before.pass("30 seconds");
+          yield* before.show(result({ settledOverride: "settled" }));
+          yield* before.pass("30 seconds");
+          assert.deepEqual(before.phases(), ["running"]);
+        }),
+      );
+
+      yield* TestClock.adjust("90 seconds");
+      if (mode === "switched") {
+        yield* sharedSecrets.set(
+          RELAY_URL_SECRET,
+          new TextEncoder().encode("https://other.relay.test"),
+        );
+        yield* sharedSecrets.set(
+          RELAY_ISSUER_SECRET,
+          new TextEncoder().encode("https://other.relay.test"),
+        );
+      }
+      const after = yield* makeTestRelay({ sharedSecrets });
+      yield* Ref.set(
+        after.currentShell,
+        mode === "deleted"
+          ? null
+          : mode === "archived"
+            ? result({
+                settledOverride: "settled",
+                archivedAt: DateTime.add(resultAt, { seconds: 45 }),
+              })
+            : result({ settledOverride: "settled" }),
+      );
+      yield* after.relay.start();
+      for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+        yield* TestClock.adjust(step);
+        yield* after.relay.drain;
+      }
+      assert.equal(
+        after.publications.filter((publication) => publication.state?.phase === "completed").length,
+        0,
+      );
+    }),
+  );
+
+  it.effect.each([
+    { outcome: "alerts once when hold ends", readDuringHold: false },
+    { outcome: "drops when read during hold", readDuringHold: true },
+  ])(
+    "does not expose a newly completed thread through seedActivity before hold ends ($outcome)",
+    ({ readDuringHold }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 hour");
+        const startedAt = yield* DateTime.now;
+        const completedAt = DateTime.add(startedAt, { milliseconds: 500 });
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([computer(startedAt)]);
+        const threadAShell = yield* Ref.make(
+          finished("run-a", completedAt, { id: THREAD_ID, updatedAt: completedAt }),
+        );
+        const threadBShell = shell({ id: SECOND_THREAD_ID, latestRunId: RunId.make("run-b") });
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const { relay, publications } = yield* makeTestRelay({
+          holdPhoneAlerts: true,
+          leases,
+          catchUpThreads: [yield* Ref.get(threadAShell), threadBShell],
+          readShell: (id) =>
+            id === THREAD_ID ? Ref.get(threadAShell) : Effect.succeed(threadBShell),
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        yield* relay.start();
+        yield* Queue.take(pulls);
+        // Move past thread A's completion and startup 1s catch-up.
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+
+        // During thread B's wake at t=1s, readActivity() must not have exposed thread A.
+        assert.equal(
+          publications.filter((p) => p.state?.phase === "completed").length,
+          0,
+          "thread A completed state leaked into readActivity during thread B wake",
+        );
+        const atStartup = yield* relay.readActivity();
+        assert.deepEqual(
+          atStartup.map((row) => row.threadId),
+          [SECOND_THREAD_ID],
+        );
+
+        // At t=7s, thread A is confirmed and held; readActivity() must still hide it.
+        yield* TestClock.adjust("6 seconds");
+        yield* relay.drain;
+        const duringHold = yield* relay.readActivity();
+        assert.deepEqual(
+          duringHold.map((row) => row.threadId),
+          [SECOND_THREAD_ID],
+        );
+        assert.equal(publications.filter((p) => p.state?.phase === "completed").length, 0);
+
+        if (readDuringHold) {
+          yield* TestClock.adjust("23 seconds");
+          yield* relay.drain;
+          yield* Ref.set(
+            threadAShell,
+            finished("run-a", completedAt, {
+              id: THREAD_ID,
+              updatedAt: completedAt,
+              lastVisitedAt: completedAt,
+            }),
+          );
+          yield* Queue.offer(events, visit(completedAt));
+          yield* Queue.take(pulls);
+          yield* relay.drain;
+          yield* TestClock.adjust("2 minutes");
+          yield* relay.drain;
+          assert.equal(publications.filter((p) => p.state?.phase === "completed").length, 0);
+        } else {
+          // Hold expires at completedAt + 120s = t0 + 120.5s.
+          yield* TestClock.adjust("113500 millis");
+          yield* relay.drain;
+          const expectedReleaseAt = DateTime.formatIso(DateTime.add(completedAt, { minutes: 2 }));
+          const completed = publications.filter((p) => p.state?.phase === "completed");
+          assert.lengthOf(completed, 1);
+          assert.equal(completed[0]!.state?.updatedAt, expectedReleaseAt);
+          yield* TestClock.adjust("1 minute");
+          yield* relay.drain;
+          assert.lengthOf(
+            publications.filter((p) => p.state?.phase === "completed"),
+            1,
+          );
+          // Thread B's 4-minute heartbeat can re-wake the environment, so check thread A's
+          // published alert timestamp stays unchanged rather than counting unrelated wakes.
+          yield* TestClock.adjust("4 minutes");
+          yield* relay.drain;
+          const afterHeartbeat = publications.filter((p) => p.state?.phase === "completed");
+          assert.deepEqual(
+            [...new Set(afterHeartbeat.map((p) => p.state?.updatedAt))],
+            [expectedReleaseAt],
+          );
+        }
+      }),
+  );
+
   it.effect(
     "does not republish a background completion after switching the published connection",
     () =>

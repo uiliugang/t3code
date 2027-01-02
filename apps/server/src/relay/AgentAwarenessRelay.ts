@@ -7,6 +7,7 @@ import {
   type EnvironmentId,
   type OrchestrationV2DomainEvent,
   type Project,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -273,6 +274,15 @@ const PendingRemovalsJson = Schema.fromJsonString(
   Schema.Struct({
     source: Schema.String,
     threads: Schema.Array(ThreadId),
+    heldCompletions: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          threadId: ThreadId,
+          runId: Schema.NullOr(RunId),
+          resultAtMs: Schema.Number,
+        }),
+      ),
+    ),
   }),
 );
 const decodePendingRemovals = Schema.decodeUnknownOption(PendingRemovalsJson);
@@ -660,6 +670,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // Removals the relay has not confirmed. Persisted because a restart loses the hold and retry
   // timers, and nothing else re-sends a removal; the relay would show the row until its 24 h TTL.
   const pendingRemovals = new Set<ThreadId>();
+  const persistedHeldCompletions = new Map<
+    ThreadId,
+    { readonly runId: AgentAwarenessThread["latestRunId"]; readonly resultAtMs: number }
+  >();
   let savedRemovals = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
     Effect.map(Option.flatMap((bytes) => decodePendingRemovals(new TextDecoder().decode(bytes)))),
     Effect.orElseSucceed(() => Option.none()),
@@ -668,6 +682,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     encodePendingRemovals({
       source: publishedRelayConfig?.source ?? "",
       threads: [...pendingRemovals],
+      ...(persistedHeldCompletions.size > 0
+        ? {
+            heldCompletions: [...persistedHeldCompletions].map(([threadId, entry]) => ({
+              threadId,
+              runId: entry.runId,
+              resultAtMs: entry.resultAtMs,
+            })),
+          }
+        : {}),
     }),
   ).pipe(
     Effect.flatMap((json) =>
@@ -677,9 +700,36 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       Effect.logWarning("failed to save pending agent activity removals", { error }),
     ),
   );
+  const setPersistedHeldCompletion = (
+    threadId: ThreadId,
+    entry: {
+      readonly runId: AgentAwarenessThread["latestRunId"];
+      readonly resultAtMs: number;
+    } | null,
+  ) =>
+    Effect.suspend(() => {
+      const current = persistedHeldCompletions.get(threadId);
+      if (entry === null) {
+        if (current === undefined) return Effect.void;
+        persistedHeldCompletions.delete(threadId);
+        return savePendingRemovals;
+      }
+      if (
+        current?.runId === entry.runId &&
+        current.resultAtMs === entry.resultAtMs &&
+        pendingRemovals.has(threadId)
+      ) {
+        return Effect.void;
+      }
+      persistedHeldCompletions.set(threadId, entry);
+      pendingRemovals.add(threadId);
+      return savePendingRemovals;
+    });
   const setPendingRemoval = (threadId: ThreadId, pending: boolean) =>
     Effect.suspend(() => {
-      if (pendingRemovals.has(threadId) === pending) return Effect.void;
+      const hadRemoval = pendingRemovals.has(threadId);
+      const hadHeld = !pending && persistedHeldCompletions.delete(threadId);
+      if (hadRemoval === pending && !hadHeld) return Effect.void;
       if (pending) pendingRemovals.add(threadId);
       else pendingRemovals.delete(threadId);
       return savePendingRemovals;
@@ -826,6 +876,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
+    persistedHeldCompletions.clear();
     backgroundRuns.clear();
     unconfirmedWakes.clear();
     yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
@@ -841,6 +892,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     savedRemovals = Option.none();
     changedPublisher = true;
     pendingRemovals.clear();
+    persistedHeldCompletions.clear();
     pausedThreads.clear();
     forcedPublishes.clear();
     return Effect.all(
@@ -881,6 +933,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     );
     if (Option.isSome(savedRemovals) && savedRemovals.value.source === source) {
       for (const id of savedRemovals.value.threads) pendingRemovals.add(id);
+      for (const entry of savedRemovals.value.heldCompletions ?? []) {
+        persistedHeldCompletions.set(entry.threadId, {
+          runId: entry.runId,
+          resultAtMs: entry.resultAtMs,
+        });
+        pendingRemovals.add(entry.threadId);
+      }
     }
     savedRemovals = Option.none();
     if (activitySource && !sameRelay(activitySource, relayConfig)) {
@@ -1167,10 +1226,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (threadShell === null || threadShell.archivedAt !== null) {
       backgroundRuns.delete(threadId);
       if (threadShell === null) readRuns.delete(threadId);
+      if (persistedHeldCompletions.has(threadId)) {
+        yield* setPersistedHeldCompletion(threadId, null);
+      }
     } else if (backgroundOwesResult(threadShell)) {
       backgroundRuns.set(threadId, threadShell.latestRunId);
     } else if (backgroundRuns.has(threadId) && backgroundRuns.get(threadId) !== latestRunId) {
       backgroundRuns.delete(threadId);
+    }
+    const persistedHeld = persistedHeldCompletions.get(threadId);
+    if (persistedHeld !== undefined && persistedHeld.runId !== latestRunId) {
+      yield* setPersistedHeldCompletion(threadId, null);
     }
     const thread =
       threadShell === null || threadShell.archivedAt !== null
@@ -1262,13 +1328,56 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (requiresConfirmation) {
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       let held = heldCompletions.get(threadId);
+      const persisted = persistedHeldCompletions.get(threadId);
       if (
         snapshot.state?.phase === "completed" &&
         Option.isSome(thread) &&
         held?.runId !== latestRunId
       ) {
-        held = holdCompletion(thread.value, snapshot.projectId, snapshot.state, held, nowMs);
+        held = holdCompletion(
+          thread.value,
+          snapshot.projectId,
+          snapshot.state,
+          held,
+          nowMs,
+          persisted?.runId === latestRunId ? persisted.resultAtMs : undefined,
+        );
         heldCompletions.set(threadId, held);
+      } else if (
+        snapshot.state === null &&
+        held === undefined &&
+        Option.isSome(thread) &&
+        persisted !== undefined &&
+        persisted.runId === latestRunId &&
+        thread.value.settledOverride === "settled"
+      ) {
+        if (resultReadSince(thread.value, persisted.resultAtMs)) {
+          readRuns.set(threadId, latestRunId);
+          backgroundRuns.delete(threadId);
+          yield* setPersistedHeldCompletion(threadId, null);
+        } else if (nowMs - persisted.resultAtMs >= RESTARTED_ALERT_MAX_AGE_MS) {
+          yield* setPersistedHeldCompletion(threadId, null);
+        } else {
+          const unsettled = resolveAgentAwarenessRelayPublishSnapshot({
+            environmentId,
+            thread: Option.some({ ...thread.value, settledOverride: null }),
+            project,
+            pendingSubagentRequest: null,
+          });
+          if (unsettled.state?.phase === "completed") {
+            held = {
+              runId: persisted.runId,
+              projectId: unsettled.projectId,
+              state: unsettled.state,
+              resultAtMs: persisted.resultAtMs,
+              restarted: true,
+              dueMs: null,
+            };
+            heldCompletions.set(threadId, held);
+          } else {
+            yield* setPersistedHeldCompletion(threadId, null);
+          }
+        }
       }
       // What to alert, which the thread can hide: its next run said nothing, or it was settled. A
       // quiet run usually settles the thread too, so it is checked first.
@@ -1294,10 +1403,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           : hidden?.phase === "completed"
             ? hidden
             : null;
+      const hidePendingCompletion = () => {
+        if (activityDetails.get(threadId)?.phase === "completed") {
+          if (activitySource !== undefined) activityDetails.delete(threadId);
+          else activityDetails.set(threadId, null);
+        }
+      };
 
       if (completion === null || held?.holdUntilMs === undefined) {
         const deadline = publishConfirmDeadlines.get(threadId);
         if (deadline === undefined) {
+          if (completion !== null) hidePendingCompletion();
           publishConfirmDeadlines.set(threadId, nowMs + 5_000);
           yield* Effect.logInfo("agent activity publish deferred pending confirmation", {
             environmentId,
@@ -1310,6 +1426,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           return false;
         }
         if (nowMs < deadline) {
+          if (completion !== null) hidePendingCompletion();
           return false;
         }
         yield* Effect.logInfo("agent activity deferred publish confirmed", {
@@ -1329,13 +1446,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           backgroundRuns.delete(threadId);
           heldCompletions.delete(threadId);
           publishConfirmDeadlines.set(threadId, nowMs);
+          yield* setPersistedHeldCompletion(threadId, null);
           yield* setPendingRemoval(threadId, true);
           yield* enqueueTopLevelPublish(threadId);
           return false;
         }
         if (wait === "hold") {
+          hidePendingCompletion();
           publishConfirmDeadlines.delete(threadId);
           // A restart loses the hold, and the removal list then sends the result.
+          yield* setPersistedHeldCompletion(threadId, {
+            runId: held.runId,
+            resultAtMs: held.resultAtMs,
+          });
           yield* setPendingRemoval(threadId, true);
           return false;
         }
@@ -1353,6 +1476,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           });
           if (keepRetry) return true;
           heldCompletions.delete(threadId);
+          yield* setPersistedHeldCompletion(threadId, null);
           if (backgroundRuns.get(threadId) === held.runId) backgroundRuns.delete(threadId);
           workingThreadHeartbeats.delete(threadId);
           publishedWaitByThread.delete(threadId);
@@ -1444,6 +1568,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     state: RelayAgentActivityState,
     previous: HeldCompletion | undefined,
     nowMs: number,
+    persistedResultAtMs?: number,
   ): HeldCompletion => {
     const completedAtMs =
       thread.latestRunCompletedAt == null
@@ -1458,7 +1583,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       // Other updates can follow a turn, and clients hold back the visit for those. After a restart
       // the result may have come from background work, so a repeat alert beats a lost one.
       resultAtMs:
-        fromBackground || restarted ? DateTime.toEpochMillis(thread.updatedAt) : completedAtMs,
+        persistedResultAtMs ??
+        (fromBackground || restarted ? DateTime.toEpochMillis(thread.updatedAt) : completedAtMs),
       restarted,
       dueMs:
         previous?.holdUntilMs === undefined || resultReadSince(thread, previous.resultAtMs)
@@ -1476,10 +1602,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const resultAgeMs = nowMs - held.resultAtMs;
     if (held.holdUntilMs === undefined) {
       const restarted = held.restarted && resultAgeMs < RESTARTED_ALERT_MAX_AGE_MS;
-      // The relay stays silent for an older result, such as one replayed to a new link.
-      if (!restarted && resultAgeMs >= PHONE_ALERT_HOLD_MS) return "alert";
-      if (!(yield* holdPhoneAlerts)) return "alert";
-      if (!restarted && !(yield* atComputer)) return "alert";
+      if (!restarted) {
+        // The relay stays silent for an older result, such as one replayed to a new link.
+        if (resultAgeMs >= PHONE_ALERT_HOLD_MS) return "alert";
+        if (!(yield* holdPhoneAlerts)) return "alert";
+        if (!(yield* atComputer)) return "alert";
+      }
       held.holdUntilMs = restarted
         ? nowMs
         : Math.min(held.dueMs ?? Infinity, held.resultAtMs + PHONE_ALERT_HOLD_MS);
@@ -1768,6 +1896,21 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         !terminalWorkSinceStart(thread, startedAt)
       )
         continue;
+      if (
+        state?.phase === "completed" &&
+        (terminalWorkSinceStart(thread, startedAt) ||
+          readRuns.get(thread.id) === thread.latestRunId ||
+          heldCompletions.has(thread.id) ||
+          publishConfirmDeadlines.has(thread.id) ||
+          pendingRemovals.has(thread.id) ||
+          persistedHeldCompletions.has(thread.id) ||
+          (Option.isSome(savedRemovals) &&
+            (savedRemovals.value.threads.includes(thread.id) ||
+              (savedRemovals.value.heldCompletions?.some((entry) => entry.threadId === thread.id) ??
+                false))))
+      ) {
+        continue;
+      }
       if (state !== null) activityDetails.set(thread.id, state);
     }
     activitySource = config;
