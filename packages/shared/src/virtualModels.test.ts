@@ -205,5 +205,37 @@ describe("virtual model settings", () => {
       errorCooldownSeconds: 0,
     });
     expect(resolveVirtualModel(remoteOnlySettings, ref, remote)).toEqual(text);
+
+    // bindingProviders collects secondary local pool targets (but omits remote targets)
+    const secondary = ProviderInstanceId.make("antigravity_secondary");
+    const remoteInst = ProviderInstanceId.make("codex_remote");
+    const poolWithSecondary = {
+      "multi-provider-pool": {
+        binding: text,
+        strategy: "balanced" as const,
+        targets: [
+          { instanceId: text.instanceId, model: text.model },
+          { instanceId: secondary, model: "gemini-4-neon" },
+          { environmentId: remote, instanceId: remoteInst, model: "gpt-6.3-astra" },
+        ],
+      },
+    };
+    const collected = bindingProviders(poolWithSecondary);
+    expect(collected).toContain(text.instanceId);
+    expect(collected).toContain(secondary);
+    expect(collected).not.toContain(remoteInst);
+
+    // Explicit empty targets pool stays unresolved even if a stale binding is present
+    const emptyPoolRef = virtualModelReference("empty-pool");
+    const emptyPoolSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      virtualModels: {
+        "empty-pool": {
+          binding: text,
+          targets: [],
+        },
+      },
+    };
+    expect(resolveVirtualModel(emptyPoolSettings, emptyPoolRef, owner)).toEqual(emptyPoolRef);
   });
 });

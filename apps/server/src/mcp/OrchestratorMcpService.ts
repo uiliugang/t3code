@@ -4976,6 +4976,17 @@ const make = Effect.gen(function* () {
           let agentRouteFallbacks: ReadonlyArray<
             import("@t3tools/shared/agentRouting").ExecutionCandidate
           > = [];
+          let agentRemoteProjectIdByEnv: ReadonlyMap<EnvironmentId, ProjectId> | undefined;
+          let agentRoutedRemote = false;
+          let agentRouteSourceProjectId: ProjectId | undefined;
+          const fnv1aHashUint32 = (value: string): number => {
+            let hash = 0x811c9dc5;
+            for (let i = 0; i < value.length; i += 1) {
+              hash ^= value.charCodeAt(i);
+              hash = Math.imul(hash, 0x01000193);
+            }
+            return hash >>> 0;
+          };
           const ensureBoardPrepared = Effect.fnUntraced(function* () {
             if (boardRequest === undefined || preparedBoardId !== undefined) return;
             if (Option.isNone(coordinationBoard)) {
@@ -5226,6 +5237,7 @@ const make = Effect.gen(function* () {
               instructions: projectSettings.branchNameInstructions,
             };
           };
+          const requestedEnvId = input.target?.environmentId;
           const explicitTargetEnvId =
             input.target === undefined
               ? undefined
@@ -5344,25 +5356,77 @@ const make = Effect.gen(function* () {
                       Effect.orElseSucceed(() => undefined),
                     )
                   : undefined;
+                const tagSnapshot = Option.isSome(tagService)
+                  ? yield* tagService.value.snapshot.pipe(Effect.orElseSucceed(() => undefined))
+                  : undefined;
+                const agentProjectRecord =
+                  targetProjectRecord ??
+                  (targetProjectIdForAgent === parent.thread.projectId ? parentProject : undefined);
+                const isAgentScratch =
+                  targetProjectIdForAgent === parent.thread.projectId &&
+                  Option.isSome(managedFolders)
+                    ? yield* managedFolders.value
+                        .isScratchProject(targetProjectIdForAgent)
+                        .pipe(Effect.orElseSucceed(() => false))
+                    : false;
+                const activeTagIds =
+                  tagSnapshot !== undefined
+                    ? (yield* resolveThreadEffectiveTags({
+                        thread:
+                          targetProjectIdForAgent === parent.thread.projectId
+                            ? parent.thread
+                            : {
+                                projectId: targetProjectIdForAgent,
+                                workspace: undefined,
+                                workspaceConfiguration: undefined,
+                                scratchTags: undefined,
+                                inheritedTagIds: undefined,
+                              },
+                        environmentId: scope.environmentId,
+                        tagSnapshot,
+                        project: agentProjectRecord,
+                        isScratch: isAgentScratch,
+                        resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
+                          ? (workspaceRoot) =>
+                              repositoryIdentityResolver.value.resolve(workspaceRoot)
+                          : undefined,
+                      })).activeTagIds
+                    : undefined;
                 const selfInvocation = yield* resolveOptionalSelfInvocation;
+                const hasExplicitTarget =
+                  input.target?.model !== undefined ||
+                  input.target?.providerInstanceId !== undefined;
+                const explicitLocalProviderInstanceId =
+                  input.target?.providerInstanceId ??
+                  (input.target?.driverKind === undefined
+                    ? parent.thread.modelSelection.instanceId
+                    : providers.find((entry) => entry.driver === input.target?.driverKind)
+                        ?.instanceId);
                 const localCapabilities = collectLocalAgentCapabilities({
                   localEnvironmentId: scope.environmentId,
                   settings,
                   projectId: targetProjectIdForAgent,
                   providers,
+                  ...(hasExplicitTarget &&
+                  explicitTargetEnvId === undefined &&
+                  explicitLocalProviderInstanceId !== undefined
+                    ? { targetProviderInstanceId: explicitLocalProviderInstanceId }
+                    : {}),
                   ...(targetCwdForAgent === undefined ? {} : { cwd: targetCwdForAgent }),
                   ...(syncedState === undefined ? {} : { syncedState }),
+                  ...(tagSnapshot === undefined ? {} : { tagSnapshot }),
+                  ...(activeTagIds === undefined ? {} : { activeTagIds }),
+                  ...(parent.thread.toolOverrides === undefined
+                    ? {}
+                    : { toolOverrides: parent.thread.toolOverrides }),
                   ...(selfInvocation === undefined ? {} : { selfInvocation }),
                 });
-                const hasExplicitTarget =
-                  input.target?.model !== undefined ||
-                  input.target?.providerInstanceId !== undefined;
                 if (!hasExplicitTarget) {
-                  const matchingRepoIds =
+                  const matchingRepoResult =
                     input.isolation === "worktree" &&
                     Option.isSome(peerForwarding) &&
                     agentPeerCatalogs.length > 0
-                      ? (yield* resolveMatchingRepoEnvironments({
+                      ? yield* resolveMatchingRepoEnvironments({
                           scope,
                           sourceProjectId: targetProjectIdForAgent,
                           candidateEnvironmentIds: agentPeerCatalogs.map(
@@ -5371,8 +5435,11 @@ const make = Effect.gen(function* () {
                           forwarding: peerForwarding.value,
                           projects,
                           repositoryIdentities: Option.getOrUndefined(repositoryIdentityResolver),
-                        })).matchingRepoEnvironmentIds
+                        })
                       : undefined;
+                  const matchingRepoIds = matchingRepoResult?.matchingRepoEnvironmentIds;
+                  agentRemoteProjectIdByEnv = matchingRepoResult?.remoteProjectIdByEnvironment;
+                  agentRouteSourceProjectId = targetProjectIdForAgent;
                   const environments = buildAgentRouteEnvironments({
                     localEnvironmentId: scope.environmentId,
                     localProviders: providers,
@@ -5384,6 +5451,13 @@ const make = Effect.gen(function* () {
                     localAvailableMcpServers: localCapabilities.availableMcpServers,
                     localProjectDisabledSkills: localCapabilities.projectDisabledSkills,
                     localProjectDisabledMcpServers: localCapabilities.projectDisabledMcpServers,
+                    ...(syncedState === undefined ? {} : { localSyncedState: syncedState }),
+                    ...(targetCwdForAgent === undefined ? {} : { localCwd: targetCwdForAgent }),
+                    ...(tagSnapshot === undefined ? {} : { localTagSnapshot: tagSnapshot }),
+                    ...(activeTagIds === undefined ? {} : { localActiveTagIds: activeTagIds }),
+                    ...(parent.thread.toolOverrides === undefined
+                      ? {}
+                      : { localToolOverrides: parent.thread.toolOverrides }),
                     peerCatalogs: agentPeerCatalogs,
                     matchingRepoEnvironmentIds: matchingRepoIds,
                     orchestrationCapableInstanceIds,
@@ -5394,10 +5468,11 @@ const make = Effect.gen(function* () {
                     workspaceMode:
                       input.isolation === "worktree" ? "worktree_from_origin" : "local",
                     environments,
-                    environmentSelection: explicitTargetEnvId !== undefined ? "manual" : "auto",
-                    ...(explicitTargetEnvId === undefined
+                    environmentSelection: requestedEnvId !== undefined ? "manual" : "auto",
+                    ...(requestedEnvId === undefined
                       ? {}
-                      : { lockedEnvironmentId: explicitTargetEnvId }),
+                      : { lockedEnvironmentId: requestedEnvId }),
+                    selectionCursor: fnv1aHashUint32(commandId),
                     nowMs: now,
                   });
                   if (route.selected === null) {
@@ -5415,6 +5490,12 @@ const make = Effect.gen(function* () {
                   }
                   agentRouteFallbacks = route.fallbacks;
                   const chosen = route.selected;
+                  if (
+                    chosen.environmentId !== scope.environmentId &&
+                    explicitTargetEnvId === undefined
+                  ) {
+                    agentRoutedRemote = true;
+                  }
                   input = {
                     ...input,
                     target: {
@@ -5435,7 +5516,7 @@ const make = Effect.gen(function* () {
                   const evaluation = evaluateAgentToolScope(
                     settings,
                     targetProjectIdForAgent,
-                    undefined,
+                    parent.thread.toolOverrides,
                     {
                       agentSnapshot,
                       availableSkillNames: localCapabilities.availableSkills,
@@ -5787,12 +5868,14 @@ const make = Effect.gen(function* () {
                     Effect.orElseSucceed(() => undefined),
                   )) ?? effectiveExplicitEnvId)
                 : effectiveExplicitEnvId;
-            const remoteSourceProjectId =
-              profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+            const remoteSourceProjectId = agentRoutedRemote
+              ? (agentRouteSourceProjectId ?? input.target?.projectId ?? parent.thread.projectId)
+              : profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
                 ? (input.target?.projectId ?? parent.thread.projectId)
                 : parent.thread.projectId;
-            const explicitRemoteProjectId =
-              profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
+            const explicitRemoteProjectId = agentRoutedRemote
+              ? agentRemoteProjectIdByEnv?.get(effectiveExplicitEnvId)
+              : profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
                 ? undefined
                 : input.target?.projectId;
             yield* ensureBoardPrepared();
@@ -5835,12 +5918,14 @@ const make = Effect.gen(function* () {
               firstError !== undefined &&
               isDeterministicPreDispatchUnavailable(firstError)
             ) {
-              for (const fallbackCandidate of remoteCandidatesToTry) {
+              for (let idx = 0; idx < remoteCandidatesToTry.length; idx += 1) {
+                const fallbackCandidate = remoteCandidatesToTry[idx]!;
                 if (fallbackCandidate.environmentId === scope.environmentId) {
                   if (input.clientRequestId !== undefined) {
                     yield* peerRouteDecisions.clear(decisionKey);
                     remoteRoutePinned = false;
                   }
+                  agentRouteFallbacks = remoteCandidatesToTry.slice(idx + 1);
                   input = {
                     ...input,
                     target: {
@@ -5864,6 +5949,9 @@ const make = Effect.gen(function* () {
                         Effect.orElseSucceed(() => undefined),
                       )) ?? fallbackCandidate.environmentId)
                     : fallbackCandidate.environmentId;
+                const fallbackRemoteProjectId = agentRemoteProjectIdByEnv?.get(
+                  fallbackCandidate.environmentId,
+                );
                 const retryExit = yield* Effect.exit(
                   dispatchRemoteDelegation({
                     environmentId: fallbackCandidate.environmentId,
@@ -5876,8 +5964,14 @@ const make = Effect.gen(function* () {
                       ...(fallbackCandidate.options === undefined
                         ? {}
                         : { options: fallbackCandidate.options }),
+                      ...(fallbackRemoteProjectId === undefined
+                        ? {}
+                        : { projectId: fallbackRemoteProjectId }),
                     },
                     sourceProjectId: remoteSourceProjectId,
+                    ...(fallbackRemoteProjectId === undefined
+                      ? {}
+                      : { remoteProjectId: fallbackRemoteProjectId }),
                   }),
                 );
                 if (Exit.isSuccess(retryExit)) {
@@ -6140,7 +6234,8 @@ const make = Effect.gen(function* () {
               skipQuotaCheck: isRetryOfAcceptedDelegation,
               skipAdvertisedModelCheck: isRetryOfAcceptedDelegation,
             });
-          const target = yield* resolveLocalTarget().pipe(
+          const targetResolution = yield* resolveLocalTarget().pipe(
+            Effect.map((resolved) => ({ kind: "local" as const, target: resolved })),
             Effect.catchIf(
               (error) =>
                 !isRetryOfAcceptedDelegation &&
@@ -6148,6 +6243,98 @@ const make = Effect.gen(function* () {
                 isDeterministicPreDispatchUnavailable(error),
               (error) =>
                 Effect.gen(function* () {
+                  if (input.agentRef !== undefined) {
+                    let lastError = error;
+                    const fallbackSourceProjectId = agentRouteSourceProjectId ?? targetProjectId;
+                    for (const fallbackCandidate of agentRouteFallbacks) {
+                      if (fallbackCandidate.environmentId === scope.environmentId) {
+                        input = {
+                          ...input,
+                          target: {
+                            ...(targetProjectId === parent.thread.projectId
+                              ? {}
+                              : { projectId: targetProjectId }),
+                            providerInstanceId: fallbackCandidate.instanceId,
+                            model: fallbackCandidate.model,
+                            ...(fallbackCandidate.options === undefined
+                              ? {}
+                              : { options: fallbackCandidate.options }),
+                          },
+                        };
+                        const localExit = yield* Effect.exit(resolveLocalTarget());
+                        if (Exit.isSuccess(localExit)) {
+                          return { kind: "local" as const, target: localExit.value };
+                        }
+                        const localError = localExit.cause.reasons.find(
+                          (reason) => reason._tag === "Fail",
+                        )?.error as OrchestratorMcpFailure | undefined;
+                        if (
+                          localError === undefined ||
+                          !isDeterministicPreDispatchUnavailable(localError)
+                        ) {
+                          return yield* Effect.failCause(localExit.cause);
+                        }
+                        lastError = localError;
+                        continue;
+                      }
+                      const candidateLabel =
+                        !callerIsLinked &&
+                        scope.linkedEnvironments !== false &&
+                        Option.isSome(peerLinks)
+                          ? ((yield* peerLinks.value.get(fallbackCandidate.environmentId).pipe(
+                              Effect.map((link) => Option.getOrUndefined(link)?.label),
+                              Effect.orElseSucceed(() => undefined),
+                            )) ?? fallbackCandidate.environmentId)
+                          : fallbackCandidate.environmentId;
+                      const fallbackRemoteProjectId = agentRemoteProjectIdByEnv?.get(
+                        fallbackCandidate.environmentId,
+                      );
+                      yield* ensureBoardPrepared();
+                      const retryExit = yield* Effect.exit(
+                        dispatchRemoteDelegation({
+                          environmentId: fallbackCandidate.environmentId,
+                          environmentLabel: candidateLabel,
+                          effectiveInput: input,
+                          effectiveTarget: {
+                            environmentId: fallbackCandidate.environmentId,
+                            providerInstanceId: fallbackCandidate.instanceId,
+                            model: fallbackCandidate.model,
+                            ...(fallbackCandidate.options === undefined
+                              ? {}
+                              : { options: fallbackCandidate.options }),
+                            ...(fallbackRemoteProjectId === undefined
+                              ? {}
+                              : { projectId: fallbackRemoteProjectId }),
+                          },
+                          sourceProjectId: fallbackSourceProjectId,
+                          ...(fallbackRemoteProjectId === undefined
+                            ? {}
+                            : { remoteProjectId: fallbackRemoteProjectId }),
+                        }),
+                      );
+                      if (Exit.isSuccess(retryExit)) {
+                        return { kind: "remote" as const, result: retryExit.value };
+                      }
+                      const retryError = retryExit.cause.reasons.find(
+                        (reason) => reason._tag === "Fail",
+                      )?.error as OrchestratorMcpFailure | undefined;
+                      if (retryError !== undefined && isDefinitelyNotDispatched(retryError)) {
+                        remoteDispatchMayHaveSent = false;
+                        if (input.clientRequestId !== undefined) {
+                          yield* peerRouteDecisions.clear(decisionKey);
+                          remoteRoutePinned = false;
+                        }
+                      }
+                      if (
+                        retryError === undefined ||
+                        !isDeterministicPreDispatchUnavailable(retryError)
+                      ) {
+                        return yield* Effect.failCause(retryExit.cause);
+                      }
+                      lastError = retryError;
+                    }
+                    return yield* lastError;
+                  }
                   const localCandidates = yield* buildLocalModelCandidates({
                     providers: withWorkspaceModels(providers, targetCwd),
                     settings,
@@ -6195,10 +6382,14 @@ const make = Effect.gen(function* () {
                   if (!fellBack) {
                     return yield* error;
                   }
-                  return yield* resolveLocalTarget();
+                  return { kind: "local" as const, target: yield* resolveLocalTarget() };
                 }),
             ),
           );
+          if (targetResolution.kind === "remote") {
+            return targetResolution.result;
+          }
+          const target = targetResolution.target;
           const runtimeMode = yield* resolveRuntimeMode(
             parent.thread.runtimeMode,
             input.runtimeMode,

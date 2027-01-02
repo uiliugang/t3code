@@ -140,15 +140,14 @@ export function importVirtualBindings(
     const filteredTargets = rawTargets?.filter(
       (candidate) => candidate.environmentId === undefined && isBindingAvailable(candidate),
     );
+    const hasEmptyFilteredPool = filteredTargets !== undefined && filteredTargets.length === 0;
     const imported: VirtualModel = {
       ...entryWithoutFallback,
-      binding: available ? entry.binding : null,
-      ...(fallbackAvailable && entry.fallbackBinding
+      binding: hasEmptyFilteredPool ? null : available ? entry.binding : null,
+      ...(fallbackAvailable && entry.fallbackBinding && !hasEmptyFilteredPool
         ? { fallbackBinding: entry.fallbackBinding }
         : {}),
-      ...(filteredTargets !== undefined && filteredTargets.length > 0
-        ? { targets: filteredTargets }
-        : {}),
+      ...(filteredTargets !== undefined ? { targets: filteredTargets } : {}),
     };
     additions.push([id, imported]);
   }

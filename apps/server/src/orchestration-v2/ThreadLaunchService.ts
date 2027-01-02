@@ -73,8 +73,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SkillManager from "../skills/SkillManager.ts";
+import { resolveThreadEffectiveTags } from "../skills/EffectiveSkillResolver.ts";
+import * as TagService from "../tags/TagService.ts";
 import { collectLocalAgentCapabilities } from "../agent/resolveAgentExecution.ts";
 import { evaluateAgentToolScope } from "../mcp/resolveAgentTools.ts";
 import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
@@ -469,7 +472,9 @@ const make = Effect.gen(function* () {
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const skillManager = yield* Effect.serviceOption(SkillManager.SkillManager);
+  const tagService = yield* Effect.serviceOption(TagService.TagService);
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -2276,13 +2281,44 @@ const make = Effect.gen(function* () {
         const syncedState = Option.isSome(skillManager)
           ? yield* skillManager.value.listSyncedState.pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
+        const localEnvId = Option.isSome(serverEnvironment)
+          ? yield* serverEnvironment.value.getEnvironmentId.pipe(
+              Effect.orElseSucceed(() => syncedState?.environmentId),
+            )
+          : syncedState?.environmentId;
+        const tagSnapshot = Option.isSome(tagService)
+          ? yield* tagService.value.snapshot.pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        const activeTagIds =
+          tagSnapshot !== undefined && localEnvId !== undefined
+            ? (yield* resolveThreadEffectiveTags({
+                thread: {
+                  projectId: input.projectId,
+                  workspace: undefined,
+                  workspaceConfiguration: undefined,
+                  scratchTags: input.scratchTags,
+                  inheritedTagIds: undefined,
+                },
+                environmentId: localEnvId,
+                tagSnapshot,
+                project,
+                isScratch: yield* managedFolders
+                  .isScratchProject(input.projectId)
+                  .pipe(Effect.orElseSucceed(() => false)),
+              })).activeTagIds
+            : undefined;
         const selfInvocation = yield* resolveOptionalSelfInvocation;
         const localCapabilities = collectLocalAgentCapabilities({
+          ...(localEnvId === undefined ? {} : { localEnvironmentId: localEnvId }),
           settings: currentSettings,
           projectId: input.projectId,
           providers,
+          targetProviderInstanceId: input.modelSelection.instanceId,
           cwd: project.workspaceRoot,
           ...(syncedState === undefined ? {} : { syncedState }),
+          ...(tagSnapshot === undefined ? {} : { tagSnapshot }),
+          ...(activeTagIds === undefined ? {} : { activeTagIds }),
+          ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
           ...(selfInvocation === undefined ? {} : { selfInvocation }),
         });
         const evaluation = evaluateAgentToolScope(

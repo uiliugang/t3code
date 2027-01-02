@@ -197,4 +197,67 @@ describe("resolveAgentRoute", () => {
     expect(overloadedVsStale.selected).toEqual(gm3Astra);
     expect(overloadedVsStale.fallbacks).toEqual([macNeon]);
   });
+
+  it("enforces model-level quota exhaustion and provider-scoped skills per candidate", () => {
+    const codexA: ExecutionCandidate = {
+      environmentId: mac,
+      instanceId: codex,
+      model: "model-exhausted",
+      weight: 1,
+    };
+    const codexB: ExecutionCandidate = {
+      environmentId: mac,
+      instanceId: codex,
+      model: "model-ready",
+      weight: 1,
+    };
+    const quotaRoute = resolveAgentRoute({
+      candidates: [codexA, codexB],
+      strategy: "failover",
+      environmentSelection: "auto",
+      workspaceMode: "local",
+      currentEnvironmentId: mac,
+      environments: {
+        [mac]: {
+          online: true,
+          providers: {
+            [codex]: {
+              ready: true,
+              models: ["model-exhausted", "model-ready"],
+              quotaStatus: "available",
+              modelQuotaStatuses: {
+                "model-exhausted": "exhausted",
+                "model-ready": "available",
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(quotaRoute.selected).toEqual(codexB);
+    expect(quotaRoute.excludedReasons).toEqual([{ candidate: codexA, reason: "quota_exhausted" }]);
+
+    const skillRoute = resolveAgentRoute({
+      candidates: [codexB, macNeon],
+      strategy: "failover",
+      environmentSelection: "auto",
+      workspaceMode: "local",
+      currentEnvironmentId: mac,
+      skillsScope: { mode: "allowlist", include: ["neon-only"], required: ["neon-only"] },
+      environments: {
+        [mac]: {
+          online: true,
+          availableSkills: ["neon-only"],
+          providers: {
+            [codex]: { ready: true, availableSkills: [] },
+            [antigravity]: { ready: true, availableSkills: ["neon-only"] },
+          },
+        },
+      },
+    });
+    expect(skillRoute.selected).toEqual(macNeon);
+    expect(skillRoute.excludedReasons).toEqual([
+      { candidate: codexB, reason: "missing_required_skills", missing: ["neon-only"] },
+    ]);
+  });
 });

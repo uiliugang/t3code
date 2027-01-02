@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -1133,6 +1134,28 @@ describe("virtual model role selections", () => {
     });
     expect(cleared.disabledManagedSkillIds).toEqual([]);
     expect(cleared.skillSyncBridgeOptIn).toBe(false);
+  });
+
+  it("imports remote-only virtual model pools as empty pools without re-enabling stale bindings", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const result = importVirtualBindings(
+      {
+        "remote-pool": {
+          binding: { instanceId: codex, model: "gpt-6.3-astra" },
+          fallbackBinding: { instanceId: codex, model: "gpt-6-luna" },
+          strategy: "balanced",
+          targets: [{ environmentId: remoteEnv, instanceId: codex, model: "gpt-6.3-astra" }],
+        },
+      },
+      DEFAULT_SERVER_SETTINGS,
+      () => true,
+    );
+    expect(result.importVirtualModels?.["remote-pool"]).toEqual({
+      binding: null,
+      strategy: "balanced",
+      targets: [],
+    });
   });
 });
 

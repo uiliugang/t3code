@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  type AgentSnapshot,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   IsoDateTime,
@@ -11,6 +12,8 @@ import {
   type SkillTarget,
   type TagId,
   ThreadId,
+  type ThreadToolOverrides,
+  type ToolScope,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -174,6 +177,8 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
   const targetDir = path.join(directory, "targets", "default");
   const scratchTagsRef = yield* Ref.make<ReadonlyArray<TagId>>([]);
   const disabledThreadSkillsRef = yield* Ref.make<Readonly<Record<string, boolean>>>({});
+  const threadToolOverridesRef = yield* Ref.make<ThreadToolOverrides | undefined>(undefined);
+  const threadAgentRef = yield* Ref.make<AgentSnapshot | undefined>(undefined);
 
   const baseEnvLayer = Layer.succeed(
     ServerEnvironment.ServerEnvironment,
@@ -206,6 +211,17 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
         }
         const scratchTags = yield* Ref.get(scratchTagsRef);
         const managedSkillIds = yield* Ref.get(disabledThreadSkillsRef);
+        const extraOverrides = yield* Ref.get(threadToolOverridesRef);
+        const agent = yield* Ref.get(threadAgentRef);
+        const mergedOverrides: ThreadToolOverrides | undefined =
+          Object.keys(managedSkillIds).length > 0 || extraOverrides !== undefined
+            ? {
+                ...extraOverrides,
+                ...(Object.keys(managedSkillIds).length > 0
+                  ? { managedSkillIds: { ...extraOverrides?.managedSkillIds, ...managedSkillIds } }
+                  : {}),
+              }
+            : undefined;
         const shell = liveThreadShell(threadId);
         const projection = idleThreadProjection(shell);
         return {
@@ -219,9 +235,8 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
             ...(scratchTags.length > 0
               ? { scratchTags: { tagIds: scratchTags, source: "manual" as const } }
               : {}),
-            ...(Object.keys(managedSkillIds).length > 0
-              ? { toolOverrides: { managedSkillIds } }
-              : {}),
+            ...(mergedOverrides !== undefined ? { toolOverrides: mergedOverrides } : {}),
+            ...(agent !== undefined ? { agent } : {}),
           },
         };
       }),
@@ -299,17 +314,36 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
 
+  const settingsService = Context.get(ctx, ServerSettings.ServerSettingsService);
   return {
     stateDir: config.stateDir,
     manager,
     syncStore,
     tags,
+    settingsService,
     server,
     callTool,
     installSkill,
     setScratchTags: (ids: ReadonlyArray<TagId>) => Ref.set(scratchTagsRef, ids),
     setThreadManagedOverrides: (overrides: Readonly<Record<string, boolean>>) =>
       Ref.set(disabledThreadSkillsRef, overrides),
+    setThreadToolOverrides: (overrides: ThreadToolOverrides | undefined) =>
+      Ref.set(threadToolOverridesRef, overrides),
+    setThreadAgentSkills: (skills: ToolScope | undefined) =>
+      Ref.set(
+        threadAgentRef,
+        skills === undefined
+          ? undefined
+          : {
+              ref: {
+                ownerEnvironmentId: envId,
+                agentId: "agent-skills-test" as AgentSnapshot["ref"]["agentId"],
+              },
+              revision: "rev-1",
+              name: "Scoped Agent",
+              skills,
+            },
+      ),
   };
 });
 
@@ -973,4 +1007,61 @@ it.effect("enforces runtime input bounds and trimming on t3_skill_list and t3_sk
       expect(res.json, label).toMatchObject({ code: "invalid_request" });
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "enforces thread.agent.skills allowlist and prevents toolOverrides from bypassing project/env disables",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-agent-scope-" });
+      const harness = yield* makeHarness(root);
+      const skillDir = yield* makeSkillSource(fs, path, root, {
+        dirName: "alpha-skill",
+        name: "alpha-skill",
+        description: "Alpha managed skill",
+      });
+      const alphaId = yield* harness.installSkill(skillDir);
+
+      // Empty allowlist denies all managed skills in both list and read.
+      yield* harness.setThreadAgentSkills({ mode: "allowlist", include: [] });
+      const emptyList = yield* harness.callTool("t3_skill_list", agScope());
+      expect(emptyList.isError).toBe(false);
+      expect(emptyList.json).toEqual({ skills: [], totalMatched: 0, truncated: false });
+
+      const deniedRead = yield* harness.callTool("t3_skill_read", agScope(), {
+        skill: "alpha-skill",
+      });
+      expect(deniedRead.isError).toBe(true);
+      expect(deniedRead.json).toMatchObject({ code: "invalid_request" });
+
+      // Non-empty allowlist allows alpha-skill when permitted by project/env.
+      yield* harness.setThreadAgentSkills({ mode: "allowlist", include: ["alpha-skill"] });
+      const allowedList = yield* harness.callTool("t3_skill_list", agScope());
+      expect(allowedList.isError).toBe(false);
+      expect(allowedList.json).toMatchObject({ totalMatched: 1 });
+
+      // Project disable cannot be bypassed by thread.toolOverrides when agent.skills is set.
+      yield* harness.settingsService.updateSettings({
+        projectSettingsOverrides: {
+          [ProjectId.make("project:skills-test")]: {
+            disabledManagedSkillIds: { [alphaId]: true },
+          },
+        },
+      });
+      yield* harness.setThreadToolOverrides({
+        managedSkillIds: { [alphaId]: true },
+        skills: { "alpha-skill": true },
+      });
+      const lockedList = yield* harness.callTool("t3_skill_list", agScope());
+      expect(lockedList.isError).toBe(false);
+      expect(lockedList.json).toEqual({ skills: [], totalMatched: 0, truncated: false });
+
+      const lockedRead = yield* harness.callTool("t3_skill_read", agScope(), {
+        skill: "alpha-skill",
+      });
+      expect(lockedRead.isError).toBe(true);
+      expect(lockedRead.json).toMatchObject({ code: "invalid_request" });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

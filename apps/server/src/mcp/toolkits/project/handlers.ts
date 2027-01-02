@@ -112,6 +112,7 @@ import { watchBotLaunchedThreadInSettings } from "../../../assistant/botSupervis
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isMissingRequiredToolsError = Schema.is(ThreadLaunch.ThreadLaunchMissingRequiredToolsError);
 const isMissingFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
 const isNotFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
 
@@ -1500,6 +1501,12 @@ const launchesThread = McpToolAccess.startsThreads(
             if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
               return new OrchestratorMcpFailure({
                 code: "invalid_request",
+                message: error.cause.message,
+              });
+            }
+            if (error._tag === "ThreadLaunchError" && isMissingRequiredToolsError(error.cause)) {
+              return new OrchestratorMcpFailure({
+                code: "provider_unavailable",
                 message: error.cause.message,
               });
             }

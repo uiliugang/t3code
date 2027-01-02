@@ -538,6 +538,8 @@ const DraftPreset = Schema.Struct({
     worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
     botSupervision: Schema.optionalKey(Schema.Boolean),
     initialScratchTagIds: Schema.optionalKey(Schema.Array(TagId)),
+    agentRef: Schema.optionalKey(Schema.NullOr(AgentRef)),
+    agentModelOverride: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   }),
 });
 const isDraftPreset = Schema.is(DraftPreset);

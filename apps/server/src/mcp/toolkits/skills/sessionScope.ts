@@ -41,7 +41,10 @@ import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentity
 import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../../../serverSettings.ts";
-import { resolveThreadEffectiveTags } from "../../../skills/EffectiveSkillResolver.ts";
+import {
+  applyAgentSkillsScopeToEffective,
+  resolveThreadEffectiveTags,
+} from "../../../skills/EffectiveSkillResolver.ts";
 import type * as SkillManager from "../../../skills/SkillManager.ts";
 import * as SkillSyncStore from "../../../skills/SkillSyncStore.ts";
 import * as TagService from "../../../tags/TagService.ts";
@@ -774,31 +777,40 @@ export const resolveSessionSkills = Effect.fn("SkillsSessionScope.resolveSession
     thread !== null && thread.deletedAt === null && "toolOverrides" in thread
       ? thread.toolOverrides
       : undefined;
+  const threadAgentSkills =
+    thread !== null && thread.deletedAt === null && "agent" in thread
+      ? thread.agent?.skills
+      : undefined;
 
-  const rawEffective = resolveEffectiveSkills({
-    currentEnvironmentId: environmentId,
-    peerTrusted: true,
-    bridgeOptedIn: settings.skillSyncBridgeOptIn === true,
-    provider: normalizeEffectiveSkillProviderKind(providerKind),
-    definitions: syncedState.definitions,
-    installationsBySkillId,
-    localPackages,
-    tagsById,
-    activeTagIds,
-    projectSkills,
-    providerNativeSkills,
-    environmentDisabledManagedSkillIds: settings.disabledManagedSkillIds,
-    projectDisabledManagedSkillIds:
-      projectId === undefined
-        ? undefined
-        : settings.projectSettingsOverrides[projectId]?.disabledManagedSkillIds,
-    environmentDisabledSkills: settings.disabledSkills,
-    projectDisabledSkills:
-      projectId === undefined
-        ? undefined
-        : settings.projectSettingsOverrides[projectId]?.disabledSkills,
-    threadToolOverrides,
-  });
+  const rawEffective = applyAgentSkillsScopeToEffective(
+    resolveEffectiveSkills({
+      currentEnvironmentId: environmentId,
+      peerTrusted: true,
+      bridgeOptedIn: settings.skillSyncBridgeOptIn === true,
+      provider: normalizeEffectiveSkillProviderKind(providerKind),
+      definitions: syncedState.definitions,
+      installationsBySkillId,
+      localPackages,
+      tagsById,
+      activeTagIds,
+      projectSkills,
+      providerNativeSkills,
+      environmentDisabledManagedSkillIds: settings.disabledManagedSkillIds,
+      projectDisabledManagedSkillIds:
+        projectId === undefined
+          ? undefined
+          : settings.projectSettingsOverrides[projectId]?.disabledManagedSkillIds,
+      environmentDisabledSkills: settings.disabledSkills,
+      projectDisabledSkills:
+        projectId === undefined
+          ? undefined
+          : settings.projectSettingsOverrides[projectId]?.disabledSkills,
+      threadToolOverrides,
+    }),
+    threadUnavailable ? undefined : threadAgentSkills,
+    settings,
+    projectId,
+  );
 
   // Fail closed when a thread-scoped caller references a missing or deleted thread so disabled overrides are never skipped.
   const effective: EffectiveSkillsResult = threadUnavailable

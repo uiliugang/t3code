@@ -323,9 +323,10 @@ function skillMatchesAgentScope(skill: EffectiveSkill, scope: ToolScope): boolea
 function projectEnvDisabledReason(
   skill: EffectiveSkill,
   settings: ServerSettings,
-  projectId: ProjectId,
+  projectId: ProjectId | undefined,
 ): "disabled-by-project" | "disabled-by-environment" | undefined {
-  const projectOverrides = settings.projectSettingsOverrides[projectId];
+  const projectOverrides =
+    projectId === undefined ? undefined : settings.projectSettingsOverrides[projectId];
   const projectDisabledManaged = projectOverrides?.disabledManagedSkillIds;
   const projectDisabledSkills = projectOverrides?.disabledSkills;
   const declaredKey = skill.declaredName.toLowerCase();
@@ -367,11 +368,11 @@ function projectEnvDisabledReason(
   return undefined;
 }
 
-function applyAgentSkillsScopeToEffective(
+export function applyAgentSkillsScopeToEffective(
   effective: ReturnType<typeof resolveEffectiveSkills>,
   scope: ToolScope | undefined,
   settings: ServerSettings,
-  projectId: ProjectId,
+  projectId: ProjectId | undefined,
 ): ReturnType<typeof resolveEffectiveSkills> {
   if (scope === undefined) return effective;
   const skills = effective.skills.map((skill) => {

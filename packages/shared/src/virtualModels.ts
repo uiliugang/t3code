@@ -96,9 +96,12 @@ export function projectVirtualModels(settings: ProjectSettingsOverrides, source:
 }
 
 export function bindingProviders(models: ServerSettings["virtualModels"]) {
-  return Object.values(models ?? {}).flatMap(({ binding, fallbackBinding }) => [
+  return Object.values(models ?? {}).flatMap(({ binding, fallbackBinding, targets }) => [
     ...(binding && typeof binding !== "string" ? [binding.instanceId] : []),
     ...(fallbackBinding ? [fallbackBinding.instanceId] : []),
+    ...(targets ?? []).flatMap((target) =>
+      target.environmentId === undefined ? [target.instanceId] : [],
+    ),
   ]);
 }
 
@@ -175,7 +178,8 @@ function hasOnlyRemoteTargets(
   currentEnvironmentId?: EnvironmentId,
 ): boolean {
   const targets = entry?.targets;
-  if (!targets || targets.length === 0) return false;
+  if (targets === undefined) return false;
+  if (targets.length === 0) return true;
   return targets.every(
     (target) =>
       target.environmentId !== undefined &&

@@ -4,12 +4,17 @@ import {
   type AgentSnapshot,
   computeAgentSnapshotRevision,
   type EnvironmentId,
+  type PeerCatalogQuotaStatus,
   type PeerModelCatalogEntry,
   type ProjectId,
+  type ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
   type ServerProvider,
   type ServerSettings,
   type SkillSyncedState,
+  type TagId,
+  type TagRegistrySnapshot,
+  type ThreadToolOverrides,
   type UsageLimitSourceSnapshots,
   type VirtualModel,
   type VirtualModelStrategy,
@@ -23,6 +28,7 @@ import {
   type ResolveAgentRouteResult,
 } from "@t3tools/shared/agentRouting";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
+import { type LocalSkillPackage, resolveEffectiveSkills } from "@t3tools/shared/effectiveSkills";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { virtualModelTargets } from "@t3tools/shared/virtualModels";
@@ -44,13 +50,78 @@ interface LocalAgentCapabilities {
   readonly projectDisabledMcpServers: ReadonlyArray<string>;
 }
 
+function collectProviderManagedSkillNames(input: {
+  readonly localEnvironmentId: EnvironmentId;
+  readonly settings: ServerSettings;
+  readonly projectId: ProjectId | null;
+  readonly provider: ServerProvider | undefined;
+  readonly syncedState: SkillSyncedState;
+  readonly tagSnapshot?: TagRegistrySnapshot | undefined;
+  readonly activeTagIds?: ReadonlySet<TagId> | undefined;
+  readonly toolOverrides?: ThreadToolOverrides | undefined;
+}): ReadonlyArray<string> {
+  const definitionsById = new Map(
+    input.syncedState.definitions
+      .filter((definition) => definition.deleted.value === null)
+      .map((definition) => [definition.id, definition]),
+  );
+  const installationsBySkillId = new Map(
+    input.syncedState.installations
+      .filter((installation) => installation.environmentId === input.localEnvironmentId)
+      .map((installation) => [installation.skillId, installation]),
+  );
+  const localPackages: ReadonlyArray<LocalSkillPackage> = input.syncedState.releases.map(
+    (release) => ({
+      release,
+      packageDir: `/skills/versions/${release.skillId}/${release.digest}`,
+    }),
+  );
+  const tagsById = new Map((input.tagSnapshot?.tags ?? []).map((tag) => [tag.id, tag]));
+  const projectOverrides =
+    input.projectId === null ? undefined : input.settings.projectSettingsOverrides[input.projectId];
+  const effective = resolveEffectiveSkills({
+    currentEnvironmentId: input.localEnvironmentId,
+    peerTrusted: true,
+    bridgeOptedIn: input.settings.skillSyncBridgeOptIn === true,
+    provider: input.provider?.driver ?? "acp",
+    definitions: input.syncedState.definitions,
+    installationsBySkillId,
+    localPackages,
+    tagsById,
+    ...(input.activeTagIds === undefined ? {} : { activeTagIds: input.activeTagIds }),
+    environmentDisabledManagedSkillIds: input.settings.disabledManagedSkillIds,
+    projectDisabledManagedSkillIds: projectOverrides?.disabledManagedSkillIds,
+    environmentDisabledSkills: input.settings.disabledSkills,
+    projectDisabledSkills: projectOverrides?.disabledSkills,
+    threadToolOverrides: input.toolOverrides,
+  });
+
+  const names: Array<string> = [];
+  for (const skill of effective.skills) {
+    if (skill.origin !== "managed" || !skill.eligible || !skill.enabled) continue;
+    const definition = definitionsById.get(skill.skillId);
+    names.push(
+      skill.skillId,
+      ...(definition === undefined ? [] : [definition.meta.value.name]),
+      skill.declaredName,
+      skill.invocationName,
+      ...skill.aliases,
+    );
+  }
+  return names;
+}
+
 export function collectLocalAgentCapabilities(input: {
   readonly localEnvironmentId?: EnvironmentId | undefined;
   readonly settings: ServerSettings;
   readonly projectId: ProjectId | null;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly targetProviderInstanceId?: ProviderInstanceId | undefined;
   readonly cwd?: string | undefined;
   readonly syncedState?: SkillSyncedState | undefined;
+  readonly tagSnapshot?: TagRegistrySnapshot | undefined;
+  readonly activeTagIds?: ReadonlySet<TagId> | undefined;
+  readonly toolOverrides?: ThreadToolOverrides | undefined;
   readonly selfInvocation?: SelfInvocation | undefined;
 }): LocalAgentCapabilities {
   const builtIn = resolveBuiltInMeituanMcpServers(input.settings, input.selfInvocation);
@@ -66,59 +137,83 @@ export function collectLocalAgentCapabilities(input: {
         };
   const resolvedProject = resolveProjectSettings(effectiveSettings, input.projectId).settings;
 
+  const threadMcpOverrides = input.toolOverrides?.mcpServers;
+  const threadDisabledMcp = new Set<string>();
+  if (threadMcpOverrides !== undefined) {
+    for (const [name, enabled] of Object.entries(threadMcpOverrides)) {
+      if (enabled === false) threadDisabledMcp.add(name);
+    }
+  }
   const availableMcpServers = Object.entries(resolvedProject.mcpServers)
-    .filter(([, server]) => server.enabled)
+    .filter(([name, server]) => server.enabled && !threadDisabledMcp.has(name))
     .map(([name]) => name)
     .sort(compareStrings);
-  const projectDisabledMcpServers = Object.entries(resolvedProject.mcpServers)
-    .filter(([, server]) => !server.enabled)
-    .map(([name]) => name)
-    .sort(compareStrings);
+  const projectDisabledMcpSet = new Set<string>(
+    Object.entries(resolvedProject.mcpServers)
+      .filter(([, server]) => !server.enabled)
+      .map(([name]) => name),
+  );
+  for (const name of threadDisabledMcp) {
+    if (Object.hasOwn(resolvedProject.mcpServers, name)) {
+      projectDisabledMcpSet.add(name);
+    }
+  }
+  const projectDisabledMcpServers = Array.from(projectDisabledMcpSet).sort(compareStrings);
 
-  const disabledManagedSkillIds = new Set(resolvedProject.disabledManagedSkillIds);
+  const threadSkillOverrides = input.toolOverrides?.skills;
+  const disabledSkillsSet = new Set<string>(resolvedProject.disabledSkills);
+  if (threadSkillOverrides !== undefined) {
+    for (const [name, enabled] of Object.entries(threadSkillOverrides)) {
+      if (enabled === false) {
+        disabledSkillsSet.add(name);
+      }
+    }
+  }
+  const projectDisabledSkills = Array.from(disabledSkillsSet).sort(compareStrings);
+
+  const scopedProviders =
+    input.targetProviderInstanceId === undefined
+      ? input.providers
+      : input.providers.filter(
+          (provider) => provider.instanceId === input.targetProviderInstanceId,
+        );
   const managedSkillNames: Array<string> = [];
   if (input.syncedState !== undefined) {
     const targetEnvId = input.localEnvironmentId ?? input.syncedState.environmentId;
-    const definitionsById = new Map(
-      input.syncedState.definitions
-        .filter((definition) => definition.deleted.value === null)
-        .map((definition) => [definition.id, definition]),
-    );
-    const releasesByKey = new Map(
-      input.syncedState.releases.map((release) => [
-        `${release.skillId}\0${release.digest}`,
-        release,
-      ]),
-    );
-    for (const installation of input.syncedState.installations) {
-      if (installation.environmentId !== targetEnvId) continue;
-      if (installation.installedDigest === null) continue;
-      if (disabledManagedSkillIds.has(installation.skillId)) continue;
-      const definition = definitionsById.get(installation.skillId);
-      if (definition === undefined) continue;
-      const release = releasesByKey.get(`${installation.skillId}\0${installation.installedDigest}`);
-      const names = [
-        definition.id,
-        definition.meta.value.name,
-        ...(release === undefined ? [] : [release.declaredName]),
-      ];
-      if (names.some((name) => isSkillDisabled(resolvedProject.disabledSkills, name))) {
-        continue;
-      }
-      managedSkillNames.push(...names);
+    const providersToEvaluate: ReadonlyArray<ServerProvider | undefined> =
+      input.targetProviderInstanceId !== undefined
+        ? [scopedProviders[0]]
+        : scopedProviders.length > 0
+          ? scopedProviders
+          : [undefined];
+    for (const provider of providersToEvaluate) {
+      managedSkillNames.push(
+        ...collectProviderManagedSkillNames({
+          localEnvironmentId: targetEnvId,
+          settings: input.settings,
+          projectId: input.projectId,
+          provider,
+          syncedState: input.syncedState,
+          tagSnapshot: input.tagSnapshot,
+          activeTagIds: input.activeTagIds,
+          toolOverrides: input.toolOverrides,
+        }),
+      );
     }
   }
 
   const availableSkills = collectAvailableSkillNames(
-    input.providers,
+    scopedProviders.map((provider) =>
+      Array.isArray(provider.skills) ? provider : ({ ...provider, skills: [] } as ServerProvider),
+    ),
     input.cwd,
     managedSkillNames,
-  ).filter((name) => !isSkillDisabled(resolvedProject.disabledSkills, name));
+  ).filter((name) => !isSkillDisabled(projectDisabledSkills, name));
 
   return {
     availableSkills,
     availableMcpServers,
-    projectDisabledSkills: resolvedProject.disabledSkills,
+    projectDisabledSkills,
     projectDisabledMcpServers,
   };
 }
@@ -222,9 +317,17 @@ export function buildAgentRouteEnvironments(input: {
   readonly localUsageLimitSources?: UsageLimitSourceSnapshots | undefined;
   readonly nowMs?: number | undefined;
   readonly localAvailableSkills?: ReadonlyArray<string> | undefined;
+  readonly localAvailableSkillsByProvider?:
+    | Readonly<Record<string, ReadonlyArray<string>>>
+    | undefined;
   readonly localAvailableMcpServers?: ReadonlyArray<string> | undefined;
   readonly localProjectDisabledSkills?: ReadonlyArray<string> | undefined;
   readonly localProjectDisabledMcpServers?: ReadonlyArray<string> | undefined;
+  readonly localSyncedState?: SkillSyncedState | undefined;
+  readonly localCwd?: string | undefined;
+  readonly localTagSnapshot?: TagRegistrySnapshot | undefined;
+  readonly localActiveTagIds?: ReadonlySet<TagId> | undefined;
+  readonly localToolOverrides?: ThreadToolOverrides | undefined;
   readonly peerCatalogs: ReadonlyArray<PeerModelCatalogEntry>;
   readonly matchingRepoEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
   readonly orchestrationCapableInstanceIds?: ReadonlySet<string> | undefined;
@@ -254,10 +357,58 @@ export function buildAgentRouteEnvironments(input: {
             usageLimitSources: input.localUsageLimitSources,
             now: input.nowMs,
           });
+    let modelQuotaStatuses: Record<string, PeerCatalogQuotaStatus> | undefined;
+    if (input.localUsageLimitSources !== undefined && input.nowMs !== undefined) {
+      const perModel: Record<string, PeerCatalogQuotaStatus> = {};
+      for (const model of provider.models) {
+        perModel[model.slug] = resolveProviderQuotaStatus({
+          provider,
+          model: model.slug,
+          usageLimitSources: input.localUsageLimitSources,
+          now: input.nowMs,
+        });
+      }
+      if (Object.keys(perModel).length > 0) {
+        modelQuotaStatuses = perModel;
+      }
+    }
+    const providerAvailableSkills =
+      input.localAvailableSkillsByProvider !== undefined &&
+      Object.hasOwn(input.localAvailableSkillsByProvider, provider.instanceId)
+        ? input.localAvailableSkillsByProvider[provider.instanceId]
+        : input.localSettings !== undefined &&
+            (input.localSyncedState !== undefined ||
+              Array.isArray(provider.skills) ||
+              Array.isArray(provider.workspaceSnapshots))
+          ? collectLocalAgentCapabilities({
+              localEnvironmentId: input.localEnvironmentId,
+              settings: input.localSettings,
+              projectId: input.localProjectId ?? null,
+              providers: input.localProviders,
+              targetProviderInstanceId: provider.instanceId,
+              ...(input.localCwd === undefined ? {} : { cwd: input.localCwd }),
+              ...(input.localSyncedState === undefined
+                ? {}
+                : { syncedState: input.localSyncedState }),
+              ...(input.localTagSnapshot === undefined
+                ? {}
+                : { tagSnapshot: input.localTagSnapshot }),
+              ...(input.localActiveTagIds === undefined
+                ? {}
+                : { activeTagIds: input.localActiveTagIds }),
+              ...(input.localToolOverrides === undefined
+                ? {}
+                : { toolOverrides: input.localToolOverrides }),
+            }).availableSkills
+          : undefined;
     localProviders[provider.instanceId] = {
       ready,
       models: provider.models.map((model) => model.slug),
       ...(quotaStatus === undefined ? {} : { quotaStatus }),
+      ...(modelQuotaStatuses === undefined ? {} : { modelQuotaStatuses }),
+      ...(providerAvailableSkills === undefined
+        ? {}
+        : { availableSkills: providerAvailableSkills }),
     };
   }
   environments[input.localEnvironmentId] = {
@@ -281,14 +432,21 @@ export function buildAgentRouteEnvironments(input: {
   for (const peer of input.peerCatalogs) {
     const providers: Record<string, AgentRouteProviderState> = {};
     for (const provider of peer.providers) {
+      let modelQuotaStatuses: Record<string, PeerCatalogQuotaStatus> | undefined;
+      for (const model of provider.models) {
+        if (model.quotaStatus === undefined) continue;
+        modelQuotaStatuses ??= {};
+        modelQuotaStatuses[model.slug] = model.quotaStatus;
+      }
       providers[provider.providerInstanceId] = {
         ready: provider.canRunChildTask,
         models: provider.models.map((model) => model.slug),
         quotaStatus: provider.quotaStatus,
+        ...(modelQuotaStatuses === undefined ? {} : { modelQuotaStatuses }),
       };
     }
     environments[peer.environmentId] = {
-      online: peer.status === "reachable",
+      online: peer.status === "reachable" && peer.access !== "read-only",
       ...(input.matchingRepoEnvironmentIds === undefined
         ? {}
         : { projectMatched: input.matchingRepoEnvironmentIds.has(peer.environmentId) }),

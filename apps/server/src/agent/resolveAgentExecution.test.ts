@@ -11,6 +11,8 @@ import {
   type ServerSettings,
   SkillId,
   type SkillSyncedState,
+  TagId,
+  type TagRegistrySnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -436,6 +438,401 @@ describe("resolveAgentExecution", () => {
     expect(
       quotaRoute.excludedReasons.some(
         (entry) => entry.candidate.environmentId === envLocal && entry.reason === "quota_exhausted",
+      ),
+    ).toBe(true);
+  });
+
+  it("filters read-only peers and model-level exhausted quotas for both local and peer providers", () => {
+    const modelPoolSettings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      agents: {
+        [localAgent.id]: {
+          id: localAgent.id,
+          name: "Model Quota Agent",
+          model: { kind: "virtual", virtualModelId: "model-pool" },
+        },
+      },
+      virtualModels: {
+        "model-pool": {
+          binding: null,
+          strategy: "failover",
+          targets: [
+            { environmentId: envLocal, instanceId: codex, model: "model-exhausted" },
+            { environmentId: envRemote, instanceId: antigravity, model: "remote-exhausted" },
+            { environmentId: envRemote, instanceId: antigravity, model: "remote-ok" },
+          ],
+        },
+      },
+    };
+    const resolved = resolveAgentDefinition({
+      ref: { ownerEnvironmentId: envLocal, agentId: localAgent.id },
+      localEnvironmentId: envLocal,
+      localSettings: modelPoolSettings,
+      peerCatalogs: [],
+    })!;
+    const readOnlyPeer = remoteCatalog({
+      access: "read-only",
+      providers: [
+        {
+          providerInstanceId: antigravity,
+          driverKind: "antigravity" as never,
+          displayName: "Antigravity",
+          models: [
+            { slug: "remote-exhausted", name: "Exhausted", quotaStatus: "exhausted" },
+            { slug: "remote-ok", name: "OK", quotaStatus: "available" },
+          ],
+          canRunChildTask: true,
+          quotaStatus: "available",
+          unavailableReasons: [],
+        },
+      ],
+    });
+    const readOnlyEnvs = buildAgentRouteEnvironments({
+      localEnvironmentId: envLocal,
+      localProviders: [
+        {
+          ...localProvider,
+          models: [{ slug: "model-exhausted" }, { slug: "model-ok" }],
+          usageLimits: {
+            status: "available",
+            fetchedAt: "2027-01-02T00:00:00.000Z",
+            windows: [
+              {
+                id: "model-w",
+                label: "model-exhausted",
+                usedPercent: 100,
+                resetsAt: "2027-01-02T05:00:00.000Z",
+              },
+            ],
+          },
+        } as unknown as ServerProvider,
+      ],
+      localUsageLimitSources: [],
+      nowMs: Date.parse("2027-01-02T01:00:00.000Z"),
+      peerCatalogs: [readOnlyPeer],
+      matchingRepoEnvironmentIds: new Set([envRemote]),
+    });
+    expect(readOnlyEnvs[envRemote]?.online).toBe(false);
+    expect(readOnlyEnvs[envRemote]?.providers?.[antigravity]?.modelQuotaStatuses).toEqual({
+      "remote-exhausted": "exhausted",
+      "remote-ok": "available",
+    });
+
+    const writablePeer = { ...readOnlyPeer, access: "full-access" as const };
+    const writableEnvs = buildAgentRouteEnvironments({
+      localEnvironmentId: envLocal,
+      localProviders: [
+        {
+          ...localProvider,
+          models: [{ slug: "model-exhausted" }, { slug: "model-ok" }],
+          usageLimits: {
+            status: "available",
+            fetchedAt: "2027-01-02T00:00:00.000Z",
+            windows: [
+              {
+                id: "model-w",
+                label: "model-exhausted",
+                usedPercent: 100,
+                resetsAt: "2027-01-02T05:00:00.000Z",
+              },
+            ],
+          },
+        } as unknown as ServerProvider,
+      ],
+      localUsageLimitSources: [],
+      nowMs: Date.parse("2027-01-02T01:00:00.000Z"),
+      peerCatalogs: [writablePeer],
+      matchingRepoEnvironmentIds: new Set([envRemote]),
+    });
+    expect(writableEnvs[envRemote]?.online).toBe(true);
+    const route = routeResolvedAgent({
+      resolved,
+      localEnvironmentId: envLocal,
+      workspaceMode: "worktree_from_origin",
+      environments: writableEnvs,
+    });
+    expect(route.selected?.model).toBe("remote-ok");
+    expect(
+      route.excludedReasons.some(
+        (entry) =>
+          entry.candidate.model === "remote-exhausted" && entry.reason === "quota_exhausted",
+      ),
+    ).toBe(true);
+    expect(
+      buildAgentRouteEnvironments({
+        localEnvironmentId: envLocal,
+        localProviders: [
+          {
+            ...localProvider,
+            models: [{ slug: "model-exhausted" }, { slug: "model-ok" }],
+            usageLimits: {
+              status: "available",
+              fetchedAt: "2027-01-02T00:00:00.000Z",
+              windows: [
+                {
+                  id: "m1",
+                  label: "5h",
+                  usedPercent: 100,
+                  resetsAt: "2027-01-02T05:00:00.000Z",
+                },
+              ],
+            },
+          } as unknown as ServerProvider,
+        ],
+        localUsageLimitSources: [],
+        nowMs: Date.parse("2027-01-02T01:00:00.000Z"),
+        peerCatalogs: [],
+      })[envLocal]?.providers?.[codex]?.modelQuotaStatuses,
+    ).toEqual({
+      "model-exhausted": "exhausted",
+      "model-ok": "exhausted",
+    });
+  });
+
+  it("scopes available skills per target provider, tags, native features, and thread toolOverrides", () => {
+    const nowIso = IsoDateTime.make("2027-01-02T00:00:00.000Z");
+    const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envLocal };
+    const tagId = TagId.make("tag-backend");
+    const tagSnapshot: TagRegistrySnapshot = {
+      tags: [
+        {
+          id: tagId,
+          name: "backend",
+          color: "blue",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        } as unknown as TagRegistrySnapshot["tags"][number],
+      ],
+      repositoryTags: [],
+    };
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    const claudeProvider = {
+      instanceId: claudeId,
+      driver: "claudeAgent",
+      enabled: true,
+      status: "ready",
+      models: [{ slug: "claude-opus" }],
+      skills: [{ name: "claude-only", path: "/c", enabled: true }],
+    } as unknown as ServerProvider;
+    const codexWithDriver = {
+      instanceId: codex,
+      driver: "codex",
+      enabled: true,
+      status: "ready",
+      models: [{ slug: "gpt-6.3-astra" }],
+      skills: [{ name: "codex-only", path: "/x", enabled: true }],
+    } as unknown as ServerProvider;
+
+    const syncedState: SkillSyncedState = {
+      environmentId: envLocal,
+      definitions: [
+        {
+          id: SkillId.make("skill-hooks"),
+          createdAt: nowIso,
+          createdByEnvironmentId: envLocal,
+          meta: {
+            value: {
+              name: "hooks-skill",
+              description: "Needs hooks",
+              source: {
+                kind: "local",
+                sourceId: "local",
+                locator: "/tmp",
+                requestedSkill: "hooks",
+              },
+              policy: "manual",
+            },
+            clock,
+          },
+          desiredRelease: {
+            value: { digest: "d1", changeKind: "manual", updatedByEnvironmentId: envLocal },
+            clock,
+          },
+          propagation: { value: { mode: "local-only", originEnvironmentId: envLocal }, clock },
+          scope: {
+            value: { environments: { mode: "all" }, tags: { mode: "all" } },
+            clock,
+          },
+          deleted: { value: null, clock },
+        },
+        {
+          id: SkillId.make("skill-tagged"),
+          createdAt: nowIso,
+          createdByEnvironmentId: envLocal,
+          meta: {
+            value: {
+              name: "tagged-skill",
+              description: "Needs tag",
+              source: { kind: "local", sourceId: "local", locator: "/tmp", requestedSkill: "tag" },
+              policy: "manual",
+            },
+            clock,
+          },
+          desiredRelease: {
+            value: { digest: "d1", changeKind: "manual", updatedByEnvironmentId: envLocal },
+            clock,
+          },
+          propagation: { value: { mode: "local-only", originEnvironmentId: envLocal }, clock },
+          scope: {
+            value: { environments: { mode: "all" }, tags: { mode: "selected", ids: [tagId] } },
+            clock,
+          },
+          deleted: { value: null, clock },
+        },
+      ],
+      installations: [
+        {
+          skillId: SkillId.make("skill-hooks"),
+          environmentId: envLocal,
+          installedDigest: "d1",
+          actualDigest: "d1",
+          availableUpstreamDigest: null,
+          status: "installed",
+          failureReason: null,
+          failureDetail: null,
+          localVersions: ["d1"],
+          cliExports: [],
+          lastSyncedAt: nowIso,
+        },
+        {
+          skillId: SkillId.make("skill-tagged"),
+          environmentId: envLocal,
+          installedDigest: "d1",
+          actualDigest: "d1",
+          availableUpstreamDigest: null,
+          status: "installed",
+          failureReason: null,
+          failureDetail: null,
+          localVersions: ["d1"],
+          cliExports: [],
+          lastSyncedAt: nowIso,
+        },
+      ],
+      releases: [
+        {
+          skillId: SkillId.make("skill-hooks"),
+          digest: "d1",
+          createdAt: nowIso,
+          declaredName: "hooks-skill",
+          description: "Needs hooks",
+          capabilities: {
+            hasScripts: false,
+            hasReferences: false,
+            hasHooks: true,
+            disableModelInvocation: false,
+            userInvocable: true,
+            nativeFeaturesRequired: ["hooks"],
+          },
+          fileCount: 1,
+          totalBytes: 10,
+        },
+        {
+          skillId: SkillId.make("skill-tagged"),
+          digest: "d1",
+          createdAt: nowIso,
+          declaredName: "tagged-skill",
+          description: "Needs tag",
+          capabilities: {
+            hasScripts: false,
+            hasReferences: false,
+            hasHooks: false,
+            disableModelInvocation: false,
+            userInvocable: true,
+            nativeFeaturesRequired: [],
+          },
+          fileCount: 1,
+          totalBytes: 10,
+        },
+      ],
+    };
+
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: {
+        github: {
+          enabled: true,
+          transport: { type: "http", url: "https://gh.example/mcp", headers: [] },
+        },
+      },
+      agents: {
+        [localAgent.id]: {
+          id: localAgent.id,
+          name: "Hooks Agent",
+          model: { kind: "virtual", virtualModelId: "multi-provider" },
+          skills: { mode: "inherit", required: ["hooks-skill"] },
+        },
+      },
+      virtualModels: {
+        "multi-provider": {
+          binding: null,
+          strategy: "failover",
+          targets: [
+            { environmentId: envLocal, instanceId: codex, model: "gpt-6.3-astra" },
+            { environmentId: envLocal, instanceId: claudeId, model: "claude-opus" },
+          ],
+        },
+      },
+    };
+
+    const codexCaps = collectLocalAgentCapabilities({
+      localEnvironmentId: envLocal,
+      settings,
+      projectId: null,
+      providers: [codexWithDriver, claudeProvider],
+      targetProviderInstanceId: codex,
+      syncedState,
+      tagSnapshot,
+      activeTagIds: new Set(),
+      toolOverrides: { mcpServers: { github: false }, skills: { "codex-only": false } },
+    });
+    expect(codexCaps.availableSkills).toEqual([]);
+    expect(codexCaps.availableMcpServers).not.toContain("github");
+    expect(codexCaps.projectDisabledMcpServers).toContain("github");
+    expect(codexCaps.projectDisabledSkills).toContain("codex-only");
+
+    const claudeCaps = collectLocalAgentCapabilities({
+      localEnvironmentId: envLocal,
+      settings,
+      projectId: null,
+      providers: [codexWithDriver, claudeProvider],
+      targetProviderInstanceId: claudeId,
+      syncedState,
+      tagSnapshot,
+      activeTagIds: new Set([tagId]),
+    });
+    expect(claudeCaps.availableSkills).toContain("claude-only");
+    expect(claudeCaps.availableSkills).toContain("hooks-skill");
+    expect(claudeCaps.availableSkills).toContain("tagged-skill");
+    expect(claudeCaps.availableSkills).not.toContain("codex-only");
+
+    const resolved = resolveAgentDefinition({
+      ref: { ownerEnvironmentId: envLocal, agentId: localAgent.id },
+      localEnvironmentId: envLocal,
+      localSettings: settings,
+      peerCatalogs: [],
+    })!;
+    const envs = buildAgentRouteEnvironments({
+      localEnvironmentId: envLocal,
+      localProviders: [codexWithDriver, claudeProvider],
+      localSettings: settings,
+      localSyncedState: syncedState,
+      localTagSnapshot: tagSnapshot,
+      localActiveTagIds: new Set(),
+      peerCatalogs: [],
+    });
+    const route = routeResolvedAgent({
+      resolved,
+      localEnvironmentId: envLocal,
+      workspaceMode: "local",
+      environments: envs,
+    });
+    expect(route.selected?.instanceId).toBe(claudeId);
+    expect(
+      route.excludedReasons.some(
+        (entry) =>
+          entry.candidate.instanceId === codex && entry.reason === "missing_required_skills",
       ),
     ).toBe(true);
   });

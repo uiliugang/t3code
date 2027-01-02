@@ -673,6 +673,7 @@ export const layer = Layer.effect(
           localAvailableMcpServers: localCapabilities.availableMcpServers,
           localProjectDisabledSkills: localCapabilities.projectDisabledSkills,
           localProjectDisabledMcpServers: localCapabilities.projectDisabledMcpServers,
+          ...(syncedState === undefined ? {} : { localSyncedState: syncedState }),
           peerCatalogs,
         });
         const workspaceMode = isScratchTask
@@ -691,7 +692,23 @@ export const layer = Layer.effect(
           nowMs: DateTime.toEpochMillis(yield* DateTime.now),
         });
         if (route.selected === null) {
-          return { modelSelection: task.modelSelection, agent: resolved.snapshot };
+          const reasons = route.excludedReasons
+            .map((entry) =>
+              entry.missing?.length
+                ? `${entry.candidate.environmentId}/${entry.candidate.model}: ${entry.reason} (${entry.missing.join(", ")})`
+                : `${entry.candidate.environmentId}/${entry.candidate.model}: ${entry.reason}`,
+            )
+            .join("; ");
+          return yield* taskError(
+            `No eligible local target for scheduled task agent "${resolved.agent.name}"${reasons ? ` (${reasons})` : ""}.`,
+            { taskId: task.id },
+          );
+        }
+        if (route.selected.environmentId !== localEnvId) {
+          return yield* taskError(
+            `Scheduled task agent "${resolved.agent.name}" selected non-local environment "${route.selected.environmentId}".`,
+            { taskId: task.id },
+          );
         }
         const selectedSelection: ModelSelection = {
           instanceId: route.selected.instanceId,
@@ -699,8 +716,7 @@ export const layer = Layer.effect(
           ...(route.selected.options === undefined ? {} : { options: route.selected.options }),
         };
         return {
-          modelSelection:
-            route.selected.environmentId === localEnvId ? selectedSelection : task.modelSelection,
+          modelSelection: selectedSelection,
           agent: resolved.snapshot,
         };
       },

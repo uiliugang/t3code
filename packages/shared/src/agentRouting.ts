@@ -32,6 +32,8 @@ export interface AgentRouteProviderState {
   readonly ready: boolean;
   readonly models?: ReadonlyArray<string> | undefined;
   readonly quotaStatus?: PeerCatalogQuotaStatus | undefined;
+  readonly modelQuotaStatuses?: Readonly<Record<string, PeerCatalogQuotaStatus>> | undefined;
+  readonly availableSkills?: ReadonlyArray<string> | undefined;
   readonly cooldownUntilMs?: number | undefined;
 }
 
@@ -191,6 +193,7 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolveAgentRo
       continue;
     }
 
+    let matchedProvider: AgentRouteProviderState | undefined;
     if (env.providers !== undefined) {
       const provider = Object.hasOwn(env.providers, candidate.instanceId)
         ? env.providers[candidate.instanceId]
@@ -199,11 +202,17 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolveAgentRo
         excludedReasons.push({ candidate, reason: "provider_unavailable" });
         continue;
       }
+      matchedProvider = provider;
       if (provider.models !== undefined && !provider.models.includes(candidate.model)) {
         excludedReasons.push({ candidate, reason: "model_unavailable" });
         continue;
       }
-      if (provider.quotaStatus === "exhausted") {
+      const modelQuota =
+        provider.modelQuotaStatuses !== undefined &&
+        Object.hasOwn(provider.modelQuotaStatuses, candidate.model)
+          ? provider.modelQuotaStatuses[candidate.model]
+          : undefined;
+      if (provider.quotaStatus === "exhausted" || modelQuota === "exhausted") {
         excludedReasons.push({ candidate, reason: "quota_exhausted" });
         continue;
       }
@@ -214,13 +223,14 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolveAgentRo
     }
 
     const candidateWarnings: Array<AgentRouteDegradedWarning> = [];
-    if (input.skillsScope !== undefined && env.availableSkills !== undefined) {
+    const candidateAvailableSkills = matchedProvider?.availableSkills ?? env.availableSkills;
+    if (input.skillsScope !== undefined && candidateAvailableSkills !== undefined) {
       const compiledSkills = compileToolScope({
         scope: input.skillsScope,
         kind: "skills",
-        availableNames: env.availableSkills,
+        availableNames: candidateAvailableSkills,
         projectPermittedNames: projectPermittedList(
-          env.availableSkills,
+          candidateAvailableSkills,
           env.projectDisabledSkills,
           true,
         ),

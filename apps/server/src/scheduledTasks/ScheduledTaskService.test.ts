@@ -2175,3 +2175,155 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "fails explicitly instead of falling back to task.modelSelection when an agent has no eligible local target",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const localEnvId = EnvironmentId.make("env-local");
+      const remoteEnvId = EnvironmentId.make("env-remote");
+      const emptyPoolAgentId = AgentId.make("agent-empty-pool");
+      const remoteOnlyAgentId = AgentId.make("agent-remote-only");
+      const missingAgentId = AgentId.make("agent-missing");
+      const codex = ProviderInstanceId.make("codex");
+      const launchedSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+
+      const baseLayer = makeScheduledTaskServiceLayer({
+        sql,
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
+          launch: (input) =>
+            Effect.sync(() => {
+              launchedSelections.push({
+                instanceId: input.modelSelection.instanceId,
+                model: input.modelSelection.model,
+              });
+              return makeStubLaunchResult(ThreadId.make("thread:agent-should-not-launch"), input);
+            }),
+        }),
+      });
+      const envLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Effect.succeed(localEnvId),
+        getDescriptor: Effect.succeed({
+          environmentId: localEnvId,
+          label: "Local",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0",
+          capabilities: {},
+        }),
+      } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+      const providersLayer = Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed([
+          {
+            instanceId: codex,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            status: "ready",
+            models: [{ slug: "local-agent-model" }],
+            skills: [],
+          },
+        ]),
+        streamChanges: Stream.empty,
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]);
+      const peerCatalogLayer = Layer.succeed(PeerModelCatalogService.PeerModelCatalogService, {
+        listPeerCatalogs: () =>
+          Effect.succeed({
+            environments: [
+              {
+                environmentId: remoteEnvId,
+                label: "Remote",
+                access: "full-access",
+                status: "reachable",
+                providers: [
+                  {
+                    providerInstanceId: codex,
+                    driverKind: ProviderDriverKind.make("codex"),
+                    displayName: "Codex",
+                    models: [
+                      { slug: "remote-agent-model", name: "Remote", quotaStatus: "available" },
+                    ],
+                    canRunChildTask: true,
+                    quotaStatus: "available",
+                    unavailableReasons: [],
+                  },
+                ],
+                availableSkills: [],
+                availableMcpServers: [],
+                fetchedAt: "2027-01-02T00:00:00.000Z",
+              },
+            ],
+          }),
+      } as unknown as PeerModelCatalogService.PeerModelCatalogService["Service"]);
+
+      const settingsLayer = ServerSettings.layerTest();
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(baseLayer),
+        Layer.provideMerge(settingsLayer),
+        Layer.provideMerge(envLayer),
+        Layer.provideMerge(providersLayer),
+        Layer.provideMerge(peerCatalogLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          agents: {
+            [emptyPoolAgentId]: {
+              id: emptyPoolAgentId,
+              name: "Empty Pool Agent",
+              model: { kind: "virtual", virtualModelId: "pool-empty" },
+            },
+            [remoteOnlyAgentId]: {
+              id: remoteOnlyAgentId,
+              name: "Remote Only Agent",
+              model: { kind: "virtual", virtualModelId: "pool-remote-only" },
+            },
+          },
+          virtualModels: {
+            "pool-empty": {
+              binding: null,
+              strategy: "failover",
+              targets: [],
+            },
+            "pool-remote-only": {
+              binding: null,
+              strategy: "failover",
+              targets: [
+                { environmentId: remoteEnvId, instanceId: codex, model: "remote-agent-model" },
+              ],
+            },
+          },
+        });
+
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        for (const [suffix, agentId] of [
+          ["empty", emptyPoolAgentId],
+          ["remote-only", remoteOnlyAgentId],
+          ["missing", missingAgentId],
+        ] as const) {
+          const taskId = ScheduledTaskId.make(`task:agent-fail-${suffix}`);
+          yield* service.upsert({
+            id: taskId,
+            title: `Fail ${suffix}`,
+            prompt: "Run checks",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId: ProjectId.make("project:agent-fail"),
+            threadMode: "new_thread",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: codex, model: "fallback-model" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            agentRef: { ownerEnvironmentId: localEnvId, agentId },
+          });
+          const runResult = yield* service.runNow({ id: taskId });
+          assert.equal(runResult.task.lastRunStatus, "failed");
+          assert.isString(runResult.task.lastRunError);
+          assert.isAbove(runResult.task.lastRunError!.length, 0);
+        }
+        assert.deepEqual(launchedSelections, []);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

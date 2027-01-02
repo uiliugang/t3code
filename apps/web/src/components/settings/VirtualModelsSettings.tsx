@@ -432,11 +432,9 @@ function BindingEditor({
     setPoolRows(poolRows.filter((_, i) => i !== index));
   };
   const buildPoolEdit = () => {
-    const firstTarget = poolTargets[0];
-    const primaryLocal =
-      poolTargets.find(
-        (target) => !target.environmentId || target.environmentId === environmentId,
-      ) ?? firstTarget;
+    const primaryLocal = poolTargets.find(
+      (target) => !target.environmentId || target.environmentId === environmentId,
+    );
     const label = name.trim();
     const save: VirtualModel = {
       ...(isSystemRole && label === virtualModelName(id, t) ? {} : { name: label }),
