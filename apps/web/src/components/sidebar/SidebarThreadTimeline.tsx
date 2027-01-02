@@ -75,7 +75,7 @@ export function SidebarThreadTimeline(props: {
   const messages = useMessages();
   const configs = useServerConfigs();
   const supportsRunTimeline =
-    configs.get(thread.environmentId)?.environment.capabilities.threadRunTimeline === true;
+    configs.get(thread.environmentId)?.environment?.capabilities?.threadRunTimeline === true;
 
   const [historyEnabled, setHistoryEnabled] = useState(false);
   const [expanded, setExpanded] = useState(false);

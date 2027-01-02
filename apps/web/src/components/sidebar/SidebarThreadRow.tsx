@@ -346,7 +346,7 @@ function SidebarThreadTooltip({
   const timelineSettingEnabled = useClientSettings((settings) => settings.sidebarHoverCardTimeline);
   const serverConfigs = useServerConfigs();
   const supportsRunTimeline =
-    serverConfigs.get(thread.environmentId)?.environment.capabilities.threadRunTimeline === true;
+    serverConfigs.get(thread.environmentId)?.environment?.capabilities?.threadRunTimeline === true;
   const showTimeline =
     timelineSettingEnabled &&
     supportsRunTimeline &&
