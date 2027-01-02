@@ -103,6 +103,7 @@ export const make = Effect.fn("IncrementalReview.make")(function* (
     const viewer = yield* project.api
       .getViewerPermissions({
         ...target(project, number),
+        includeUpdateBranch: false,
         includeHeadSha: true,
       })
       .pipe(Effect.mapError(unavailable));
