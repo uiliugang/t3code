@@ -186,6 +186,20 @@ const resolveGroupKeepWhen = (
   return "tracked-changes";
 };
 
+export interface ManagedWorktreesRemoveOptions {
+  readonly beforeRemove: Effect.Effect<void, ManagedWorktreeError>;
+  readonly releaseIdleSessions: boolean;
+  readonly keepWhen: WorktreeKeepWhen;
+  /** Caller-known group paths and live thread IDs used to skip the pre-lease full inventory. */
+  readonly initialGroups?: ReadonlyMap<
+    string,
+    {
+      readonly paths: ReadonlyArray<string>;
+      readonly threadIds: ReadonlyArray<ThreadId>;
+    }
+  >;
+}
+
 export class ManagedWorktrees extends Context.Service<
   ManagedWorktrees,
   {
@@ -194,11 +208,7 @@ export class ManagedWorktrees extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeGroup>, ManagedWorktreeError>;
     readonly remove: (
       input: ManagedWorktreesRemoveInput,
-      options?: {
-        readonly beforeRemove: Effect.Effect<void, ManagedWorktreeError>;
-        readonly releaseIdleSessions: boolean;
-        readonly keepWhen: WorktreeKeepWhen;
-      },
+      options?: ManagedWorktreesRemoveOptions,
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeResult>, ManagedWorktreeError>;
     readonly restore: (
       input: ManagedWorktreesRestoreInput,
@@ -2048,16 +2058,39 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(failure));
   const remove = Effect.fn("ManagedWorktrees.remove")(function* (
     input: ManagedWorktreesRemoveInput,
-    options?: {
-      readonly beforeRemove: Effect.Effect<void, ManagedWorktreeError>;
-      readonly releaseIdleSessions: boolean;
-      readonly keepWhen: WorktreeKeepWhen;
-    },
+    options?: ManagedWorktreesRemoveOptions,
   ) {
-    const targetGroupIds = new Set(input.targets.map((target) => target.id));
-    const initialGroups =
-      targetGroupIds.size > 0 ? yield* inventory({ groupIds: targetGroupIds }) : [];
-    const initialGroupsById = new Map(initialGroups.map((entry) => [entry.id, entry]));
+    const initialGroupsById = new Map<string, Group>();
+    const fallbackGroupIds = new Set<string>();
+    for (const target of input.targets) {
+      const hint = options?.initialGroups?.get(target.id);
+      if (hint === undefined || hint.paths.length === 0 || hint.threadIds.length === 0) {
+        fallbackGroupIds.add(target.id);
+        continue;
+      }
+      const canonicalPaths = yield* Effect.forEach(Array.from(new Set(hint.paths)), canonical, {
+        concurrency: 16,
+      });
+      const sortedPaths = Array.from(new Set(canonicalPaths)).sort();
+      if ((yield* fingerprint(sortedPaths)) !== target.id) {
+        fallbackGroupIds.add(target.id);
+        continue;
+      }
+      const threads = yield* readThreadsByIds(new Set(hint.threadIds));
+      if (threads.length === 0) {
+        fallbackGroupIds.add(target.id);
+        continue;
+      }
+      initialGroupsById.set(target.id, {
+        id: target.id,
+        paths: sortedPaths,
+        threads: threads.sort((left, right) => left.id.localeCompare(right.id)),
+      });
+    }
+    if (fallbackGroupIds.size > 0) {
+      const fallbackGroups = yield* inventory({ groupIds: fallbackGroupIds });
+      for (const group of fallbackGroups) initialGroupsById.set(group.id, group);
+    }
     const removedPaths = new Set<string>();
     return yield* Effect.forEach(
       input.targets,

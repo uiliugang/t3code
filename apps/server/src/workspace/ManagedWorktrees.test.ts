@@ -4144,3 +4144,100 @@ it.live(
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
+
+const makeInventorySpanRecorder = () => {
+  const spans: Array<string> = [];
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        end(endTime, exit);
+        if (span.name === "ManagedWorktrees.inventory") spans.push(span.name);
+      };
+      return span;
+    },
+  });
+  return { spans, tracer };
+};
+
+const removeOptionsWithHint = (
+  group: {
+    readonly id: string;
+    readonly resources: ReadonlyArray<{ readonly path: string }>;
+    readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
+  },
+  paths = group.resources.map((resource) => resource.path),
+) => ({
+  beforeRemove: Effect.void,
+  releaseIdleSessions: true,
+  keepWhen: "tracked-changes" as const,
+  initialGroups: new Map([
+    [group.id, { paths, threadIds: group.threads.map((thread) => thread.id) }],
+  ]),
+});
+
+it.live("remove reuses caller group hints to skip the pre-lease inventory scan", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { spans, tracer } = makeInventorySpanRecorder();
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [group] = yield* service.list({});
+      spans.length = 0;
+      const [removed] = yield* service
+        .remove({ targets: [group!], deleteIgnoredFiles: true }, removeOptionsWithHint(group!))
+        .pipe(Effect.withTracer(tracer));
+      assert.equal(removed?.outcome, "removed", removed?.detail);
+      assert.equal(spans.length, 1);
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "remove falls back to inventory when the caller group hint fingerprint does not match",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { spans, tracer } = makeInventorySpanRecorder();
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [group] = yield* service.list({});
+        spans.length = 0;
+        const [removed] = yield* service
+          .remove(
+            { targets: [group!], deleteIgnoredFiles: true },
+            removeOptionsWithHint(group!, [context.path.join(context.temp, "wrong-path")]),
+          )
+          .pipe(Effect.withTracer(tracer));
+        assert.equal(removed?.outcome, "removed", removed?.detail);
+        assert.equal(spans.length, 2);
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("remove rejects a concurrent thread join even when a matching group hint is supplied", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [group] = yield* service.list({});
+      yield* context.persist({
+        ...context.thread,
+        id: ThreadId.make("thread-concurrent-join"),
+      });
+      const [result] = yield* service.remove(
+        { targets: [group!], deleteIgnoredFiles: true },
+        removeOptionsWithHint(group!),
+      );
+      assert.equal(result?.outcome, "failed");
+      assert.equal(
+        result?.detail,
+        "The worktree changed since inspection. Refresh and confirm again.",
+      );
+      for (const resource of context.resources) {
+        assert.isTrue(yield* context.fs.exists(resource.checkoutRoot));
+      }
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);

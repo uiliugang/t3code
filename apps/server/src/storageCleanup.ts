@@ -4315,7 +4315,20 @@ const make = Effect.gen(function* () {
                 targets: [workspaceGroup],
                 deleteIgnoredFiles: keepWhen !== "any-local-files",
               },
-              { beforeRemove, releaseIdleSessions: true, keepWhen },
+              {
+                beforeRemove,
+                releaseIdleSessions: true,
+                keepWhen,
+                initialGroups: new Map([
+                  [
+                    workspaceGroup.id,
+                    {
+                      paths: workspaceGroup.resources.map((resource) => resource.path),
+                      threadIds: workspaceGroup.threads.map((thread) => thread.id),
+                    },
+                  ],
+                ]),
+              },
             );
             if (removed?.outcome !== "removed") {
               const blockedByTerminal = removed?.detail?.includes("terminals") === true;
