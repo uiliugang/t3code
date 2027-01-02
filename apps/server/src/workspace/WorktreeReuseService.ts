@@ -526,6 +526,20 @@ const make = Effect.gen(function* () {
     return true;
   });
 
+  const isNonSymbolicRef = (commonDir: string, refName: string) =>
+    git
+      .execute({
+        operation: "WorktreeReuseService.checkSymbolicRef",
+        cwd: commonDir,
+        args: ["--git-dir", commonDir, "symbolic-ref", "--quiet", refName],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(
+        Effect.map((res) => res.exitCode === 1),
+        Effect.orElseSucceed(() => false),
+      );
+
   // Internal untraced helper: holds `commonDir` lease across deletion-intent journaling,
   // checked-out-worktree verification, CAS branch deletion, absence recheck, and metadata cleanup.
   const deleteBranchIfAtCommit = Effect.fnUntraced(function* (input: {
@@ -745,25 +759,7 @@ const make = Effect.gen(function* () {
                 }
               }
               // Refuse symbolic refs so deletion can never dereference onto another branch.
-              const symbolicRefState = yield* git
-                .execute({
-                  operation: "WorktreeReuseService.checkSymbolicRefBeforeDelete",
-                  cwd: commonDir,
-                  args: ["--git-dir", commonDir, "symbolic-ref", "--quiet", fullRef],
-                  allowNonZeroExit: true,
-                  routine: true,
-                })
-                .pipe(
-                  Effect.map((res) =>
-                    res.exitCode === 1
-                      ? ("non_symbolic" as const)
-                      : res.exitCode === 0
-                        ? ("symbolic" as const)
-                        : ("error" as const),
-                  ),
-                  Effect.orElseSucceed(() => "error" as const),
-                );
-              if (symbolicRefState !== "non_symbolic") {
+              if (!(yield* isNonSymbolicRef(commonDir, fullRef))) {
                 return false;
               }
               // Persist deletion intent BEFORE mutating Git refs so an interrupted delete never
@@ -818,24 +814,28 @@ const make = Effect.gen(function* () {
       );
     }
     if (input.recoveryRef !== null) {
+      const recoveryRef = input.recoveryRef;
       yield* withWorkspaceLease(
         input.commonDir,
-        git
-          .execute({
-            operation: "WorktreeReuseService.rollbackRecoveryRef",
-            cwd: input.commonDir,
-            args: [
-              "--git-dir",
-              input.commonDir,
-              "update-ref",
-              "--no-deref",
-              "-d",
-              input.recoveryRef,
-              input.sourceHeadSha,
-            ],
-            allowNonZeroExit: true,
-          })
-          .pipe(Effect.ignore),
+        Effect.gen(function* () {
+          if (!(yield* isNonSymbolicRef(input.commonDir, recoveryRef))) return;
+          yield* git
+            .execute({
+              operation: "WorktreeReuseService.rollbackRecoveryRef",
+              cwd: input.commonDir,
+              args: [
+                "--git-dir",
+                input.commonDir,
+                "update-ref",
+                "--no-deref",
+                "-d",
+                recoveryRef,
+                input.sourceHeadSha,
+              ],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.ignore);
+        }),
       );
     }
   });
@@ -2121,14 +2121,25 @@ const make = Effect.gen(function* () {
         recoveryRef,
       } = input;
       if (thread.workspace !== undefined && recoveryGroupId !== null && recoveryRef !== null) {
-        yield* withWorkspaceLease(
+        const retained = yield* withWorkspaceLease(
           commonDir,
-          git.execute({
-            operation: "WorktreeReuseService.retainCleanupRef",
-            cwd: identity.checkoutRoot,
-            args: ["update-ref", recoveryRef, sourceHead],
+          Effect.gen(function* () {
+            if (!(yield* isNonSymbolicRef(commonDir, recoveryRef))) {
+              return false;
+            }
+            return yield* git
+              .execute({
+                operation: "WorktreeReuseService.retainCleanupRef",
+                cwd: identity.checkoutRoot,
+                args: ["update-ref", "--no-deref", recoveryRef, sourceHead],
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
           }),
         );
+        if (!retained) return false;
         const snapshotPayload = yield* encodeManagedWorktreeSnapshot({
           id: recoveryGroupId,
           threads: [{ id: thread.id, workspace: thread.workspace }],
@@ -2147,24 +2158,56 @@ const make = Effect.gen(function* () {
           VALUES (${recoveryGroupId}, ${snapshotPayload})
           ON CONFLICT(group_id) DO UPDATE SET payload_json = excluded.payload_json
         `;
-        return;
+        return true;
       }
 
-      if (recoveryRef === null) return;
+      if (recoveryRef === null) return true;
       const existingSaved = yield* git
         .findSavedWorktreeHead({ cwd: identity.checkoutRoot, path: identity.checkoutRoot })
         .pipe(Effect.orElseSucceed(() => null));
-      if (existingSaved !== null) {
-        yield* git
-          .forgetWorktreeHead({ cwd: identity.checkoutRoot, saved: existingSaved })
-          .pipe(Effect.ignore);
-      }
-      yield* withWorkspaceLease(
+      return yield* withWorkspaceLease(
         commonDir,
-        git.execute({
-          operation: "WorktreeReuseService.retainLegacyHead",
-          cwd: identity.checkoutRoot,
-          args: ["-c", "core.hooksPath=/dev/null", "update-ref", recoveryRef, sourceHead],
+        Effect.gen(function* () {
+          if (existingSaved !== null) {
+            if (!(yield* isNonSymbolicRef(commonDir, existingSaved.savedRef))) {
+              return false;
+            }
+            yield* git
+              .execute({
+                operation: "WorktreeReuseService.deleteLegacySavedHead",
+                cwd: identity.checkoutRoot,
+                args: [
+                  "-c",
+                  "core.hooksPath=/dev/null",
+                  "update-ref",
+                  "--no-deref",
+                  "-d",
+                  existingSaved.savedRef,
+                ],
+                allowNonZeroExit: true,
+              })
+              .pipe(Effect.ignore);
+          }
+          if (!(yield* isNonSymbolicRef(commonDir, recoveryRef))) {
+            return false;
+          }
+          return yield* git
+            .execute({
+              operation: "WorktreeReuseService.retainLegacyHead",
+              cwd: identity.checkoutRoot,
+              args: [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "update-ref",
+                "--no-deref",
+                recoveryRef,
+                sourceHead,
+              ],
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
         }),
       );
     },
@@ -2656,10 +2699,7 @@ const make = Effect.gen(function* () {
                         commonDir: targetCommonDir,
                         recoveryGroupId: recoveryPlan.recoveryGroupId,
                         recoveryRef: recoveryPlan.recoveryRef,
-                      }).pipe(
-                        Effect.as(true),
-                        Effect.orElseSucceed(() => false),
-                      );
+                      }).pipe(Effect.orElseSucceed(() => false));
                       if (!preserved) {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
@@ -2773,9 +2813,15 @@ const make = Effect.gen(function* () {
                         untrackedSetupMarkers,
                       );
 
-                      // Reverify cleanliness before handoff so hook writes or unignored leftovers
-                      // are never delivered as a clean worktree.
-                      if (!(yield* isWorkingTreeClean(allocatedTargetPath))) {
+                      // Reverify branch, commit, and cleanliness before handoff so a zero-exit
+                      // post-checkout hook cannot silently detach/switch HEAD or leave dirty files.
+                      const verifiedCheckout = yield* readHeadBranchAndSha(allocatedTargetPath);
+                      if (
+                        verifiedCheckout === null ||
+                        verifiedCheckout.branch !== targetBranch ||
+                        verifiedCheckout.headSha !== targetBaseCommit ||
+                        !(yield* isWorkingTreeClean(allocatedTargetPath))
+                      ) {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }

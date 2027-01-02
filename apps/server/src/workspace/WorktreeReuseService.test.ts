@@ -14,8 +14,10 @@ import {
   type TerminalSummary,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -1324,6 +1326,135 @@ describe("WorktreeReuseService", () => {
             cwd: harness.repoDir,
             args: ["update-ref", "--no-deref", "-d", "refs/heads/t3/sym-target"],
           });
+
+          // A zero-exit post-checkout hook that detaches HEAD must be rejected before handoff.
+          const detachRepo = path.join(harness.temp, "detach-hook-repo");
+          yield* fs.makeDirectory(detachRepo, { recursive: true });
+          yield* initGitRepo(detachRepo);
+          const detachBase = (yield* git.execute({
+            operation: "test",
+            cwd: detachRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const detachWt = path.join(harness.worktreesDir, "detach-hook-repo", "cand-detach");
+          yield* fs.makeDirectory(path.dirname(detachWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: detachRepo,
+            args: ["worktree", "add", "-b", "t3/detach-old", detachWt, detachBase],
+          });
+          const canonicalDetachWt = yield* fs.realPath(detachWt);
+          const detachHook = path.join(detachRepo, ".git", "hooks", "post-checkout");
+          yield* fs.writeFileString(
+            detachHook,
+            `#!/bin/sh\nif [ "$(git symbolic-ref --short HEAD 2>/dev/null)" = "t3/detach-new" ]; then\n  git checkout --quiet --detach HEAD\nfi\nexit 0\n`,
+          );
+          yield* fs.chmod(detachHook, 0o755);
+          const detachProjectId = ProjectId.make("project-detach");
+          const detachOldThreadId = ThreadId.make("thread-detach-old");
+          yield* insertThreadProjection({
+            threadId: detachOldThreadId,
+            projectId: detachProjectId,
+            worktreePath: canonicalDetachWt,
+            branch: "t3/detach-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: detachOldThreadId,
+            origin: "bot-launch",
+            projectId: detachProjectId,
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-detach-new"),
+              projectId: detachProjectId,
+              repositoryCwd: detachRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/detach-new",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+
+          // Pre-existing symbolic recovery ref on a legacy candidate must refuse reuse without
+          // overwriting or deleting `main`.
+          const symRecRepo = path.join(harness.temp, "sym-rec-repo");
+          yield* fs.makeDirectory(symRecRepo, { recursive: true });
+          yield* initGitRepo(symRecRepo);
+          const symRecFirst = (yield* git.execute({
+            operation: "test",
+            cwd: symRecRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          yield* fs.writeFileString(path.join(symRecRepo, "second.txt"), "second\n");
+          yield* git.execute({ operation: "test", cwd: symRecRepo, args: ["add", "second.txt"] });
+          yield* git.execute({
+            operation: "test",
+            cwd: symRecRepo,
+            args: [
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "second",
+            ],
+          });
+          const symRecSecond = (yield* git.execute({
+            operation: "test",
+            cwd: symRecRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const symRecWt = path.join(harness.worktreesDir, "sym-rec-repo", "cand-sym-rec");
+          yield* fs.makeDirectory(path.dirname(symRecWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: symRecRepo,
+            args: ["worktree", "add", "-b", "t3/sym-rec-old", symRecWt, symRecFirst],
+          });
+          const canonicalSymRecWt = yield* fs.realPath(symRecWt);
+          const digester = yield* Digest.Digest;
+          const symRecKey = Hex.encode(
+            yield* digester.digest(Digest.sha256, new TextEncoder().encode(canonicalSymRecWt)),
+          );
+          const symRecRefName = `refs/t3/removed-worktrees/${symRecKey}/heads/t3/sym-rec-old`;
+          yield* git.execute({
+            operation: "test",
+            cwd: symRecRepo,
+            args: ["symbolic-ref", symRecRefName, "refs/heads/main"],
+          });
+          const symRecProjectId = ProjectId.make("project-sym-rec");
+          const symRecOldThreadId = ThreadId.make("thread-sym-rec-old");
+          yield* insertThreadProjection({
+            threadId: symRecOldThreadId,
+            projectId: symRecProjectId,
+            worktreePath: canonicalSymRecWt,
+            branch: "t3/sym-rec-recorded",
+          });
+          yield* reuse.recordOrigin({
+            threadId: symRecOldThreadId,
+            origin: "bot-launch",
+            projectId: symRecProjectId,
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-sym-rec-new"),
+              projectId: symRecProjectId,
+              repositoryCwd: symRecRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/sym-rec-new",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: symRecRepo,
+              args: ["rev-parse", "refs/heads/main"],
+            })).stdout.trim(),
+            symRecSecond,
+          );
 
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
