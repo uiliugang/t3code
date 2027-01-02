@@ -27,6 +27,8 @@ export default Effect.gen(function* () {
       target_base_commit TEXT NOT NULL,
       expected_common_dir TEXT NOT NULL,
       expected_git_dir TEXT NOT NULL,
+      expected_common_dir_identity_json TEXT NOT NULL,
+      expected_git_dir_identity_json TEXT NOT NULL,
       recovery_group_id TEXT,
       recovery_ref TEXT,
       stage TEXT NOT NULL,

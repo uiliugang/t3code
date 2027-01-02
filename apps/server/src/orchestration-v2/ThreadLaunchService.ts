@@ -1197,7 +1197,6 @@ const make = Effect.gen(function* () {
         }).pipe(
           Effect.onInterrupt(() =>
             Effect.gen(function* () {
-              if (!workspaceBound) yield* prepared.abortWorktreeReuse ?? Effect.void;
               if (naming !== null) yield* Fiber.interrupt(naming);
               if (branchName !== null) yield* Fiber.interrupt(branchName);
               if (!workspaceReleased) yield* prepared.cancel;
@@ -1629,6 +1628,11 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage?.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+                onAcquired: (acquisition) => {
+                  reusedTransferId = acquisition.transferId;
+                  createdWorktreePath = acquisition.worktreePath;
+                  createdBranch = acquisition.branch;
+                },
               })
             : null;
         if (reusedAcquisition !== null) {

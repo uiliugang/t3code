@@ -818,6 +818,9 @@ export const layer = Layer.effect(
                           ...(input.scheduledTaskId === undefined
                             ? {}
                             : { scheduledTaskId: input.scheduledTaskId }),
+                          onAcquired: (acquisition) => {
+                            activeReusedTransferId = acquisition.transferId;
+                          },
                         })
                       : null;
                     if (reused !== null) {

@@ -5704,6 +5704,10 @@ const make = Effect.gen(function* () {
           UNION SELECT json_extract(r.value, '$.sourcePath'), NULL, NULL
           FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
           WHERE p.deleted_at IS NULL AND p.workspace_config_json IS NOT NULL
+          UNION SELECT source_path, expected_common_dir, source_branch
+          FROM worktree_reuse_transfers
+          UNION SELECT target_path, expected_common_dir, target_branch
+          FROM worktree_reuse_transfers
         `.pipe(NodeSqliteClient.readOnly);
       const uniqueWorkspaceRoots = [
         ...new Set(

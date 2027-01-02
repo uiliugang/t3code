@@ -544,6 +544,19 @@ describe("WorktreeReuseService", () => {
           assert.isNull(yield* tryReuse("sched-existing"));
           yield* sql`DELETE FROM scheduled_tasks WHERE task_id = 'sched-existing'`;
 
+          // 6b. Legacy task_folders record overlapping sourcePath blocks reuse.
+          yield* sql`
+            INSERT INTO task_folders (
+              root, real_root, project_id, project_root, anchor, project_path,
+              project_is_worktree, repositories_json, created_at
+            ) VALUES (
+              ${canonicalWt}, ${canonicalWt}, ${projectId}, ${harness.repoDir},
+              ${harness.repoDir}, ${canonicalWt}, 1, '[]', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          assert.isNull(yield* tryReuse("task-folder"));
+          yield* sql`DELETE FROM task_folders WHERE root = ${canonicalWt}`;
+
           // 7. Non-disposable ignored file (.env.local) and ignored symlink (.env.link) rejected.
           yield* fs.writeFileString(path.join(canonicalWt, ".env.local"), "SECRET=1\n");
           assert.isNull(yield* tryReuse("env"));
@@ -659,6 +672,56 @@ describe("WorktreeReuseService", () => {
           if (acquired !== null) {
             yield* reuse.confirmTransfer(acquired.transferId);
           }
+
+          // Separately verify a tracked regular `.t3/setup-done` file introduced by target commit
+          // is NOT deleted and leaves the new checkout completely clean.
+          const repo2 = path.join(harness.temp, "repo-tracked-marker");
+          yield* fs.makeDirectory(repo2, { recursive: true });
+          const base2 = yield* initGitRepo(repo2);
+          const wt2 = path.join(harness.worktreesDir, "repo-tracked-marker", "cand-tracked");
+          yield* fs.makeDirectory(path.dirname(wt2), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: repo2,
+            args: ["worktree", "add", "-b", "t3/tracked-old", wt2, base2],
+          });
+          const canonicalWt2 = yield* fs.realPath(wt2);
+          const oldId2 = ThreadId.make("thread-tracked-marker-old");
+          const projectId2 = ProjectId.make("project-tracked-marker");
+          yield* insertThreadProjection({
+            threadId: oldId2,
+            projectId: projectId2,
+            worktreePath: canonicalWt2,
+            branch: "t3/tracked-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: oldId2,
+            origin: "bot-launch",
+            projectId: projectId2,
+          });
+          // Target commit tracks `.t3/setup-done` directly.
+          yield* commitFile(repo2, ".t3/setup-done", "tracked-content\n", "track setup-done");
+          const acquiredTracked = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-tracked-marker-new"),
+            projectId: projectId2,
+            repositoryCwd: repo2,
+            targetBaseRef: "main",
+            newBranch: "t3/tracked-new",
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredTracked);
+          assert.equal(
+            yield* fs.readFileString(path.join(acquiredTracked!.worktreePath, ".t3", "setup-done")),
+            "tracked-content\n",
+          );
+          const statusAfter = (yield* git.execute({
+            operation: "test",
+            cwd: acquiredTracked!.worktreePath,
+            args: ["status", "--porcelain"],
+          })).stdout.trim();
+          assert.equal(statusAfter, "");
+          yield* reuse.confirmTransfer(acquiredTracked!.transferId);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );
@@ -839,6 +902,41 @@ describe("WorktreeReuseService", () => {
           assert.equal((yield* sql`SELECT group_id FROM managed_worktree_snapshots`).length, 0);
           assert.equal((yield* sql`SELECT transfer_id FROM worktree_reuse_transfers`).length, 0);
 
+          // Now exercise explicit `abortTransfer` + `onAcquired` handoff and verify branch metadata cleanup.
+          let handedOffTransferId: string | null = null;
+          const targetPath2 = path.join(harness.worktreesDir, "workspace-rec-3", "repo");
+          const acquired2 = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-rec-abort"),
+            projectId,
+            repositoryCwd: harness.repoDir,
+            targetBaseRef: "main",
+            baseRefName: "main",
+            newBranch: "t3/rec-abort",
+            targetPath: targetPath2,
+            origin: "bot-launch",
+            onAcquired: (acq) => {
+              handedOffTransferId = acq.transferId;
+            },
+          });
+          assert.isNotNull(acquired2);
+          assert.equal(handedOffTransferId, acquired2!.transferId);
+          const startShaBeforeAbort = (yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["config", "--get", "branch.t3/rec-abort.t3-worktree-start-sha"],
+          })).stdout.trim();
+          assert.equal(startShaBeforeAbort, firstCommit);
+          yield* reuse.abortTransfer(acquired2!.transferId);
+          assert.isTrue(yield* fs.exists(canonicalOld));
+          assert.isFalse(yield* fs.exists(acquired2!.worktreePath));
+          const startShaAfterAbort = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["config", "--get", "branch.t3/rec-abort.t3-worktree-start-sha"],
+            allowNonZeroExit: true,
+          });
+          assert.notEqual(startShaAfterAbort.exitCode, 0);
+
           // Now simulate a mismatched replacement checkout at targetPath: recovery must NOT move it.
           const unrelatedPath = path.join(harness.worktreesDir, "workspace-unrelated", "repo");
           yield* fs.makeDirectory(path.dirname(unrelatedPath), { recursive: true });
@@ -849,17 +947,19 @@ describe("WorktreeReuseService", () => {
           });
           const canonicalUnrelated = yield* fs.realPath(unrelatedPath);
           const missingSource = path.join(harness.worktreesDir, "workspace-gone", "repo");
+          const fakeIdentity = JSON.stringify({ dev: 0, ino: 0, birthtimeMs: 0 });
           yield* sql`
             INSERT INTO worktree_reuse_transfers (
               transfer_id, source_thread_id, target_thread_id, source_path, target_path,
               source_branch, source_head_sha, target_branch, target_base_commit,
-              expected_common_dir, expected_git_dir, recovery_group_id, recovery_ref,
-              stage, created_at
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
             ) VALUES (
               'tx-mismatch', 'old', 'new', ${missingSource}, ${canonicalUnrelated},
               't3/unrelated', ${firstCommit}, 't3/target', ${firstCommit},
-              '/wrong/common/dir', '/wrong/git/dir', NULL, NULL,
-              'moved', '2027-01-01T00:00:00.000Z'
+              '/wrong/common/dir', '/wrong/git/dir', ${fakeIdentity}, ${fakeIdentity},
+              NULL, NULL, 'moved', '2027-01-01T00:00:00.000Z'
             )
           `;
           yield* reuse.recoverInterruptedTransfers();

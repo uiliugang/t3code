@@ -887,9 +887,6 @@ const make = Effect.gen(function* () {
       readonly target_path: string;
     }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
       NodeSqliteClient.readOnly,
-      Effect.orElseSucceed(
-        (): ReadonlyArray<{ readonly source_path: string; readonly target_path: string }> => [],
-      ),
     );
     const activeReuseTransferPaths = yield* Effect.forEach(
       activeReuseTransferRows.flatMap((row) => [row.source_path, row.target_path]),
@@ -1098,9 +1095,6 @@ const make = Effect.gen(function* () {
       readonly target_path: string;
     }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
       NodeSqliteClient.readOnly,
-      Effect.orElseSucceed(
-        (): ReadonlyArray<{ readonly source_path: string; readonly target_path: string }> => [],
-      ),
     );
     for (const row of activeTransferRows) {
       const transferPaths = yield* Effect.forEach([row.source_path, row.target_path], canonical);
