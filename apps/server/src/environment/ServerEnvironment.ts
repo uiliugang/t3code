@@ -318,7 +318,6 @@ export const make = Effect.gen(function* () {
       serverResolvedCommandContext: true,
       threadStop: true,
       threadTerminalCleanup: true,
-      parallelEditWarnings: true,
       verifiedRuns: true,
       verificationParallelTracks: true,
       meituanRelease: true,

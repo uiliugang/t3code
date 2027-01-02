@@ -99,7 +99,6 @@ import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvi
 import { DiffStatLabel } from "./chat/DiffStatLabel";
 import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/AnnotatableCodeView";
 import { DiffFileTree } from "./diffs/DiffFileTree";
-import { ParallelEditFiles, useParallelEditFiles } from "./diffs/ParallelEdits";
 import { FileExplorerPane } from "./files/FileExplorerPane";
 import { qualifyWorkspaceFilePath } from "./files/filePath";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -440,9 +439,6 @@ export default function DiffPanel({
   const gitRepository =
     savedGitRepository ?? (threadFolderIsRepo ? null : (gitRepositories[0] ?? null));
   const gitCwd = gitRepositoryResolving ? null : (gitRepository?.cwd ?? activeCwd);
-  const parallel = useParallelEditFiles(
-    visible && canReadFiles && serverConfig?.settings.parallelEditWarnings ? threadRef : null,
-  );
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
   const turnDiffSummaries = useThreadCheckpointSummaries(threadRef);
   const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
@@ -1949,14 +1945,7 @@ export default function DiffPanel({
 
   return (
     <DiffPanelShell mode={mode} header={headerRow}>
-      {threadRef && parallel.snapshot ? (
-        <ParallelEditFiles
-          thread={threadRef}
-          snapshot={parallel.snapshot}
-          selected={parallel.selected}
-        />
-      ) : null}
-      {parallel.selected ? null : !activeThread ? (
+      {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           {t("Select a thread to inspect turn diffs.")}
         </div>
@@ -2248,9 +2237,6 @@ export default function DiffPanel({
                       resizeLabel={gt`Resize Changes files`}
                     >
                       <DiffFileTree
-                        parallelEdits={parallel.snapshot?.edits.filter(
-                          (item) => item.cwd === gitCwd,
-                        )}
                         layout={fileTreeLayout}
                         onToggleLayout={() =>
                           void updateClientSettings({

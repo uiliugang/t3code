@@ -118,7 +118,6 @@ const applicationServerSettingsTransferPolicy = {
   deviceHosts: "local",
   easDeviceHosts: "local",
   simlockDeviceHosts: "local",
-  parallelEditWarnings: "portable",
   apksimEnabled: "portable",
   apksimBinaryPath: "local",
   sidebarAutoSettleAfterDays: "portable",
@@ -603,6 +602,7 @@ export function parseSettingsFile(contents: string): SettingsFile {
                   server: Struct.omit(raw.server, [
                     "workItemDiscoveryEnabled",
                     "workItemDiscoveryLimit",
+                    "parallelEditWarnings",
                   ]),
                 }
               : {}),

@@ -63,7 +63,7 @@ interface RetryBatch {
   readonly batch: ModelComparison;
   // A lost claim response must replay with the same id for that candidate and attempt.
   readonly requestId: string;
-  // Retrying one candidate stays in the original multi-model send's parallel-edit batch.
+  // Retrying one candidate stays in the original multi-model send batch.
   readonly fanoutBatchId: string;
 }
 

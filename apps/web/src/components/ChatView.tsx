@@ -419,7 +419,6 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
-import { ParallelEditBanner } from "./diffs/ParallelEdits";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -5297,17 +5296,6 @@ export default function ChatView(props: ChatViewProps) {
                       onOpenThread={onOpenRelatedThreadStable}
                     />
                     <div className="relative">
-                      {isServerThread &&
-                      activeThreadRef &&
-                      !backgroundThread &&
-                      !embedded &&
-                      serverConfig?.settings.parallelEditWarnings ? (
-                        <ParallelEditBanner
-                          thread={activeThreadRef}
-                          onOpen={onDiffPanelOpen}
-                          inert={queuedRunEdit.isSaving}
-                        />
-                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
