@@ -278,6 +278,9 @@ export function toChatCompletions(input: unknown) {
   const modelName = request.model.slice(request.model.lastIndexOf("/") + 1);
   const usesThinkingExtension = /^(?:deepseek|kimi|glm)-/i.test(modelName);
   const usesOpenAiCompletionLimit = /^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/i.test(modelName);
+  // Some OpenAI-compatible gateways cap DeepSeek v4.1 Flash to 1024 output tokens when max_tokens is omitted.
+  const maxOutputTokens =
+    request.max_output_tokens ?? (/^deepseek-v4\.1-flash$/i.test(modelName) ? 8192 : undefined);
   const { chatTools, toolMap } = registerTools(request.tools);
 
   const messages: ChatMessage[] = [];
@@ -454,11 +457,11 @@ export function toChatCompletions(input: unknown) {
       messages,
       stream: request.stream,
       ...(request.stream ? { stream_options: { include_usage: true } } : {}),
-      ...(request.max_output_tokens == null
+      ...(maxOutputTokens === undefined
         ? {}
         : usesOpenAiCompletionLimit
-          ? { max_completion_tokens: request.max_output_tokens }
-          : { max_tokens: request.max_output_tokens }),
+          ? { max_completion_tokens: maxOutputTokens }
+          : { max_tokens: maxOutputTokens }),
       ...(chatTools.length > 0 ? { tools: chatTools } : {}),
       ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
       ...(chatTools.length > 0 && request.parallel_tool_calls !== undefined
