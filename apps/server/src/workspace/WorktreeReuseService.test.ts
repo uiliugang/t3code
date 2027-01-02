@@ -1224,6 +1224,30 @@ describe("WorktreeReuseService", () => {
             origin: "bot-launch",
             projectId: largeProjectId,
           });
+          // Flagging a file sorted past the 64 KiB output cap must still be caught post-truncation.
+          const tailRelPath =
+            "packages/very-long-directory-segment-for-index-size-check/module-entry-with-long-name-1199.ts";
+          yield* git.execute({
+            operation: "test",
+            cwd: canonicalLargeWt,
+            args: ["update-index", "--assume-unchanged", tailRelPath],
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-large-flagged"),
+              projectId: largeProjectId,
+              repositoryCwd: largeRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/large-flagged",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          yield* git.execute({
+            operation: "test",
+            cwd: canonicalLargeWt,
+            args: ["update-index", "--no-assume-unchanged", tailRelPath],
+          });
           const acquiredLarge = yield* reuse.tryAcquire({
             targetThreadId: ThreadId.make("thread-large-new"),
             projectId: largeProjectId,
