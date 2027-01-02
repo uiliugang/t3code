@@ -826,6 +826,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
+    backgroundRuns.clear();
     unconfirmedWakes.clear();
     yield* activityBootstrap.withPermit(Effect.sync(clearActivityDetails));
     workingThreadHeartbeats.clear();
@@ -1162,13 +1163,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       // A removed subagent leaves no relay row either, so its tombstone would only redeliver aggregates.
       return false;
     }
+    const latestRunId = threadShell?.latestRunId ?? null;
+    if (threadShell === null || threadShell.archivedAt !== null) {
+      backgroundRuns.delete(threadId);
+      if (threadShell === null) readRuns.delete(threadId);
+    } else if (backgroundOwesResult(threadShell)) {
+      backgroundRuns.set(threadId, threadShell.latestRunId);
+    } else if (backgroundRuns.has(threadId) && backgroundRuns.get(threadId) !== latestRunId) {
+      backgroundRuns.delete(threadId);
+    }
     const thread =
       threadShell === null || threadShell.archivedAt !== null
         ? Option.none<AgentAwarenessThread>()
         : Option.some(threadShell);
-    if (threadShell !== null && backgroundOwesResult(threadShell)) {
-      backgroundRuns.set(threadId, threadShell.latestRunId);
-    }
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
@@ -1178,7 +1185,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
-    const latestRunId = threadShell?.latestRunId ?? null;
     if (readRuns.has(threadId)) {
       if (readRuns.get(threadId) !== latestRunId) readRuns.delete(threadId);
       else if (snapshot.state?.phase === "completed") snapshot = { ...snapshot, state: null };
@@ -1212,6 +1218,16 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       workingThreadHeartbeats.get(threadId)?.due === true &&
       isHeartbeatPhase(snapshot.state?.phase) &&
       publishedStateByThread.get(threadId) === publishIdentity;
+    const clearFinishedBackgroundRun = (state: RelayAgentActivityState | null) => {
+      if (
+        backgroundRuns.get(threadId) === latestRunId &&
+        !heldCompletions.has(threadId) &&
+        !(threadShell !== null && backgroundOwesResult(threadShell)) &&
+        (state === null || state.phase === "completed" || state.phase === "failed")
+      ) {
+        backgroundRuns.delete(threadId);
+      }
+    };
     const endConfirmation = () => {
       publishConfirmDeadlines.delete(threadId);
       // The next run can end without a word, so a result nobody has read outlives its start.
@@ -1228,6 +1244,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     ) {
       // Clear moot deadlines so later transient nulls cannot skip their deferral window.
       endConfirmation();
+      clearFinishedBackgroundRun(snapshot.state);
       yield* setPendingRemoval(threadId, false);
       yield* Effect.logDebug("agent activity publish skipped; projected state unchanged", {
         environmentId,
@@ -1309,6 +1326,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         if (wait === "read") {
           // Clear the card through a fresh pass, which sees the run as read.
           readRuns.set(threadId, latestRunId);
+          backgroundRuns.delete(threadId);
           heldCompletions.delete(threadId);
           publishConfirmDeadlines.set(threadId, nowMs);
           yield* setPendingRemoval(threadId, true);
@@ -1335,6 +1353,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           });
           if (keepRetry) return true;
           heldCompletions.delete(threadId);
+          if (backgroundRuns.get(threadId) === held.runId) backgroundRuns.delete(threadId);
           workingThreadHeartbeats.delete(threadId);
           publishedWaitByThread.delete(threadId);
           publishConfirmDeadlines.set(threadId, nowMs + 5_000);
@@ -1395,6 +1414,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
     }
     endConfirmation();
+    clearFinishedBackgroundRun(state);
     if (isHeartbeatPhase(state?.phase)) {
       workingThreadHeartbeats.set(threadId, {
         lastPublishedAtNanos: yield* Clock.monotonicTimeNanos,

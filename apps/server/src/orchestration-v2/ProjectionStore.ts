@@ -1630,12 +1630,24 @@ function manualContinuationRootSource(
 }
 
 /** Projecting these events first reads a stored row, so their statements depend on earlier writes. */
-export const projectionReadsStoredRow = (event: OrchestrationV2DomainEvent) =>
-  event.type === "thread.pull-request-link-updated" ||
-  event.type === "thread.visit-recorded" ||
-  (event.type === "provider-thread.updated" &&
-    pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? [])) ||
-  (event.type === "provider-turn.updated" && event.payload.tokenUsage === undefined);
+export const projectionReadsStoredRow = (event: OrchestrationV2DomainEvent) => {
+  switch (event.type) {
+    case "thread.pull-request-link-updated":
+    case "thread.visit-recorded":
+      return true;
+    case "provider-thread.updated": {
+      const incomingTasks = event.payload.pendingBackgroundTasks ?? [];
+      return (
+        pendingBackgroundTasksNeedStamps(incomingTasks) ||
+        (event.cleanup !== true && !backgroundWorkHoldsCompletion(incomingTasks))
+      );
+    }
+    case "provider-turn.updated":
+      return event.payload.tokenUsage === undefined;
+    default:
+      return false;
+  }
+};
 
 /** The projection stamps what adapters leave out of the tasks it stores. */
 const pendingBackgroundTasksNeedStamps = (

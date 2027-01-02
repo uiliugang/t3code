@@ -835,6 +835,55 @@ const layerBase: Layer.Layer<
         event.payload.type === "user_input_request" &&
         event.payload.questionAnswer === undefined);
 
+    // Matches every branch handled by TaskBudgets.record so fast paths never skip metering.
+    const eventUpdatesTaskBudget = (event: OrchestrationV2DomainEvent) => {
+      switch (event.type) {
+        case "provider-turn.updated":
+          return Boolean(
+            event.payload.runAttemptId &&
+            event.payload.turnTokenUsage &&
+            !event.payload.turnTokenUsage.localCommand,
+          );
+        case "run.updated":
+          return (
+            event.payload.status === "completed" ||
+            event.payload.status === "interrupted" ||
+            event.payload.status === "failed" ||
+            event.payload.status === "cancelled"
+          );
+        case "runtime-request.updated":
+          return true;
+        case "subagent.updated":
+          return event.payload.origin === "provider_native" || Boolean(event.payload.remoteChild);
+        default:
+          return false;
+      }
+    };
+
+    const recordsPersonalPrompt = Effect.fnUntraced(function* (
+      input: Pick<
+        Parameters<EventSinkV2Shape["commitCommand"]>[0],
+        "commandType" | "commandId" | "threadId" | "events"
+      >,
+    ) {
+      if (
+        input.commandType !== "message.dispatch" &&
+        input.commandType !== "thread.create" &&
+        input.commandType !== "queued-run.edit"
+      ) {
+        return false;
+      }
+      const sender = yield* PersonalPrompts.Author;
+      return (
+        sender !== undefined &&
+        (sender.commandId === input.commandId ||
+          `${sender.commandId}:initial-message` === input.commandId) &&
+        input.events.some(
+          (event) => event.type === "message.updated" && event.threadId === input.threadId,
+        )
+      );
+    });
+
     // One batch for a whole write: per event its position, insert and projections, so that each
     // projection's `last_insert_rowid()` is its own event, then the high-water mark and the outbox.
     // Undefined when a statement depends on a row that has to be read first; those events are
@@ -849,10 +898,12 @@ const layerBase: Layer.Layer<
       readonly normalized?: boolean;
     }) {
       const { events, normalized = false } = input;
+      const budgetAware = Option.isSome(budgets);
       if (
         events.length === 0 ||
         events.some(
           (event) =>
+            (budgetAware && eventUpdatesTaskBudget(event)) ||
             ProjectionStore.projectionReadsStoredRow(event) ||
             (!normalized && normalizationReadsStoredRow(event, input.keepStoredContextUsage)),
         )
@@ -1081,11 +1132,12 @@ const layerBase: Layer.Layer<
             : undefined;
         // A complete snapshot has no dependent reads, answer merge or outbox work.
         if (
-          position ||
-          event.type === "node.updated" ||
-          event.type === "message.updated" ||
-          event.type === "plan.updated" ||
-          (event.type === "provider-turn.updated" && event.payload.tokenUsage !== undefined)
+          !(Option.isSome(budgets) && eventUpdatesTaskBudget(event)) &&
+          (position ||
+            event.type === "node.updated" ||
+            event.type === "message.updated" ||
+            event.type === "plan.updated" ||
+            (event.type === "provider-turn.updated" && event.payload.tokenUsage !== undefined))
         ) {
           const insert = yield* prepareInsert(event, position?.ordinal, input.skipUnchangedNode);
           const projections = yield* projectionStore.prepareProgress(
@@ -1589,7 +1641,8 @@ const layerBase: Layer.Layer<
         input.updateDelegatedCompletionOnlyRunId === undefined &&
         input.cancelUnsettledEffects === undefined &&
         (yield* CurrentProviderBatch) === undefined &&
-        Option.isNone(yield* Effect.serviceOption(sql.transactionService))
+        Option.isNone(yield* Effect.serviceOption(sql.transactionService)) &&
+        !(yield* recordsPersonalPrompt(input))
       ) {
         const outcomes = yield* prepareKnownOutcomes(input.events);
         const prepared =

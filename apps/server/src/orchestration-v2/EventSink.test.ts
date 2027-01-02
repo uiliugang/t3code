@@ -5,6 +5,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AuthOrchestrationReadScope,
+  AuthSessionId,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -62,10 +64,12 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import { LIVE_STREAM_MAX_ITEMS, LiveStreamBufferError } from "./LiveStreamBudget.ts";
+import * as PersonalPrompts from "./PersonalPrompts.ts";
 import { planProjectCommand } from "./ProjectCommands.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
+import * as TaskBudgets from "./TaskBudgets.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
@@ -2492,7 +2496,11 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
           branch: "feat/keep-branch",
           tags: ["important"],
         });
-        const providerThread = makeProviderThread(threadId, ptId, later);
+        const providerThread = makeProviderThread(threadId, ptId, later, {
+          pendingBackgroundTasks: [
+            { taskId: "work", kind: "background_task", runId: RunId.make("run:batch-commit:init") },
+          ],
+        });
 
         yield* sink.write({
           events: [threadCreatedEvent("event:batch-commit:init", thread)],
@@ -2522,8 +2530,8 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
           ],
         });
         assert.isTrue(res.committed);
-        // Fork reads the previous provider thread once for releasesHeldBackgroundWork;
-        // the receipt reserve, event, projections, outbox enqueue, and settle still share one atomic batch.
+        // The holding task is already stamped, so the receipt reserve, event, projections,
+        // outbox enqueue, and settle share one atomic batch without reading the previous row.
         assert.deepEqual(
           posted.filter((request) => request.batch !== undefined).map((request) => request.atomic),
           [true],
@@ -2548,7 +2556,15 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
           events: [
             providerThreadUpdatedEvent(
               "event:batch-commit:pt2",
-              makeProviderThread(threadId, ptId, DateTime.add(later, { seconds: 1 })),
+              makeProviderThread(threadId, ptId, DateTime.add(later, { seconds: 1 }), {
+                pendingBackgroundTasks: [
+                  {
+                    taskId: "work",
+                    kind: "background_task",
+                    runId: RunId.make("run:batch-commit:init"),
+                  },
+                ],
+              }),
             ),
             runEvent(
               "event:batch-commit:run",
@@ -2938,7 +2954,15 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
               events: [
                 providerThreadUpdatedEvent(
                   "ev:pd:cmd",
-                  makeProviderThread(threadId, ptId, DateTime.add(now, { seconds: 1 })),
+                  makeProviderThread(threadId, ptId, DateTime.add(now, { seconds: 1 }), {
+                    pendingBackgroundTasks: [
+                      {
+                        taskId: "work",
+                        kind: "background_task",
+                        runId: RunId.make("run:pd:init"),
+                      },
+                    ],
+                  }),
                 ),
               ],
               effects: [
@@ -2956,7 +2980,15 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
               events: [
                 providerThreadUpdatedEvent(
                   "ev:pd:wwe",
-                  makeProviderThread(threadId, ptId, DateTime.add(now, { seconds: 2 })),
+                  makeProviderThread(threadId, ptId, DateTime.add(now, { seconds: 2 }), {
+                    pendingBackgroundTasks: [
+                      {
+                        taskId: "work",
+                        kind: "background_task",
+                        runId: RunId.make("run:pd:init"),
+                      },
+                    ],
+                  }),
                 ),
               ],
               effects: [
@@ -3008,5 +3040,432 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
           );
         }).pipe(Effect.provide(layerWorkerSink(wrappedOutbox)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "records task budget usage, waiting state, terminal cleanup, draining/completed, and rollback on fast-path events",
+    () =>
+      Effect.gen(function* () {
+        const layerBudgeted = EventSink.layerFromStores.pipe(
+          Layer.provideMerge(TaskBudgets.layer),
+          Layer.provideMerge(
+            ServerSettings.layerTest({
+              taskBudgetsEnabled: true,
+              defaultTaskBudget: { tokens: 100, usd: 1 },
+              usagePriceOverrides: {
+                "gpt-5.4": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 4 },
+              },
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              EventStore.layer,
+              ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+              CommandReceiptStore.layer,
+              EffectOutbox.layer,
+              ProjectStore.layer,
+              TurnItemPositionStore.layer,
+              ThreadViewers.layer,
+            ),
+          ),
+          Layer.provideMerge(
+            Layer.unwrap(
+              Effect.gen(function* () {
+                const fs = yield* FileSystem.FileSystem;
+                const path = yield* Path.Path;
+                const dir = yield* fs.makeTempDirectoryScoped({ prefix: "event-sink-budgets-" });
+                return SqlitePersistence.layerFromPath(path.join(dir, "statev2.sqlite"));
+              }),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const budgets = yield* TaskBudgets.TaskBudgets;
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("thread:budget-fastpath");
+          const nodeId = NodeId.make("node:budget-fastpath");
+          const runId = RunId.make("run:budget-fastpath");
+          const attemptId = RunAttemptId.make("attempt:budget-fastpath");
+          const ptId = ProviderThreadId.make("pt:budget-fastpath");
+          const turnId = ProviderTurnId.make("turn:budget-fastpath");
+          const reqId = RuntimeRequestId.make("req:budget-fastpath");
+          const thread = makeThread(threadId, now);
+          const run = makeRun(threadId, runId, now, {
+            rootNodeId: nodeId,
+            activeAttemptId: attemptId,
+            status: "running",
+          });
+
+          yield* sink.write({
+            events: [
+              threadCreatedEvent("ev:bf:thread", thread),
+              runEvent("ev:bf:run-create", "run.created", run),
+            ],
+          });
+          assert.isNull(
+            yield* budgets.begin({
+              thread,
+              run,
+              attempt: { id: attemptId, reason: "initial" },
+              automaticRetry: false,
+            }),
+          );
+
+          const snapshot = () =>
+            budgets.subscribe(threadId).pipe(
+              Stream.take(1),
+              Stream.runHead,
+              Effect.map((head) => Option.getOrUndefined(head)?.[0]),
+            );
+          const readBudgetRow = () =>
+            sql<{ state: string }>`SELECT state FROM task_budgets WHERE root_id = ${threadId}`.pipe(
+              Effect.map((rows) =>
+                rows[0]
+                  ? (JSON.parse(rows[0].state) as {
+                      active: Array<{ waiting: string[] }>;
+                      completed?: boolean;
+                      view: { status: string; used: { tokens: number; usd: number } };
+                    })
+                  : undefined,
+              ),
+            );
+
+          // 1. Single provider-turn.updated with tokenUsage (hits writeProgress fast path).
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("ev:bf:turn-usage"),
+                type: "provider-turn.updated",
+                threadId,
+                runId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: turnId,
+                  nodeId,
+                  providerThreadId: ptId,
+                  runAttemptId: attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                  tokenUsage: {
+                    usedTokens: 170,
+                    inputTokens: 120,
+                    outputTokens: 50,
+                    updatedAt: DateTime.formatIso(now),
+                  },
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    hasSubagents: false,
+                    inputTokens: 120,
+                    outputTokens: 50,
+                    reportedCostUsd: 0.25,
+                  },
+                },
+              },
+            ],
+          });
+
+          const afterUsage = yield* readBudgetRow();
+          assert.equal(afterUsage?.view.used.tokens, 170);
+          assert.equal(afterUsage?.view.used.usd, 0.25);
+          assert.equal(afterUsage?.view.status, "draining");
+
+          // 2. runtime-request.updated (pending then resolved) via prepareWrite-eligible write.
+          const makeReq = (status: "pending" | "resolved"): OrchestrationV2RuntimeRequest => ({
+            id: reqId,
+            nodeId,
+            providerTurnId: turnId,
+            nativeRequestRef: null,
+            kind: "command",
+            status,
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: status === "resolved" ? now : null,
+          });
+
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("ev:bf:req-pending"),
+                type: "runtime-request.updated",
+                threadId,
+                runId,
+                nodeId,
+                occurredAt: now,
+                payload: makeReq("pending"),
+              },
+            ],
+          });
+          assert.deepEqual((yield* readBudgetRow())?.active[0]?.waiting, [reqId]);
+
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("ev:bf:req-resolved"),
+                type: "runtime-request.updated",
+                threadId,
+                runId,
+                nodeId,
+                occurredAt: now,
+                payload: makeReq("resolved"),
+              },
+            ],
+          });
+          assert.deepEqual((yield* readBudgetRow())?.active[0]?.waiting, []);
+
+          // 3. Transaction rollback when an outbox trigger fails after budgets.record runs.
+          yield* sql.unsafe(`
+            CREATE TRIGGER fail_budget_outbox BEFORE INSERT ON orchestration_v2_effect_outbox
+            WHEN NEW.effect_id = 'eff:bf:rollback'
+            BEGIN
+              SELECT RAISE(ABORT, 'simulated budget rollback');
+            END;
+          `);
+          const rollbackExit = yield* sink
+            .writeWithEffects({
+              events: [
+                runEvent("ev:bf:run-rollback", "run.updated", {
+                  ...run,
+                  status: "completed",
+                  completedAt: now,
+                }),
+              ],
+              effects: [
+                {
+                  id: "eff:bf:rollback",
+                  commandId: CommandId.make("cmd:bf:rollback"),
+                  threadId,
+                  request: { type: "preview.cleanup" },
+                },
+              ],
+            })
+            .pipe(Effect.exit);
+          assert.isTrue(Exit.isFailure(rollbackExit));
+          assert.equal((yield* readBudgetRow())?.active.length, 1);
+          assert.isUndefined((yield* readBudgetRow())?.completed);
+
+          // 4. Terminal run.updated clears active and marks completed while draining.
+          yield* sink.write({
+            events: [
+              runEvent("ev:bf:run-done", "run.updated", {
+                ...run,
+                status: "completed",
+                completedAt: now,
+              }),
+            ],
+          });
+          const afterDone = yield* readBudgetRow();
+          assert.equal(afterDone?.active.length, 0);
+          assert.equal(afterDone?.completed, true);
+          assert.equal(afterDone?.view.status, "paused");
+          assert.equal((yield* snapshot())?.status, "open");
+        }).pipe(Effect.provide(layerBudgeted));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "records personal prompts on commitCommand for message.dispatch, thread.create, and queued-run.edit",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+        const sessionId = AuthSessionId.make("session:personal-prompt-fastpath");
+        yield* sql`
+            INSERT INTO auth_sessions (session_id, subject, method, issued_at, expires_at, scopes)
+            VALUES (
+              ${sessionId},
+              'desktop-bootstrap',
+              'token',
+              ${DateTime.formatIso(now)},
+              '9999-12-31T23:59:59.000Z',
+              ${JSON.stringify([AuthOrchestrationReadScope])}
+            )
+          `;
+
+        const readPrompts = () =>
+          sql<{ message_id: string; body: string }>`
+              SELECT message_id, body FROM personal_prompts ORDER BY message_id
+            `;
+
+        // 1. message.dispatch with Author
+        const thread1 = ThreadId.make("thread:pp-dispatch");
+        const msg1 = MessageId.make("msg:pp-dispatch");
+        const cmd1 = CommandId.make("cmd:pp-dispatch");
+        yield* sink.write({
+          events: [threadCreatedEvent("ev:pp:t1", makeThread(thread1, now))],
+        });
+        const res1 = yield* sink
+          .commitCommand({
+            commandId: cmd1,
+            threadId: thread1,
+            commandType: "message.dispatch",
+            acceptedAt: now,
+            events: [
+              messageUpdatedEvent(
+                "ev:pp:m1",
+                makeMessage(thread1, msg1, now, { role: "user", text: "Dispatch prompt body" }),
+              ),
+            ],
+            effects: [],
+          })
+          .pipe(
+            Effect.provideService(PersonalPrompts.Author, {
+              sessionId,
+              commandId: cmd1,
+              messageId: msg1,
+              text: "Dispatch prompt body",
+            }),
+          );
+        assert.isTrue(res1.committed);
+
+        // Duplicate commandId replay is idempotent.
+        const dup1 = yield* sink
+          .commitCommand({
+            commandId: cmd1,
+            threadId: thread1,
+            commandType: "message.dispatch",
+            acceptedAt: now,
+            events: [
+              messageUpdatedEvent(
+                "ev:pp:m1-dup",
+                makeMessage(thread1, msg1, now, { role: "user", text: "Dispatch prompt body" }),
+              ),
+            ],
+            effects: [],
+          })
+          .pipe(
+            Effect.provideService(PersonalPrompts.Author, {
+              sessionId,
+              commandId: cmd1,
+              messageId: msg1,
+              text: "Dispatch prompt body",
+            }),
+          );
+        assert.isFalse(dup1.committed);
+
+        // 2. thread.create with :initial-message commandId suffix
+        const thread2 = ThreadId.make("thread:pp-create");
+        const msg2 = MessageId.make("msg:pp-create");
+        const baseCmd2 = "cmd:pp-create";
+        const cmd2 = CommandId.make(`${baseCmd2}:initial-message`);
+        yield* sink
+          .commitCommand({
+            commandId: cmd2,
+            threadId: thread2,
+            commandType: "thread.create",
+            acceptedAt: now,
+            events: [
+              threadCreatedEvent("ev:pp:t2", makeThread(thread2, now)),
+              messageUpdatedEvent(
+                "ev:pp:m2",
+                makeMessage(thread2, msg2, now, { role: "user", text: "Create prompt body" }),
+              ),
+            ],
+            effects: [],
+          })
+          .pipe(
+            Effect.provideService(PersonalPrompts.Author, {
+              sessionId,
+              commandId: baseCmd2,
+              messageId: msg2,
+              text: "Create prompt body",
+            }),
+          );
+
+        // 3. queued-run.edit with Author (messageId undefined)
+        const msg3 = MessageId.make("msg:pp-edit");
+        const cmd3 = CommandId.make("cmd:pp-edit");
+        yield* sink
+          .commitCommand({
+            commandId: cmd3,
+            threadId: thread1,
+            commandType: "queued-run.edit",
+            acceptedAt: now,
+            events: [
+              messageUpdatedEvent(
+                "ev:pp:m3",
+                makeMessage(thread1, msg3, now, { role: "user", text: "Edited prompt body" }),
+              ),
+            ],
+            effects: [],
+          })
+          .pipe(
+            Effect.provideService(PersonalPrompts.Author, {
+              sessionId,
+              commandId: cmd3,
+              messageId: undefined,
+              text: "Edited prompt body",
+            }),
+          );
+
+        // 4. Without Author, nothing is recorded.
+        const msg4 = MessageId.make("msg:pp-no-author");
+        const cmd4 = CommandId.make("cmd:pp-no-author");
+        yield* sink.commitCommand({
+          commandId: cmd4,
+          threadId: thread1,
+          commandType: "message.dispatch",
+          acceptedAt: now,
+          events: [
+            messageUpdatedEvent(
+              "ev:pp:m4",
+              makeMessage(thread1, msg4, now, { role: "user", text: "No author prompt" }),
+            ),
+          ],
+          effects: [],
+        });
+
+        assert.deepEqual(yield* readPrompts(), [
+          { message_id: msg2, body: "Create prompt body" },
+          { message_id: msg1, body: "Dispatch prompt body" },
+          { message_id: msg3, body: "Edited prompt body" },
+        ]);
+      }).pipe(Effect.provide(layerWorkerSink()), Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "advances thread updatedAt when one write adds and then clears a stamped holding background task",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const t1 = DateTime.add(now, { seconds: 10 });
+        const t2 = DateTime.add(now, { seconds: 20 });
+        const threadId = ThreadId.make("thread:release-same-batch");
+        const ptId = ProviderThreadId.make("pt:release-same-batch");
+        const runId = RunId.make("run:release-same-batch");
+
+        yield* sink.write({
+          events: [threadCreatedEvent("ev:rsb:init", makeThread(threadId, now))],
+        });
+        yield* sink.write({
+          events: [
+            providerThreadUpdatedEvent(
+              "ev:rsb:add",
+              makeProviderThread(threadId, ptId, t1, {
+                pendingBackgroundTasks: [{ taskId: "bg-1", kind: "background_task", runId }],
+              }),
+            ),
+            providerThreadUpdatedEvent(
+              "ev:rsb:clear",
+              makeProviderThread(threadId, ptId, t2, {
+                pendingBackgroundTasks: [],
+              }),
+            ),
+          ],
+        });
+
+        const stored = yield* projections.getThread(threadId);
+        assert.equal(DateTime.toEpochMillis(stored.updatedAt), DateTime.toEpochMillis(t2));
+      }).pipe(Effect.provide(layerWorkerSink()), Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

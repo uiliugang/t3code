@@ -2926,4 +2926,98 @@ describe("phone alert hold", () => {
       assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(savedPending.value)).threads, []);
     }),
   );
+
+  it.effect(
+    "does not republish a background completion after switching the published connection",
+    () =>
+      Effect.gen(function* () {
+        const { relay, secrets, currentShell, publications } = yield* makeTestRelay();
+        const startedAt = yield* DateTime.now;
+        const backgroundRunId = RunId.make("run:bg-switch");
+        const heldShell = finished(backgroundRunId, startedAt, inBackground);
+        const doneShell = finished(backgroundRunId, startedAt);
+
+        yield* Ref.set(currentShell, heldShell);
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(currentShell, doneShell);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((p) => p.state?.phase ?? null),
+          ["running", "completed"],
+        );
+
+        // Switch publisher credential; the old background run must not bypass terminalWorkSinceStart.
+        yield* secrets.set(
+          RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+          new TextEncoder().encode("credential-2"),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* Ref.set(currentShell, { ...doneShell, title: "Renamed" });
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 2);
+      }),
+  );
+
+  it.effect(
+    "clears tracked background runs when a thread is archived, deleted, or superseded by a new run",
+    () =>
+      Effect.gen(function* () {
+        const { relay, currentShell, publications } = yield* makeTestRelay();
+        const startedAt = yield* DateTime.now;
+        const bgRunId = RunId.make("run:bg-stale");
+        const newRunId = RunId.make("run:bg-next");
+        const completedBefore = () =>
+          publications.filter((p) => p.state?.phase === "completed").length;
+
+        // Record background run, then archive the thread.
+        yield* Ref.set(currentShell, finished(bgRunId, startedAt, inBackground));
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(
+          currentShell,
+          finished(bgRunId, startedAt, { archivedAt: DateTime.add(startedAt, { seconds: 1 }) }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        // Unarchiving must not reuse the stale backgroundRuns entry to bypass terminalWorkSinceStart.
+        yield* Ref.set(currentShell, finished(bgRunId, startedAt));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(completedBefore(), 0);
+
+        // Record background run again, then delete the thread.
+        yield* Ref.set(currentShell, finished(bgRunId, startedAt, inBackground));
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(currentShell, null);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        // Recreated/visible with same old run must not bypass terminalWorkSinceStart.
+        yield* Ref.set(currentShell, finished(bgRunId, startedAt));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(completedBefore(), 0);
+
+        // Record background run again, then supersede with a settled new run, then revert to old runId.
+        yield* Ref.set(currentShell, finished(bgRunId, startedAt, inBackground));
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(currentShell, finished(newRunId, startedAt, { settledOverride: "settled" }));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        yield* Ref.set(currentShell, finished(bgRunId, startedAt));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(completedBefore(), 0);
+      }),
+  );
 });
