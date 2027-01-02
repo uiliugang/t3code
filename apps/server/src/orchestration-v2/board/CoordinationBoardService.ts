@@ -2741,12 +2741,13 @@ const make = Effect.gen(function* () {
         return { status: "blocked_offline", reason: "peer_links_unavailable" };
       }
       const ownerId = ThreadId.make(board.owner_thread_id);
+      const metered = budgets && (yield* budgets.metered(ownerId));
       if (budgets) {
         const denied = yield* budgets
           .check(ownerId)
           .pipe(Effect.orElseSucceed(() => "unavailable"));
         if (denied) return { status: "failed", reason: "task_budget" };
-        if (yield* budgets.metered(ownerId)) {
+        if (metered) {
           // A manually added peer outside this task cannot report usage to its budget.
           const tracked = yield* projections.getThreadRecords(ownerId, ["subagents"]).pipe(
             Effect.map(({ subagents }) =>
@@ -2761,8 +2762,11 @@ const make = Effect.gen(function* () {
           if (!tracked || !remote) return { status: "failed", reason: "untracked_remote_budget" };
         }
       }
-      const remoteSender: OrchestrationV2LinkedSender | undefined =
-        sender === null
+      // After a local takeover, only a message from the delegating parent restores
+      // owner admission. The wake text and mode ceiling still belong to the author.
+      const remoteSender: OrchestrationV2LinkedSender | undefined = metered
+        ? { environmentId: hostEnvironmentId, threadId: ownerId, title: board.title }
+        : sender === null
           ? undefined
           : {
               environmentId: EnvironmentId.make(sender.environmentId),

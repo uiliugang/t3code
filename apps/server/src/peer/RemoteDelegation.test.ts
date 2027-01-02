@@ -167,6 +167,7 @@ interface BoxThread {
   readonly releaseRead: Deferred.Deferred<void>;
   /** Messages sent to the thread there after its launch, each starting a later run. */
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
+  readonly lastSender: Ref.Ref<ThreadManagement.ThreadManagementSendInput["linkedSender"]>;
   readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
@@ -213,6 +214,8 @@ const makeBoxThread = Effect.gen(function* () {
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
+    lastSender:
+      yield* Ref.make<ThreadManagement.ThreadManagementSendInput["linkedSender"]>(undefined),
     queuedStarted: yield* Deferred.make<"started" | "promoted">(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
@@ -666,6 +669,7 @@ const boxToolkitLayer = (
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
     sendToThread: (input) =>
       Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
+        Effect.andThen(Ref.set(thread.lastSender, input.linkedSender)),
         Effect.as({
           dispatch: { sequence: 0, storedEvents: [] },
           message: {
@@ -3139,7 +3143,13 @@ it.effect(
           Effect.gen(function* () {
             const post = yield* a.boards.postMessage(
               { boardId: board.boardId, body, mentions: [BoardMemberHandle.make(handle)] },
-              { type: "user" },
+              handle === "outside"
+                ? { type: "user" }
+                : {
+                    type: "agent",
+                    environmentId: box.environmentId,
+                    threadId: ThreadId.make("untracked"),
+                  },
             );
             yield* a.boards.drainWakes();
             const state = yield* a.boards.getBoardForThread(parentThreadId);
@@ -3150,6 +3160,11 @@ it.effect(
           reason: "untracked_remote_budget",
         });
         expect(yield* wake("Check again")).toMatchObject({ status: "dispatched" });
+        expect(yield* Ref.get(thread.lastSender)).toMatchObject({
+          environmentId: laptop.environmentId,
+          threadId: parentThreadId,
+        });
+        expect((yield* Ref.get(thread.sent))[0]).toContain("from @outside");
         const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
         expect(tasks).toHaveLength(2);
         const followUp = tasks.find((task) => task.id !== delegated.taskId)!;
