@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -39,6 +40,7 @@ import {
   type WorktreeThread,
 } from "./ThreadWorktreeRestore.ts";
 import { worktreeDependencyEnvironment } from "./worktreeDependencyEnvironment.ts";
+import { hasOverlappingWorktreeReuseTransfer } from "./WorktreeReuseService.ts";
 
 export {
   ThreadWorktreeRestore,
@@ -97,6 +99,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const serverConfig = yield* ServerConfig.ServerConfig;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   // Storage cleanup prunes idle No project folders, which have no branch to restore from.
   // An empty folder, only directly inside the No project's own root, lets the thread run again.
@@ -520,6 +523,25 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
     );
     if (project === undefined) return;
+    if (Option.isSome(sql)) {
+      const blockedByReuseTransfer = yield* hasOverlappingWorktreeReuseTransfer(
+        sql.value,
+        worktreePath,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+      );
+      if (blockedByReuseTransfer) {
+        return yield* new WorktreeRecreateError({
+          worktreePath,
+          branch,
+          cause: new Error(
+            `Worktree at ${worktreePath} is referenced by an active or unresolved worktree reuse transfer.`,
+          ),
+        });
+      }
+    }
     if (pending) {
       yield* finishInterrupted({ cwd: project.workspaceRoot, worktreePath }, thread.projectId).pipe(
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),

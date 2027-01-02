@@ -1132,7 +1132,8 @@ describe("WorktreeReuseService", () => {
             1,
           );
 
-          // A detached worktree rebasing `target_branch` still reserves it; recovery must retain it.
+          // A detached worktree rebasing `target_branch` still reserves it (even if its checkout
+          // path is unavailable/unmounted or the branch is only reserved in `update-refs`).
           yield* sql`DELETE FROM worktree_reuse_transfers`;
           const rebasingWt = path.join(harness.worktreesDir, "workspace-rebasing", "repo");
           yield* fs.makeDirectory(path.dirname(rebasingWt), { recursive: true });
@@ -1140,6 +1141,11 @@ describe("WorktreeReuseService", () => {
             operation: "test",
             cwd: harness.repoDir,
             args: ["branch", "t3/rebasing-branch", firstCommit],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["branch", "t3/update-refs-branch", firstCommit],
           });
           yield* git.execute({
             operation: "test",
@@ -1154,6 +1160,12 @@ describe("WorktreeReuseService", () => {
             path.join(rebasingIdentity.gitDir, "rebase-merge", "head-name"),
             "refs/heads/t3/rebasing-branch\n",
           );
+          yield* fs.writeFileString(
+            path.join(rebasingIdentity.gitDir, "rebase-merge", "update-refs"),
+            `refs/heads/t3/update-refs-branch\n${firstCommit}\n${"0".repeat(40)}\n`,
+          );
+          // Simulate an unavailable/unmounted checkout drive while Git retains its admin dir.
+          yield* fs.remove(rebasingWt, { recursive: true });
           yield* sql`
             INSERT INTO worktree_reuse_transfers (
               transfer_id, source_thread_id, target_thread_id, source_path, target_path,
@@ -1170,6 +1182,10 @@ describe("WorktreeReuseService", () => {
               NULL, NULL, 'rolling_back', '2027-01-01T00:00:00.000Z'
             )
           `;
+          // Active/retained transfers also block legacy restore paths overlapping either path.
+          assert.isTrue(
+            yield* WorktreeReuseService.hasOverlappingWorktreeReuseTransfer(sql, missingTarget),
+          );
           yield* reuse.recoverInterruptedTransfers();
           const rebasingStillExists = yield* git.execute({
             operation: "test",
@@ -1180,6 +1196,37 @@ describe("WorktreeReuseService", () => {
           assert.equal(rebasingStillExists.exitCode, 0);
           assert.equal(
             (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-branch-rebasing'`)
+              .length,
+            1,
+          );
+
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-branch-update-refs', ${oldThreadId}, 'new2', ${canonicalOld}, ${missingTarget},
+              't3/rec-old', ${firstCommit}, 't3/update-refs-branch', ${firstCommit},
+              ${canonicalOldIdentity.commonDir}, ${canonicalOldIdentity.gitDir},
+              ${JSON.stringify(canonicalOldIdentity.commonDirIdentity)},
+              ${JSON.stringify(canonicalOldIdentity.gitDirIdentity)},
+              NULL, NULL, 'rolling_back', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          const updateRefsStillExists = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/update-refs-branch"],
+            allowNonZeroExit: true,
+          });
+          assert.equal(updateRefsStillExists.exitCode, 0);
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-branch-update-refs'`)
               .length,
             1,
           );

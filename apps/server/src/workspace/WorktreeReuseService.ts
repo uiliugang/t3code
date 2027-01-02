@@ -209,6 +209,44 @@ interface TransferRow {
   readonly stage: string;
 }
 
+/**
+ * Read-only, fail-closed check for legacy worktree restore paths (which already hold a path lease
+ * and therefore cannot invoke `reconcileTransferRow` without inverting lock order).
+ */
+export const hasOverlappingWorktreeReuseTransfer = Effect.fn(
+  "WorktreeReuseService.hasOverlappingWorktreeReuseTransfer",
+)(function* (sql: SqlClient.SqlClient, worktreePath: string) {
+  const path = yield* Path.Path;
+  const rows = yield* NodeSqliteClient.readOnly(
+    sql<{ readonly source_path: string; readonly target_path: string }>`
+      SELECT source_path, target_path FROM worktree_reuse_transfers
+    `,
+  );
+  if (rows.length === 0) return false;
+  const targetKey = yield* workspaceKey(worktreePath);
+  const overlaps = (a: string, b: string) => {
+    const relAB = path.relative(a, b);
+    if (
+      relAB === "" ||
+      (!path.isAbsolute(relAB) && relAB !== ".." && !relAB.startsWith(`..${path.sep}`))
+    ) {
+      return true;
+    }
+    const relBA = path.relative(b, a);
+    return (
+      relBA === "" ||
+      (!path.isAbsolute(relBA) && relBA !== ".." && !relBA.startsWith(`..${path.sep}`))
+    );
+  };
+  for (const row of rows) {
+    const sourceKey = yield* workspaceKey(row.source_path);
+    if (overlaps(targetKey, sourceKey)) return true;
+    const rowTargetKey = yield* workspaceKey(row.target_path);
+    if (overlaps(targetKey, rowTargetKey)) return true;
+  }
+  return false;
+});
+
 export class WorktreeReuseService extends Context.Service<
   WorktreeReuseService,
   {
@@ -546,54 +584,102 @@ const make = Effect.gen(function* () {
               if (stage === "cleaning_metadata") {
                 return false;
               }
-              // Detached worktrees rebasing or bisecting `branch` still reserve it in Git.
-              const isBranchReservedByDetachedWorktree = Effect.fnUntraced(function* (
-                worktreePath: string,
+              // Inspect `commonDir` and every registered `<commonDir>/worktrees/*` admin directory
+              // directly so detached rebase (`head-name`, `update-refs`, `git-rebase-todo`),
+              // bisect (`BISECT_START`), and `HEAD` reservations are detected even when a worktree
+              // checkout lives on an unavailable or unmounted drive.
+              const readOptionalFile = (filePath: string) =>
+                fs.readFileString(filePath).pipe(
+                  Effect.map((text) => ({ ok: true as const, value: text })),
+                  Effect.catchIf(
+                    (error) => error.reason._tag === "NotFound",
+                    () => Effect.succeed({ ok: true as const, value: null }),
+                  ),
+                  Effect.orElseSucceed(() => ({ ok: false as const, value: null })),
+                );
+
+              const isBranchReservedInAdminDir = Effect.fnUntraced(function* (
+                adminDir: string,
               ): Effect.fn.Return<boolean> {
-                const presence = yield* statPathPresence(worktreePath);
-                if (presence === "missing") return false;
-                if (presence === "unknown") return true;
-                const dotGit = path.join(worktreePath, ".git");
-                const dotGitStat = yield* fs.lstat(dotGit).pipe(Effect.orElseSucceed(() => null));
-                if (dotGitStat === null) return true;
-                let gitDir: string;
-                if (dotGitStat.type === "Directory") {
-                  gitDir = dotGit;
-                } else if (dotGitStat.type === "File") {
-                  const content = yield* fs
-                    .readFileString(dotGit)
-                    .pipe(Effect.orElseSucceed(() => null));
-                  if (content === null || !content.trim().startsWith("gitdir: ")) return true;
-                  gitDir = path.resolve(worktreePath, content.trim().slice("gitdir: ".length));
-                } else {
-                  return true;
-                }
                 const names = yield* fs
-                  .readDirectory(gitDir)
+                  .readDirectory(adminDir)
                   .pipe(Effect.orElseSucceed(() => null));
                 if (names === null) return true;
-                const readOptionalTrimmed = (filePath: string) =>
-                  fs.readFileString(filePath).pipe(
-                    Effect.map((text) => ({ ok: true as const, value: text.trim() })),
-                    Effect.catchIf(
-                      (error) => error.reason._tag === "NotFound",
-                      () => Effect.succeed({ ok: true as const, value: null }),
-                    ),
-                    Effect.orElseSucceed(() => ({ ok: false as const, value: null })),
-                  );
+                if (names.includes("HEAD")) {
+                  const headFile = yield* readOptionalFile(path.join(adminDir, "HEAD"));
+                  if (!headFile.ok) return true;
+                  if (headFile.value !== null && headFile.value.trim() === `ref: ${fullRef}`) {
+                    return true;
+                  }
+                }
                 for (const state of ["rebase-merge", "rebase-apply"] as const) {
                   if (!names.includes(state)) continue;
-                  const headName = yield* readOptionalTrimmed(
-                    path.join(gitDir, state, "head-name"),
-                  );
-                  if (!headName.ok || headName.value === fullRef) return true;
+                  const headName = yield* readOptionalFile(path.join(adminDir, state, "head-name"));
+                  if (!headName.ok || headName.value?.trim() === fullRef) return true;
+                  if (state === "rebase-merge") {
+                    const updateRefs = yield* readOptionalFile(
+                      path.join(adminDir, state, "update-refs"),
+                    );
+                    if (!updateRefs.ok) return true;
+                    if (updateRefs.value !== null && updateRefs.value.length > 0) {
+                      const raw = updateRefs.value.replace(/\r?\n$/, "");
+                      const lines = raw.split(/\r?\n/);
+                      if (lines.length % 3 !== 0) return true;
+                      for (let i = 0; i < lines.length; i += 3) {
+                        const refLine = lines[i]!.trim();
+                        const beforeOid = lines[i + 1]!.trim();
+                        const afterOid = lines[i + 2]!.trim();
+                        if (
+                          !refLine.startsWith("refs/") ||
+                          !/^[0-9a-f]{40,64}$/i.test(beforeOid) ||
+                          !/^[0-9a-f]{40,64}$/i.test(afterOid)
+                        ) {
+                          return true;
+                        }
+                        if (refLine === fullRef) return true;
+                      }
+                    }
+                    const todo = yield* readOptionalFile(
+                      path.join(adminDir, state, "git-rebase-todo"),
+                    );
+                    if (!todo.ok) return true;
+                    if (todo.value !== null) {
+                      for (const line of todo.value.split(/\r?\n/)) {
+                        const match = /^\s*update-ref\s+(\S+)/.exec(line);
+                        if (match && (match[1] === fullRef || match[1] === branch)) {
+                          return true;
+                        }
+                      }
+                    }
+                  }
                 }
                 if (names.includes("BISECT_START")) {
-                  const bisectStart = yield* readOptionalTrimmed(path.join(gitDir, "BISECT_START"));
-                  if (!bisectStart.ok || bisectStart.value === branch) return true;
+                  const bisectStart = yield* readOptionalFile(path.join(adminDir, "BISECT_START"));
+                  if (!bisectStart.ok || bisectStart.value?.trim() === branch) return true;
                 }
                 return false;
               });
+
+              const adminDirs: Array<string> = [commonDir];
+              const worktreesAdminRoot = path.join(commonDir, "worktrees");
+              const worktreeAdminPresence = yield* statPathPresence(worktreesAdminRoot);
+              if (worktreeAdminPresence === "unknown") return false;
+              if (worktreeAdminPresence === "exists") {
+                const adminEntries = yield* fs
+                  .readDirectory(worktreesAdminRoot)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (adminEntries === null) return false;
+                for (const entry of adminEntries) {
+                  const entryPath = path.join(worktreesAdminRoot, entry);
+                  const entryStat = yield* fs
+                    .stat(entryPath)
+                    .pipe(Effect.orElseSucceed(() => null));
+                  if (entryStat === null) return false;
+                  if (entryStat.type === "Directory") {
+                    adminDirs.push(entryPath);
+                  }
+                }
+              }
 
               const worktreesZ = yield* git
                 .execute({
@@ -629,37 +715,11 @@ const make = Effect.gen(function* () {
               if (worktreeTokens === null) {
                 return false;
               }
-              const detachedWorktrees: Array<string> = [];
-              let currentWorktree: string | null = null;
-              let currentDetached = false;
-              let checkedOutElsewhere = false;
-              for (const token of worktreeTokens) {
-                if (token === "") {
-                  if (currentDetached && currentWorktree !== null) {
-                    detachedWorktrees.push(currentWorktree);
-                  }
-                  currentWorktree = null;
-                  currentDetached = false;
-                  continue;
-                }
-                if (token.startsWith("worktree ")) {
-                  currentWorktree = token.slice("worktree ".length);
-                  currentDetached = false;
-                } else if (token === `branch ${fullRef}`) {
-                  checkedOutElsewhere = true;
-                  break;
-                } else if (token === "detached") {
-                  currentDetached = true;
-                }
-              }
-              if (currentDetached && currentWorktree !== null) {
-                detachedWorktrees.push(currentWorktree);
-              }
-              if (checkedOutElsewhere) {
+              if (worktreeTokens.some((token) => token === `branch ${fullRef}`)) {
                 return false;
               }
-              for (const detachedPath of detachedWorktrees) {
-                if (yield* isBranchReservedByDetachedWorktree(detachedPath)) {
+              for (const adminDir of adminDirs) {
+                if (yield* isBranchReservedInAdminDir(adminDir)) {
                   return false;
                 }
               }
