@@ -1270,6 +1270,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           threadId,
           remainingMs: Number((transportBlockedUntilNanos - nowNanos) / 1_000_000n),
         });
+        unconfirmedWakes.add(threadId);
         yield* schedulePublishRetry(
           threadId,
           Math.max(1, Math.ceil(Number(transportBlockedUntilNanos - nowNanos) / 1_000_000)),
@@ -1513,9 +1514,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       publishedCompletedRun.has(threadId) &&
       publishedCompletedRun.get(threadId) === latestRunId;
     if (
-      (alreadyPublishedCompleted ||
-        (publishedStateByThread.get(threadId) === publishIdentity &&
-          !unconfirmedWakes.has(threadId))) &&
+      (alreadyPublishedCompleted || publishedStateByThread.get(threadId) === publishIdentity) &&
+      !unconfirmedWakes.has(threadId) &&
       !heartbeatDue &&
       // A held completion settled after an earlier clear still has to alert.
       !(
@@ -1525,6 +1525,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           persistedHeldCompletions.has(threadId))
       )
     ) {
+      if (alreadyPublishedCompleted && snapshot.state !== null) {
+        const cached = activityDetails.get(threadId);
+        if (cached?.phase === "completed") {
+          activityDetails.set(threadId, {
+            ...snapshot.state,
+            updatedAt: cached.updatedAt,
+          });
+        }
+      }
       // Clear moot deadlines so later transient nulls cannot skip their deferral window.
       endConfirmation();
       clearFinishedBackgroundRun(snapshot.state);

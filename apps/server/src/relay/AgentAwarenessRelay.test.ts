@@ -5490,4 +5490,211 @@ describe("phone alert hold", () => {
         assert.isUndefined(decoded.heldCompletions![0]!.unreadResultTimes);
       }),
   );
+
+  it.effect(
+    "recovers completed card when a subagent approval wake fails with 503 and clears before retry",
+    () =>
+      Effect.gen(function* () {
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ latestRunId: RunId.make("run-1") })],
+            [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications, httpAttempts } = yield* makeTestRelay({
+          holdPhoneAlerts: false,
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+          respond: (attempt) =>
+            attempt === 3
+              ? new Response("unavailable", { status: 503 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* relay.publishThread(THREAD_ID);
+        const run1At = yield* DateTime.now;
+        yield* setShell(finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed"],
+        );
+
+        // Attempt 3 fails with 503 while publishing waiting_for_approval for the parent.
+        yield* setShell(waitingChild());
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.equal(httpAttempts.count, 3);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "waiting_for_approval");
+
+        // Subagent approval clears before retry fires; parent returns to the same completed run-1.
+        yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAtLeast(httpAttempts.count, 4);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "completed");
+      }),
+  );
+
+  it.effect(
+    "recovers completed card when a same-run background running wake fails with 503 and clears before retry",
+    () =>
+      Effect.gen(function* () {
+        const { relay, currentShell, publications, httpAttempts } = yield* makeTestRelay({
+          holdPhoneAlerts: false,
+          respond: (attempt) =>
+            attempt === 3
+              ? new Response("unavailable", { status: 503 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* Ref.set(currentShell, shell({ latestRunId: RunId.make("run-1") }));
+        yield* relay.publishThread(THREAD_ID);
+        const run1At = yield* DateTime.now;
+        yield* Ref.set(currentShell, finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed"],
+        );
+
+        // Same run enters background running state and attempt 3 returns 503.
+        yield* Ref.set(currentShell, finished("run-1", run1At, inBackground));
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(httpAttempts.count, 3);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "running");
+
+        // Background task finishes before retry; parent returns to the same completed run-1.
+        yield* Ref.set(currentShell, finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAtLeast(httpAttempts.count, 4);
+        assert.equal((yield* relay.readActivity())[0]?.phase, "completed");
+      }),
+  );
+
+  it.effect(
+    "recovers completed card when waiting_for_approval is deferred by shared transport cooldown and clears before it ends",
+    () =>
+      Effect.gen(function* () {
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ latestRunId: RunId.make("run-1") })],
+            [SECOND_THREAD_ID, shell({ id: SECOND_THREAD_ID, latestRunId: RunId.make("run-2") })],
+            [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        let failSecondThread = true;
+        const { relay, publications, httpAttempts } = yield* makeTestRelay({
+          holdPhoneAlerts: false,
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+          respond: () => {
+            if (failSecondThread && httpAttempts.count === 3) {
+              return new Response("Gateway Timeout", { status: 504 });
+            }
+            return Response.json({ ok: true, deliveries: [] });
+          },
+        });
+
+        yield* relay.publishThread(THREAD_ID);
+        const run1At = yield* DateTime.now;
+        yield* setShell(finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed"],
+        );
+
+        // Another thread triggers the shared transport cooldown (3s).
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        assert.equal(httpAttempts.count, 3);
+        failSecondThread = false;
+
+        // During cooldown, parent enters waiting_for_approval (deferred by transport cooldown).
+        yield* setShell(waitingChild());
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        assert.equal(httpAttempts.count, 3);
+        assert.equal(
+          (yield* relay.readActivity()).find((row) => row.threadId === THREAD_ID)?.phase,
+          "waiting_for_approval",
+        );
+
+        // Approval clears before cooldown expires; parent returns to the same completed run-1.
+        yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.equal(
+          (yield* relay.readActivity()).find((row) => row.threadId === THREAD_ID)?.phase,
+          "completed",
+        );
+      }),
+  );
+
+  it.effect(
+    "refreshes local completed card title on rename without waking and does not resurrect a cleared card",
+    () =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk({ holdPhoneAlerts: false });
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass("5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed"]);
+
+        const publishedCard = (yield* desk.relay.readActivity())[0];
+        assert.equal(publishedCard?.phase, "completed");
+        const originalUpdatedAt = publishedCard!.updatedAt;
+        const wakeCountAfterComplete = desk.publications.length;
+
+        // Unsettled rename refreshes local display metadata without waking or bumping updatedAt.
+        yield* desk.pass("2 seconds");
+        yield* desk.show(finished("run-1", run1At, { title: "Renamed" }));
+        assert.equal(desk.publications.length, wakeCountAfterComplete);
+        const renamedCard = (yield* desk.relay.readActivity())[0];
+        assert.equal(renamedCard?.phase, "completed");
+        assert.equal(renamedCard?.threadTitle, "Renamed");
+        assert.equal(renamedCard?.updatedAt, originalUpdatedAt);
+
+        // Settle and clear the card, then unsettle and rename: must not wake or resurrect it.
+        const settledAt = yield* DateTime.now;
+        yield* desk.show(
+          finished("run-1", run1At, {
+            title: "Renamed",
+            settledOverride: "settled",
+            settledAt,
+            lastVisitedAt: null,
+          }),
+        );
+        yield* desk.pass("5 seconds");
+        assert.deepEqual(desk.phases(), ["running", "completed", null]);
+        const wakeCountAfterClear = desk.publications.length;
+
+        yield* desk.show(
+          finished("run-1", run1At, {
+            title: "Renamed after clear",
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+          }),
+        );
+        yield* desk.pass("10 seconds");
+        assert.equal(desk.publications.length, wakeCountAfterClear);
+        assert.deepEqual(yield* desk.relay.readActivity(), []);
+      }),
+  );
 });
