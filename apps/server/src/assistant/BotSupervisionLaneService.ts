@@ -11,6 +11,7 @@ import {
   type BotRouterDismissInboxItemResult,
   type BotRouterDismissInboxItemsResult,
   type BotRouterInboxApprovalPayload,
+  type BotRouterInboxDecisionPayload,
   type BotRouterInboxDeliveryPayload,
   BotRouterInboxIssueCreatePayload,
   BotRouterInboxLaneAttentionPayload,
@@ -28,6 +29,7 @@ import {
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
+  type PlanId,
   type ProjectId,
   type ProviderInstanceId,
   RuntimeRequestId,
@@ -127,6 +129,7 @@ const MAX_PERSISTED_MILESTONE_TOKENS = 500;
 const MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS = 500;
 const MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS = 500;
 const MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS = 500;
+const MAX_PERSISTED_DISMISSED_DECISION_KEYS = 500;
 const MILESTONE_READY_STALE_AFTER_MS = 72 * 60 * 60 * 1_000;
 const APPROVAL_PROMPT_MAX_CHARS = 1_600;
 const APPROVAL_REASON_MAX_CHARS = 600;
@@ -199,8 +202,59 @@ const sameLaneAttentionPayload = (
     left.detail === right.detail &&
     (left.prFaults?.join(",") ?? "") === (right.prFaults?.join(",") ?? ""));
 
+const sameDecisionPayload = (
+  left: BotRouterInboxDecisionPayload | undefined,
+  right: BotRouterInboxDecisionPayload | undefined,
+): boolean =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.source === right.source &&
+    left.sourceRunId === right.sourceRunId &&
+    left.sourceMessageId === right.sourceMessageId &&
+    left.planId === right.planId &&
+    left.hasRenderedArtifact === right.hasRenderedArtifact);
+
 export const botLaneDispatchFailedDedupeKey = (targetThreadId: ThreadId): string =>
   `${String(targetThreadId)}\0lane_dispatch_failed`;
+
+export const botDecisionRunDedupeKey = (targetThreadId: ThreadId, runId: RunId): string =>
+  `${String(targetThreadId)}\0decision_needed\0run:${String(runId)}`;
+
+export const botDecisionPlanDedupeKey = (targetThreadId: ThreadId, planId: PlanId): string =>
+  `${String(targetThreadId)}\0decision_needed\0plan:${String(planId)}`;
+
+const decisionSourcePriority = (
+  source: BotRouterInboxDecisionPayload["source"] | undefined,
+): number => {
+  switch (source) {
+    case "proposed_plan":
+      return 3;
+    case "lane":
+      return 2;
+    case "assistant_message":
+      return 1;
+    default:
+      return 0;
+  }
+};
+
+const decisionDismissKeysFor = (
+  targetThreadId: ThreadId | null,
+  dedupeKey: string,
+  decision: BotRouterInboxDecisionPayload | undefined,
+): ReadonlyArray<string> => {
+  const keys = new Set<string>([dedupeKey]);
+  if (targetThreadId !== null) {
+    if (decision?.sourceRunId !== undefined) {
+      keys.add(botDecisionRunDedupeKey(targetThreadId, decision.sourceRunId));
+    }
+    if (decision?.planId !== undefined) {
+      keys.add(botDecisionPlanDedupeKey(targetThreadId, decision.planId));
+    }
+  }
+  return [...keys];
+};
 
 interface LaneState {
   readonly targetThreadId: ThreadId;
@@ -228,6 +282,7 @@ interface InboxEntry {
   resolvedAtMs: number | null;
   updatedSeq: number;
   readonly delivery?: BotRouterInboxDeliveryPayload | undefined;
+  decision?: BotRouterInboxDecisionPayload | undefined;
   issueCreate?: BotRouterInboxIssueCreatePayload | undefined;
   watchdog?: BotRouterInboxWatchdogPayload | undefined;
   laneAttention?: BotRouterInboxLaneAttentionPayload | undefined;
@@ -257,6 +312,7 @@ export interface BotSupervisionRecordEscalationInput {
   readonly detail?: string | null | undefined;
   readonly requestId?: RuntimeRequestId | null | undefined;
   readonly dedupeKey?: string | undefined;
+  readonly decision?: BotRouterInboxDecisionPayload | undefined;
   readonly watchdog?: BotRouterInboxWatchdogPayload | undefined;
   readonly laneAttention?: BotRouterInboxLaneAttentionPayload | undefined;
 }
@@ -277,7 +333,7 @@ export interface BotSupervisionResolveInboxInput {
 
 export interface BotLaneEscalateInput {
   readonly laneThreadId: ThreadId;
-  readonly kind: "milestone_ready" | "blocker" | "defer_local";
+  readonly kind: "milestone_ready" | "blocker" | "defer_local" | "awaiting_decision";
   readonly summary: string;
   readonly detail?: string | undefined;
   readonly sourceRunId?: RunId | undefined;
@@ -413,6 +469,13 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly isLocalDeliveryDeferred: (targetThreadId: ThreadId) => Effect.Effect<boolean>;
     /** Clears any recorded local-only hold once new user input or thread lifecycle supersedes it. Returns whether a hold existed. */
     readonly clearLocalDeliveryDeferral: (targetThreadId: ThreadId) => Effect.Effect<boolean>;
+    /** Returns whether a decision source (run or plan) was already manually dismissed by the user. */
+    readonly isDecisionSourceDismissed?: (input: {
+      readonly targetThreadId: ThreadId;
+      readonly runId?: RunId | undefined;
+      readonly planId?: PlanId | undefined;
+      readonly dedupeKey?: string | undefined;
+    }) => Effect.Effect<boolean>;
     readonly notifyOverviewChanged: () => Effect.Effect<void>;
     readonly pruneStaleInboxEntries: () => Effect.Effect<number>;
     readonly subscribeOverviewRefreshes: Stream.Stream<typeof NonNegativeInt.Type>;
@@ -483,6 +546,47 @@ const isMilestoneReadyStale = (
   if (shell.activeRunId !== null || (shell.activityRunStatus ?? null) !== null) return false;
   const activityMs = latestShellActivityMs(shell) ?? entry.createdAtMs;
   return nowEpochMs - activityMs >= MILESTONE_READY_STALE_AFTER_MS;
+};
+
+const isDecisionNeededStale = (
+  entry: {
+    readonly kind: BotRouterInboxItemKind;
+    readonly decision?: BotRouterInboxDecisionPayload | undefined;
+  },
+  shell:
+    | Pick<
+        OrchestrationV2ThreadShell,
+        | "deletedAt"
+        | "archivedAt"
+        | "settledOverride"
+        | "settledAt"
+        | "pendingRuntimeRequest"
+        | "hasActionableProposedPlan"
+        | "activeRunId"
+        | "latestRunId"
+      >
+    | undefined,
+): boolean => {
+  if (entry.kind !== "decision_needed") return false;
+  if (
+    shell === undefined ||
+    shell.deletedAt !== null ||
+    shell.archivedAt !== null ||
+    isSettledTarget(shell)
+  ) {
+    return true;
+  }
+  if (shell.pendingRuntimeRequest !== null) return true;
+  const decision = entry.decision;
+  if (decision?.source === "proposed_plan") {
+    if (shell.hasActionableProposedPlan !== true) return true;
+    if (shell.activeRunId !== null) return true;
+  }
+  if (decision?.sourceRunId !== undefined) {
+    if (shell.activeRunId !== null && shell.activeRunId !== decision.sourceRunId) return true;
+    if (shell.latestRunId !== null && shell.latestRunId !== decision.sourceRunId) return true;
+  }
+  return false;
 };
 
 const isDeferredLocalHoldExpired = (
@@ -640,6 +744,7 @@ const make = Effect.gen(function* () {
   const suppressedCompletionWakeThreadIds = new Set<ThreadId>();
   const deferredLocalThreadIds = new Set<ThreadId>();
   const deferredLocalHolds = new Map<ThreadId, PersistedDeferredLocalHold>();
+  const dismissedDecisionKeys = new Set<string>();
   const deferralClearEpochByThread = new Map<ThreadId, number>();
   let deferralClearCounter = 0;
   let deferralClearEpochFloor = 0;
@@ -735,9 +840,18 @@ const make = Effect.gen(function* () {
             contents === null
               ? emptyInboxState()
               : Option.getOrElse(decodeInboxState(contents), emptyInboxState);
-          const entries: Array<InboxEntry> = decoded.entries
-            .filter((entry) => isValidPersistedMillis(entry.createdAtMs))
-            .filter((entry) => entry.kind !== "approval" && entry.kind !== "user_input")
+          const seenEntryIds = new Set<string>();
+          const entries: Array<InboxEntry> = [
+            ...decoded.entries,
+            ...(decoded.decisionEntries ?? []),
+          ]
+            .filter((entry) => {
+              if (!isValidPersistedMillis(entry.createdAtMs)) return false;
+              if (entry.kind === "approval" || entry.kind === "user_input") return false;
+              if (seenEntryIds.has(entry.id)) return false;
+              seenEntryIds.add(entry.id);
+              return true;
+            })
             .map((entry) => ({
               id: entry.id,
               kind: entry.kind,
@@ -756,6 +870,7 @@ const make = Effect.gen(function* () {
                     ? entry.resolvedAtMs
                     : 0,
               updatedSeq: Number.isFinite(entry.updatedSeq) ? entry.updatedSeq : 0,
+              ...(entry.decision === undefined ? {} : { decision: entry.decision }),
               ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
               ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
               ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
@@ -792,6 +907,15 @@ const make = Effect.gen(function* () {
               threadId,
               MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
             );
+          }
+          for (const key of decoded.dismissedDecisionKeys ?? []) {
+            if (key.length > 0) {
+              rememberBoundedSetValue(
+                dismissedDecisionKeys,
+                key,
+                MAX_PERSISTED_DISMISSED_DECISION_KEYS,
+              );
+            }
           }
           for (const hold of decoded.deferredLocalHolds ?? []) {
             if (!isValidPersistedMillis(hold.createdAtMs) || !Number.isFinite(hold.updatedSeq))
@@ -893,6 +1017,7 @@ const make = Effect.gen(function* () {
     createdAtMs: entry.createdAtMs,
     resolvedAtMs: entry.resolvedAtMs,
     updatedSeq: entry.updatedSeq,
+    ...(entry.decision === undefined ? {} : { decision: entry.decision }),
     ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
     ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
     ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
@@ -907,7 +1032,7 @@ const make = Effect.gen(function* () {
   }) {
     const filePath = yield* inboxStatePath();
     const snapshotSeq = overrides?.snapshotSeq ?? inboxMutationSeq;
-    const entries: Array<PersistedInboxEntry> =
+    const allEntries: Array<PersistedInboxEntry> =
       overrides?.entries !== undefined
         ? [...overrides.entries]
         : inbox
@@ -918,6 +1043,8 @@ const make = Effect.gen(function* () {
                 entry.kind !== "user_input",
             )
             .map(toPersistedInboxEntry);
+    const entries = allEntries.filter((entry) => entry.kind !== "decision_needed");
+    const decisionEntries = allEntries.filter((entry) => entry.kind === "decision_needed");
     const notifiedMilestoneTokens = [...lastNotifiedMilestoneByKey]
       .slice(-MAX_PERSISTED_MILESTONE_TOKENS)
       .map(([key, token]) => ({ key, token }));
@@ -933,11 +1060,15 @@ const make = Effect.gen(function* () {
       overrides?.deferredLocalHoldEntries !== undefined
         ? [...overrides.deferredLocalHoldEntries]
         : [...deferredLocalHolds.values()].slice(-MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS);
+    const persistedDismissedDecisionKeys = [...dismissedDecisionKeys].slice(
+      -MAX_PERSISTED_DISMISSED_DECISION_KEYS,
+    );
     const written = yield* writeFileStringAtomically({
       filePath,
       contents: `${encodeInboxState({
         version: INBOX_STATE_VERSION,
         entries,
+        ...(decisionEntries.length === 0 ? {} : { decisionEntries }),
         ...(notifiedMilestoneTokens.length === 0 ? {} : { notifiedMilestoneTokens }),
         ...(botLaunchedIds.length === 0 ? {} : { botLaunchedThreadIds: botLaunchedIds }),
         ...(suppressedIds.length === 0 ? {} : { suppressedCompletionWakeThreadIds: suppressedIds }),
@@ -945,6 +1076,9 @@ const make = Effect.gen(function* () {
         ...(deferredLocalHoldEntries.length === 0
           ? {}
           : { deferredLocalHolds: deferredLocalHoldEntries }),
+        ...(persistedDismissedDecisionKeys.length === 0
+          ? {}
+          : { dismissedDecisionKeys: persistedDismissedDecisionKeys }),
       })}\n`,
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1505,7 +1639,7 @@ const make = Effect.gen(function* () {
       "- Scope: only diagnose, repair, and report on this thread and its linked pull requests. Never supervise or message any other thread from this lane.",
       "- You own this single thread's completion gate checks, failure remediation, and watched-PR follow-up.",
       "- Stay silent during intermediate work: do not report progress or routine outcomes to the main Router.",
-      '- Report to the main Router only through `t3_bot_lane_escalate` when the delivery gates are verified (`kind: "milestone_ready"`), when a blocker needs a human decision (`kind: "blocker"`), or to record a silent local-only hold (`kind: "defer_local"`) when the coding thread is explicitly waiting for user plan/design confirmation or the user asked not to push yet. Never message the main Router directly with `t3_thread_send`.',
+      '- Report to the main Router only through `t3_bot_lane_escalate` when the delivery gates are verified (`kind: "milestone_ready"`), when the coding thread is paused waiting for a user decision on a plan/design/scope choice (`kind: "awaiting_decision"`, which pauses delivery and surfaces a decision card without waking the Router), when the user explicitly asked to keep changes local without pushing (`kind: "defer_local"`, a silent local hold), or when a blocker needs human intervention (`kind: "blocker"`). Never message the main Router directly with `t3_thread_send`.',
       `- ${formatBotReplyLanguageDirective(input.replyLanguage)}`,
       input.autoRemediate
         ? '- Remediation is enabled: verify delivery gates with `t3_thread_read` and relevant repository conventions/memories (`t3_bot_memory`, `action: "search"`), checking review, UI/mobile acceptance when applicable, required checks/tests, commit, push, PR creation, and `watch_pull_request` coverage; diagnose PRs with `pull_request_read`, and drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on its branch) to finish missing gates or fix issues. Never edit application code directly in this coordination workspace, never auto-merge pull requests, and never force-push without explicit user authorization.'
@@ -1533,8 +1667,8 @@ const make = Effect.gen(function* () {
       input.text,
       "",
       input.autoRemediate
-        ? "Verify this one thread's delivery gates (consulting `t3_bot_memory` / repo rules as needed) and drive remediation or follow-up as the outcome requires. Stay silent on intermediate progress; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, a silent local hold (`defer_local`) when waiting on user confirmation or requested to stay local, or a `blocker` needing human confirmation. Do not supervise any other thread."
-        : "Verify this one thread's outcome and summarize it only. Wait for the user's confirmation before any remediation; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, a silent local hold (`defer_local`), or a `blocker` needing user confirmation. Do not supervise any other thread.",
+        ? "Verify this one thread's delivery gates (consulting `t3_bot_memory` / repo rules as needed) and drive remediation or follow-up as the outcome requires. Stay silent on intermediate progress; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, `awaiting_decision` when the thread is paused waiting on user plan/design/scope confirmation, `defer_local` when the user explicitly asked to stay local without pushing, or a `blocker` needing human intervention. Do not supervise any other thread."
+        : "Verify this one thread's outcome and summarize it only. Wait for the user's confirmation before any remediation; use `t3_bot_lane_escalate` once only for a verified `milestone_ready`, `awaiting_decision` when waiting on user plan/design/scope confirmation, `defer_local` when requested to stay local, or a `blocker` needing user confirmation. Do not supervise any other thread.",
       formatBotReplyLanguageDirective(input.replyLanguage),
     ].join("\n");
 
@@ -2485,16 +2619,47 @@ const make = Effect.gen(function* () {
     const syncLaneThreadId = yield* Effect.sync(() => {
       const dedupeKey =
         input.dedupeKey ??
-        `${input.kind}\0${String(targetThreadId)}\0${String(input.requestId ?? input.summary)}`;
-      const existing = inbox.find(
-        (entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null,
-      );
+        (input.kind === "decision_needed" && input.decision?.planId !== undefined
+          ? botDecisionPlanDedupeKey(targetThreadId, input.decision.planId)
+          : input.kind === "decision_needed" && input.decision?.sourceRunId !== undefined
+            ? botDecisionRunDedupeKey(targetThreadId, input.decision.sourceRunId)
+            : `${input.kind}\0${String(targetThreadId)}\0${String(input.requestId ?? input.summary)}`);
+      if (input.kind === "decision_needed") {
+        const dismissKeys = decisionDismissKeysFor(targetThreadId, dedupeKey, input.decision);
+        if (dismissKeys.some((key) => dismissedDecisionKeys.has(key))) {
+          return null;
+        }
+      }
+      const existing =
+        input.kind === "decision_needed"
+          ? inbox.find(
+              (entry) =>
+                entry.resolvedAtMs === null &&
+                entry.kind === "decision_needed" &&
+                entry.targetThreadId === targetThreadId &&
+                (entry.dedupeKey === dedupeKey ||
+                  (input.decision?.planId !== undefined &&
+                    entry.decision?.planId === input.decision.planId) ||
+                  (input.decision?.sourceRunId !== undefined &&
+                    entry.decision?.sourceRunId === input.decision.sourceRunId)),
+            )
+          : inbox.find((entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null);
+      if (
+        input.kind === "decision_needed" &&
+        existing !== undefined &&
+        decisionSourcePriority(existing.decision?.source) >
+          decisionSourcePriority(input.decision?.source)
+      ) {
+        return null;
+      }
       const nextDetail = input.detail ?? null;
       if (
         existing !== undefined &&
+        existing.dedupeKey === dedupeKey &&
         existing.targetTitle === input.targetTitle &&
         existing.summary === input.summary &&
         existing.detail === nextDetail &&
+        sameDecisionPayload(existing.decision, input.decision) &&
         sameWatchdogPayload(existing.watchdog, input.watchdog) &&
         sameLaneAttentionPayload(existing.laneAttention, input.laneAttention)
       ) {
@@ -2505,10 +2670,30 @@ const make = Effect.gen(function* () {
       totalEscalatedEventCount += 1;
       state.lastEventAtMs = atMs;
       state.lastEventSummary = truncate(input.summary, 280);
+      if (input.kind === "decision_needed") {
+        const decisionRunId = input.decision?.sourceRunId;
+        for (const candidate of inbox) {
+          if (candidate.resolvedAtMs !== null || candidate.targetThreadId !== targetThreadId) {
+            continue;
+          }
+          if (candidate.kind === "decision_needed" && candidate !== existing) {
+            candidate.resolvedAtMs = atMs;
+            candidate.updatedSeq = state.updatedSeq;
+          } else if (
+            candidate.kind === "milestone_ready" &&
+            decisionRunId !== undefined &&
+            candidate.detail === String(decisionRunId)
+          ) {
+            candidate.resolvedAtMs = atMs;
+            candidate.updatedSeq = state.updatedSeq;
+          }
+        }
+      }
       if (existing !== undefined) {
         existing.targetTitle = input.targetTitle;
         existing.summary = input.summary;
         existing.detail = nextDetail;
+        existing.decision = input.decision;
         existing.watchdog = input.watchdog;
         existing.laneAttention = input.laneAttention;
         existing.createdAtMs = atMs;
@@ -2528,6 +2713,7 @@ const make = Effect.gen(function* () {
         createdAtMs: atMs,
         resolvedAtMs: null,
         updatedSeq: state.updatedSeq,
+        ...(input.decision === undefined ? {} : { decision: input.decision }),
         ...(input.watchdog === undefined ? {} : { watchdog: input.watchdog }),
         ...(input.laneAttention === undefined ? {} : { laneAttention: input.laneAttention }),
       });
@@ -3346,6 +3532,7 @@ const make = Effect.gen(function* () {
           const removed = yield* Effect.sync(() => {
             markDeferralCleared(normalized);
             lastEscalatedByKey.delete(`${String(normalized)}\0defer_local`);
+            lastEscalatedByKey.delete(`${String(normalized)}\0awaiting_decision`);
             const deletedThreadId = deferredLocalThreadIds.delete(normalized);
             const deletedHold = deferredLocalHolds.delete(normalized);
             if (!deletedThreadId && !deletedHold) return false;
@@ -3359,6 +3546,18 @@ const make = Effect.gen(function* () {
         }),
       );
     });
+
+  const isDecisionSourceDismissed: NonNullable<
+    BotSupervisionLaneService["Service"]["isDecisionSourceDismissed"]
+  > = Effect.fn("BotSupervisionLaneService.isDecisionSourceDismissed")(function* (input) {
+    yield* loadInbox();
+    const normalized = targetThreadIdOf(input.targetThreadId);
+    const keys: Array<string> = [];
+    if (input.dedupeKey !== undefined) keys.push(input.dedupeKey);
+    if (input.runId !== undefined) keys.push(botDecisionRunDedupeKey(normalized, input.runId));
+    if (input.planId !== undefined) keys.push(botDecisionPlanDedupeKey(normalized, input.planId));
+    return keys.some((key) => dismissedDecisionKeys.has(key));
+  });
 
   const escalateFromLane: BotSupervisionLaneService["Service"]["escalateFromLane"] = Effect.fn(
     "BotSupervisionLaneService.escalateFromLane",
@@ -3434,7 +3633,11 @@ const make = Effect.gen(function* () {
     }
 
     const effectiveRunId = input.sourceRunId ?? targetShell.activeRunId ?? targetShell.latestRunId;
-    if (input.kind === "milestone_ready" || input.kind === "defer_local") {
+    if (
+      input.kind === "milestone_ready" ||
+      input.kind === "defer_local" ||
+      input.kind === "awaiting_decision"
+    ) {
       const superseded =
         targetShell.activeRunId !== null ||
         (effectiveRunId !== null &&
@@ -3477,16 +3680,30 @@ const make = Effect.gen(function* () {
       } satisfies BotLaneEscalateResult;
     }
 
-    if (input.kind === "defer_local") {
+    if (input.kind === "defer_local" || input.kind === "awaiting_decision") {
+      const isAwaitingDecision = input.kind === "awaiting_decision";
       return yield* Effect.gen(function* () {
         yield* loadInbox();
         const createdAtMs = yield* nowMs();
-        const detail =
+        const newDecisionId = isAwaitingDecision ? yield* nextInboxId() : null;
+        const holdDetail =
           effectiveRunId !== null
             ? String(effectiveRunId)
             : input.detail
               ? truncate(input.detail, 600)
               : null;
+        const decisionDetail = input.detail ? truncate(input.detail, 600) : null;
+        const decisionPayload: BotRouterInboxDecisionPayload | undefined = isAwaitingDecision
+          ? {
+              source: "lane",
+              ...(effectiveRunId === null ? {} : { sourceRunId: effectiveRunId }),
+            }
+          : undefined;
+        const decisionDedupeKey = isAwaitingDecision
+          ? effectiveRunId !== null
+            ? botDecisionRunDedupeKey(targetThreadId, effectiveRunId)
+            : `${String(targetThreadId)}\0decision_needed\0lane:${truncate(summaryText, 120)}`
+          : null;
         const excludedPrefixes = prFaultCardDedupeKeyPrefixes(targetThreadId);
         const outcome = yield* inboxPersistMutex.withPermit(
           Effect.gen(function* () {
@@ -3512,34 +3729,91 @@ const make = Effect.gen(function* () {
                 targetThreadId,
                 targetTitle: targetShell.title,
                 summary: summaryText,
-                detail,
+                detail: holdDetail,
                 createdAtMs,
                 updatedSeq: candidateSeq,
               },
               MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
             );
+            const decisionDismissed =
+              isAwaitingDecision &&
+              decisionDedupeKey !== null &&
+              decisionDismissKeysFor(targetThreadId, decisionDedupeKey, decisionPayload).some(
+                (key) => dismissedDecisionKeys.has(key),
+              );
+            const existingDecision =
+              isAwaitingDecision && decisionDedupeKey !== null
+                ? inbox.find(
+                    (entry) =>
+                      entry.resolvedAtMs === null &&
+                      entry.kind === "decision_needed" &&
+                      entry.targetThreadId === targetThreadId &&
+                      (entry.dedupeKey === decisionDedupeKey ||
+                        (effectiveRunId !== null &&
+                          entry.decision?.sourceRunId === effectiveRunId)),
+                  )
+                : undefined;
+            const shouldRecordDecision =
+              isAwaitingDecision &&
+              targetShell.pendingRuntimeRequest === null &&
+              !decisionDismissed &&
+              decisionDedupeKey !== null &&
+              decisionPayload !== undefined &&
+              newDecisionId !== null &&
+              (existingDecision === undefined ||
+                decisionSourcePriority(existingDecision.decision?.source) <=
+                  decisionSourcePriority("lane"));
             const supersededEntries = inbox
               .filter(
                 (entry) =>
                   entry.resolvedAtMs === null &&
                   entry.targetThreadId === targetThreadId &&
-                  (entry.kind === "lane_attention" || entry.kind === "milestone_ready") &&
-                  !excludedPrefixes.some((prefix) => entry.dedupeKey.startsWith(prefix)),
+                  (((entry.kind === "lane_attention" || entry.kind === "milestone_ready") &&
+                    !excludedPrefixes.some((prefix) => entry.dedupeKey.startsWith(prefix))) ||
+                    (shouldRecordDecision &&
+                      entry.kind === "decision_needed" &&
+                      entry !== existingDecision)),
               )
               .map((entry) => ({
                 entry,
                 updatedSeq: entry.updatedSeq,
               }));
             const supersededEntriesSet = new Set(supersededEntries.map(({ entry }) => entry));
+            const laneThreadId = botLaneThreadIdFor(targetThreadId);
+            const candidateDecisionEntry: PersistedInboxEntry | null =
+              shouldRecordDecision &&
+              decisionDedupeKey !== null &&
+              decisionPayload !== undefined &&
+              newDecisionId !== null
+                ? {
+                    id: existingDecision?.id ?? newDecisionId,
+                    kind: "decision_needed",
+                    dedupeKey: existingDecision?.dedupeKey ?? decisionDedupeKey,
+                    targetThreadId,
+                    targetTitle: targetShell.title,
+                    laneThreadId,
+                    summary: summaryText,
+                    detail: decisionDetail,
+                    requestId: null,
+                    createdAtMs,
+                    resolvedAtMs: null,
+                    updatedSeq: candidateSeq,
+                    decision: decisionPayload,
+                  }
+                : null;
             const candidateEntries = inbox
               .filter(
                 (entry) =>
                   entry.resolvedAtMs === null &&
                   !supersededEntriesSet.has(entry) &&
+                  (candidateDecisionEntry === null || entry !== existingDecision) &&
                   entry.kind !== "approval" &&
                   entry.kind !== "user_input",
               )
               .map(toPersistedInboxEntry);
+            if (candidateDecisionEntry !== null) {
+              candidateEntries.push(candidateDecisionEntry);
+            }
             const written = yield* persistInboxLocked({
               entries: candidateEntries,
               deferredLocalIds: [...candidateThreadIds].slice(
@@ -3573,7 +3847,7 @@ const make = Effect.gen(function* () {
                   targetThreadId,
                   targetTitle: targetShell.title,
                   summary: summaryText,
-                  detail,
+                  detail: holdDetail,
                   createdAtMs,
                   updatedSeq: commitSeq,
                 },
@@ -3588,6 +3862,38 @@ const make = Effect.gen(function* () {
                   superseded.entry.updatedSeq = commitSeq;
                 }
               }
+              if (candidateDecisionEntry !== null) {
+                const state = stateFor(targetThreadId, targetShell.title);
+                state.escalatedEventCount += 1;
+                totalEscalatedEventCount += 1;
+                state.lastEventAtMs = createdAtMs;
+                state.lastEventSummary = truncate(summaryText, 280);
+                if (existingDecision !== undefined && existingDecision.resolvedAtMs === null) {
+                  existingDecision.targetTitle = targetShell.title;
+                  existingDecision.summary = summaryText;
+                  existingDecision.detail = decisionDetail;
+                  existingDecision.decision = decisionPayload;
+                  existingDecision.createdAtMs = createdAtMs;
+                  existingDecision.updatedSeq = commitSeq;
+                } else {
+                  inbox.push({
+                    id: candidateDecisionEntry.id,
+                    kind: "decision_needed",
+                    dedupeKey: candidateDecisionEntry.dedupeKey,
+                    targetThreadId,
+                    targetTitle: targetShell.title,
+                    laneThreadId: state.laneThreadId,
+                    summary: summaryText,
+                    detail: decisionDetail,
+                    requestId: null,
+                    createdAtMs,
+                    resolvedAtMs: null,
+                    updatedSeq: commitSeq,
+                    decision: decisionPayload,
+                  });
+                  trimInbox();
+                }
+              }
               rememberLaneEscalation(dedupeBase, token);
               if (commitSeq === candidateSeq) {
                 inboxPersistedSeq = Math.max(inboxPersistedSeq, commitSeq);
@@ -3598,7 +3904,10 @@ const make = Effect.gen(function* () {
             if (!committed.persistedInPlace) {
               yield* persistInboxLocked();
             }
-            return { outcome: "persisted" as const };
+            return {
+              outcome: "persisted" as const,
+              decisionRecorded: candidateDecisionEntry !== null,
+            };
           }),
         );
         if (outcome.outcome === "failed") {
@@ -3606,7 +3915,9 @@ const make = Effect.gen(function* () {
             escalated: false,
             reason: "dispatch_failed",
             targetThreadId,
-            message: "Could not persist local-only hold in the Bot router inbox.",
+            message: isAwaitingDecision
+              ? "Could not persist pending decision in the Bot router inbox."
+              : "Could not persist local-only hold in the Bot router inbox.",
           } satisfies BotLaneEscalateResult;
         }
         if (outcome.outcome === "superseded") {
@@ -3623,7 +3934,11 @@ const make = Effect.gen(function* () {
           escalated: true,
           reason: "escalated",
           targetThreadId,
-          message: "Recorded local-only hold silently in the Bot router inbox.",
+          message: isAwaitingDecision
+            ? outcome.decisionRecorded
+              ? "Paused delivery and surfaced a decision card in the Bot router inbox without waking the Router."
+              : "Paused delivery in the Bot router inbox (decision already handled or superseded)."
+            : "Recorded local-only hold silently in the Bot router inbox.",
         } satisfies BotLaneEscalateResult;
       }).pipe(
         Effect.ensuring(
@@ -3641,6 +3956,7 @@ const make = Effect.gen(function* () {
         const clearedDeferral = yield* Effect.sync(() => {
           markDeferralCleared(targetThreadId);
           lastEscalatedByKey.delete(`${String(targetThreadId)}\0defer_local`);
+          lastEscalatedByKey.delete(`${String(targetThreadId)}\0awaiting_decision`);
           const deletedThreadId = deferredLocalThreadIds.delete(targetThreadId);
           const deletedHold = deferredLocalHolds.delete(targetThreadId);
           if (!deletedThreadId && !deletedHold) return false;
@@ -3922,6 +4238,21 @@ const make = Effect.gen(function* () {
         return { ok: false } satisfies BotRouterDismissInboxItemResult;
       }
       entry.resolvedAtMs = atMs;
+      inboxMutationSeq += 1;
+      entry.updatedSeq = inboxMutationSeq;
+      if (entry.kind === "decision_needed") {
+        for (const key of decisionDismissKeysFor(
+          entry.targetThreadId,
+          entry.dedupeKey,
+          entry.decision,
+        )) {
+          rememberBoundedSetValue(
+            dismissedDecisionKeys,
+            key,
+            MAX_PERSISTED_DISMISSED_DECISION_KEYS,
+          );
+        }
+      }
       return { ok: true } satisfies BotRouterDismissInboxItemResult;
     });
     if (result.ok) {
@@ -3965,6 +4296,21 @@ const make = Effect.gen(function* () {
       const entry = inbox.find((candidate) => candidate.id === itemId);
       if (entry !== undefined && entry.resolvedAtMs === null) {
         entry.resolvedAtMs = atMs;
+        inboxMutationSeq += 1;
+        entry.updatedSeq = inboxMutationSeq;
+        if (entry.kind === "decision_needed") {
+          for (const key of decisionDismissKeysFor(
+            entry.targetThreadId,
+            entry.dedupeKey,
+            entry.decision,
+          )) {
+            rememberBoundedSetValue(
+              dismissedDecisionKeys,
+              key,
+              MAX_PERSISTED_DISMISSED_DECISION_KEYS,
+            );
+          }
+        }
         dismissedIds.push(TrimmedNonEmptyString.make(itemId));
         persistedInboxChanged = true;
       }
@@ -4037,6 +4383,7 @@ const make = Effect.gen(function* () {
         isoFromMillisSafe(entry.createdAtMs) ?? IsoDateTime.make("1970-01-01T00:00:00.000Z"),
       resolvedAt: entry.resolvedAtMs === null ? null : isoFromMillisSafe(entry.resolvedAtMs),
       ...(entry.delivery === undefined ? {} : { delivery: entry.delivery }),
+      ...(entry.decision === undefined ? {} : { decision: entry.decision }),
       ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
       ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
       ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
@@ -4242,7 +4589,7 @@ const make = Effect.gen(function* () {
       for (const entry of inbox) {
         if (
           entry.resolvedAtMs === null &&
-          entry.kind === "milestone_ready" &&
+          (entry.kind === "milestone_ready" || entry.kind === "decision_needed") &&
           entry.targetThreadId !== null &&
           entry.targetThreadId !== settings.botThreadId
         ) {
@@ -4276,14 +4623,22 @@ const make = Effect.gen(function* () {
         let count = 0;
         let changed = false;
         for (const entry of inbox) {
-          if (entry.resolvedAtMs !== null || entry.kind !== "milestone_ready") continue;
+          if (
+            entry.resolvedAtMs !== null ||
+            (entry.kind !== "milestone_ready" && entry.kind !== "decision_needed")
+          ) {
+            continue;
+          }
           if (entry.targetThreadId === null || entry.targetThreadId === settings.botThreadId) {
             continue;
           }
           if (!targetIds.has(entry.targetThreadId) || entry.updatedSeq > snapshotSeq) continue;
           const shell = shellsById.get(entry.targetThreadId);
           const inactive = isShellInactive(entry.targetThreadId);
-          const stale = isMilestoneReadyStale(entry, shell, nowEpochMs);
+          const stale =
+            entry.kind === "decision_needed"
+              ? isDecisionNeededStale(entry, shell)
+              : isMilestoneReadyStale(entry, shell, nowEpochMs);
           if (inactive || stale) {
             entry.resolvedAtMs = nowEpochMs;
             count += 1;
@@ -4299,6 +4654,7 @@ const make = Effect.gen(function* () {
             deferredLocalThreadIds.delete(id);
             deferredLocalHolds.delete(id);
             lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
+            lastEscalatedByKey.delete(`${String(id)}\0awaiting_decision`);
             count += 1;
             changed = true;
           }
@@ -4311,6 +4667,7 @@ const make = Effect.gen(function* () {
             markDeferralCleared(id);
             deferredLocalHolds.delete(id);
             lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
+            lastEscalatedByKey.delete(`${String(id)}\0awaiting_decision`);
             count += 1;
             changed = true;
           }
@@ -4682,7 +5039,8 @@ const make = Effect.gen(function* () {
           (botThreadId === null || entry.targetThreadId !== botThreadId) &&
           ((activeTargetIds !== null && !activeTargetIds.has(String(entry.targetThreadId))) ||
             ((activeTargetIds !== null || byId.has(entry.targetThreadId)) &&
-              isMilestoneReadyStale(entry, byId.get(entry.targetThreadId), nowEpochMs)));
+              (isMilestoneReadyStale(entry, byId.get(entry.targetThreadId), nowEpochMs) ||
+                isDecisionNeededStale(entry, byId.get(entry.targetThreadId)))));
         if (stale) {
           if (mutate) {
             entry.resolvedAtMs = nowEpochMs;
@@ -4701,6 +5059,7 @@ const make = Effect.gen(function* () {
             deferredLocalThreadIds.delete(id);
             deferredLocalHolds.delete(id);
             lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
+            lastEscalatedByKey.delete(`${String(id)}\0awaiting_decision`);
             inboxMutationSeq += 1;
             resolved = true;
           }
@@ -4714,6 +5073,7 @@ const make = Effect.gen(function* () {
             markDeferralCleared(id);
             deferredLocalHolds.delete(id);
             lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
+            lastEscalatedByKey.delete(`${String(id)}\0awaiting_decision`);
             inboxMutationSeq += 1;
             resolved = true;
           }
@@ -4873,6 +5233,7 @@ const make = Effect.gen(function* () {
     notifyBotLaunchedMilestone,
     isLocalDeliveryDeferred,
     clearLocalDeliveryDeferral,
+    isDecisionSourceDismissed,
     notifyOverviewChanged: Effect.fn("BotSupervisionLaneService.notifyOverviewChanged")(
       function* () {
         yield* notifyOverviewChanged;

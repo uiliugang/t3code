@@ -51,7 +51,7 @@ export function decisionDotClass(item: ScopedBotRouterInboxItem["item"]): string
   ) {
     return "bg-destructive";
   }
-  if (item.kind === "user_input") return "bg-info";
+  if (item.kind === "user_input" || item.kind === "decision_needed") return "bg-info";
   return "bg-warning";
 }
 
@@ -221,6 +221,7 @@ export function BotDecisionItem({
     item.kind !== "approval" &&
     quickQuestion === null &&
     item.kind !== "user_input" &&
+    item.kind !== "decision_needed" &&
     !isWatchdogItem &&
     triage === undefined &&
     !(item.kind === "delivery_attention" && delivery !== undefined) &&
@@ -864,6 +865,29 @@ export function BotDecisionItem({
               {gt`View requirement`}
             </Button>
           </>
+        ) : item.kind === "decision_needed" ? (
+          <>
+            {openThreadId !== null ? (
+              <Button size={buttonSize} variant="default" onClick={openOriginalThread}>
+                {item.decision?.hasRenderedArtifact === true
+                  ? gt`View design & reply`
+                  : item.decision?.source === "proposed_plan"
+                    ? gt`View plan`
+                    : gt`Open thread to reply`}
+              </Button>
+            ) : null}
+            {canDismissItem ? (
+              <Button
+                size={buttonSize}
+                variant="outline"
+                disabled={actionsDisabled}
+                onClick={() => void actions.dismiss(scopedItem)}
+              >
+                {activeAction === "dismiss" ? <Spinner size="xs" /> : null}
+                {gt({ context: "verb, dismisses a bot inbox alert without acting" })`Dismiss`}
+              </Button>
+            ) : null}
+          </>
         ) : item.kind === "issue_create_confirm" ? (
           <>
             {primary !== null ? (
@@ -953,6 +977,7 @@ export function BotDecisionItem({
           </span>
         ) : ((isGenericFallbackKind && inlineReplyAvailable) || !isGenericFallbackKind) &&
           openThreadId !== null &&
+          item.kind !== "decision_needed" &&
           !(item.kind === "approval" && !canDirectApprove) &&
           !(item.kind === "user_input" && quickQuestion === null) ? (
           <span className="ml-auto flex shrink-0">
