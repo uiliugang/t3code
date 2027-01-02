@@ -1,5 +1,12 @@
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
-import { hasUnseenPermissionDenial, hasUnseenRunFailure } from "./threadSettled.ts";
+import {
+  effectiveSnoozed,
+  hasQueuedTurnStart,
+  hasUnseenPermissionDenial,
+  hasUnseenRunFailure,
+  threadWokeAt,
+  type ThreadSnoozeShell,
+} from "./threadSettled.ts";
 
 export type ThreadListStatus =
   | "connecting"
@@ -147,4 +154,130 @@ export function shouldRecedeThreadListRow(input: {
     return !input.isUnread && !input.isWoke;
   }
   return false;
+}
+
+export type ThreadListRowEmphasis = "emphasized" | "normal" | "receded";
+
+/**
+ * Triage visual hierarchy: explicit requests, unread completions, woke/failed runs, and active
+ * rows are emphasized; read ready rows stay at full foreground weight as the reading baseline;
+ * busy (`preparing` / `working` / `waiting`) rows recede.
+ */
+export function resolveThreadListRowEmphasis(input: {
+  readonly status: ThreadListStatus;
+  readonly isUnread: boolean;
+  readonly isWoke: boolean;
+  readonly isActive: boolean;
+  readonly isSelected: boolean;
+}): ThreadListRowEmphasis {
+  if (
+    input.isActive ||
+    input.isSelected ||
+    input.status === "approval" ||
+    input.status === "input" ||
+    input.status === "action" ||
+    input.status === "request" ||
+    input.status === "failed" ||
+    input.status === "limited" ||
+    input.isUnread ||
+    input.isWoke
+  ) {
+    return "emphasized";
+  }
+  if (input.status === "preparing" || input.status === "working" || input.status === "waiting") {
+    return "receded";
+  }
+  return "normal";
+}
+
+export type ThreadPendingAttentionInput = ThreadListStatusInput &
+  Partial<Pick<EnvironmentThreadShell, "hasActionableProposedPlan">>;
+
+/** Explicit requests or actionable proposed plans that warrant active attention indicators. */
+export function isThreadPendingAttention(thread: ThreadPendingAttentionInput): boolean {
+  return resolveThreadRequest(thread) !== null || thread.hasActionableProposedPlan === true;
+}
+
+export type ThreadActionableInput = ThreadListRowStatusInput &
+  ThreadSnoozeShell &
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      "archivedAt" | "settledOverride" | "hasActionableProposedPlan" | "source"
+    >
+  >;
+
+/**
+ * Whether an active thread is currently in the user's court ("Needs my action").
+ * Reading a completed thread never removes it; only starting a new turn, snoozing, settling,
+ * or archiving does.
+ */
+export function isThreadActionable(
+  thread: ThreadActionableInput,
+  options: {
+    readonly now: string;
+    readonly lastVisitedAt?: string | null | undefined;
+    readonly queued?: boolean | undefined;
+  },
+): boolean {
+  if (thread.archivedAt != null) return false;
+  if (options.queued === true) return false;
+  if (thread.settledOverride === "settled") return false;
+  if (effectiveSnoozed(thread, { now: options.now })) return false;
+  // Explicit requests (approval, input, action, guest message) win over queued-turn grace or busy runtimes.
+  if (resolveThreadRequest(thread) !== null) return true;
+  if (hasQueuedTurnStart(thread, { now: options.now })) return false;
+
+  const lastVisitedAt =
+    options.lastVisitedAt !== undefined ? options.lastVisitedAt : thread.lastVisitedAt;
+  const rowInput = lastVisitedAt === thread.lastVisitedAt ? thread : { ...thread, lastVisitedAt };
+  const status = resolveThreadListRowStatus(rowInput);
+
+  if (
+    status === "approval" ||
+    status === "input" ||
+    status === "action" ||
+    status === "request" ||
+    status === "failed" ||
+    status === "limited"
+  ) {
+    return true;
+  }
+  if (
+    status === "preparing" ||
+    status === "working" ||
+    status === "waiting" ||
+    status === "connecting" ||
+    status === "reconnecting" ||
+    status === "offline"
+  ) {
+    return false;
+  }
+
+  // Only consider proposed plans once the thread is no longer busy or offline.
+  if (thread.hasActionableProposedPlan === true) return true;
+  // Exclude brand-new blank threads that have never produced a run or woken from snooze.
+  if (hasUnseenCompletion(rowInput)) return true;
+  if (threadWokeAt(thread, { now: options.now }) !== null) return true;
+  return thread.latestRun !== null;
+}
+
+/** Cycle to the next actionable key in `orderedKeys`, wrapping around. */
+export function resolveNextActionableThreadKey(input: {
+  readonly orderedKeys: ReadonlyArray<string>;
+  readonly actionableKeys: ReadonlySet<string>;
+  readonly currentKey: string | null;
+}): string | null {
+  const candidates = input.orderedKeys.filter((key) => input.actionableKeys.has(key));
+  if (candidates.length === 0) return null;
+  if (input.currentKey === null) return candidates[0] ?? null;
+  const currentInOrdered = input.orderedKeys.indexOf(input.currentKey);
+  if (currentInOrdered === -1) return candidates[0] ?? null;
+  for (let offset = 1; offset <= input.orderedKeys.length; offset += 1) {
+    const candidate = input.orderedKeys[(currentInOrdered + offset) % input.orderedKeys.length]!;
+    if (input.actionableKeys.has(candidate)) {
+      return candidate;
+    }
+  }
+  return candidates[0] ?? null;
 }

@@ -103,6 +103,7 @@ import {
 } from "../Icons";
 import {
   hasUnseenCompletion,
+  resolveThreadListRowEmphasis,
   resolveThreadListRowStatus,
   shouldRecedeThreadListRow,
   type ThreadListStatus,
@@ -858,6 +859,7 @@ type SidebarThreadRowProps = {
   snoozeWakeLabelText: string | null;
   wokeAt: string | null;
   isActive: boolean;
+  triageEnabled?: boolean | undefined;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   // Unlike isActive, never true for the ancestor standing in for an open
@@ -1097,6 +1099,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isActive: props.isActive,
     isSelected,
   });
+  const rowEmphasis =
+    props.triageEnabled === true
+      ? resolveThreadListRowEmphasis({
+          status,
+          isUnread,
+          isWoke,
+          isActive: props.isActive,
+          isSelected,
+        })
+      : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1281,11 +1293,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               draftSurfaceClassName,
               "group-hover/sidebar-row:bg-warning/8 text-sidebar-foreground",
             )
-          : shouldRecede
-            ? status === "preparing" || status === "working"
-              ? "text-sidebar-foreground/90 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
-              : "text-sidebar-muted-foreground/75 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground group-hover/sidebar-row:bg-sidebar-row-hover",
+          : rowEmphasis !== null
+            ? rowEmphasis === "receded"
+              ? "text-sidebar-foreground/60 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
+              : "bg-transparent text-sidebar-foreground group-hover/sidebar-row:bg-sidebar-row-hover"
+            : shouldRecede
+              ? status === "preparing" || status === "working"
+                ? "text-sidebar-foreground/90 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
+                : "text-sidebar-muted-foreground/75 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
+              : "bg-transparent text-sidebar-foreground group-hover/sidebar-row:bg-sidebar-row-hover",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
@@ -1362,31 +1378,47 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       className={cn(
         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
-        shouldRecede ? "font-normal" : "font-medium",
+        rowEmphasis !== null
+          ? rowEmphasis === "emphasized"
+            ? "font-medium"
+            : "font-normal"
+          : shouldRecede
+            ? "font-normal"
+            : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
           : variant !== "slim"
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
-                  ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
-                  : status === "failed" && !isUnread && !isWoke
-                    ? "text-sidebar-foreground/95"
-                    : "text-sidebar-foreground",
+                rowEmphasis !== null
+                  ? rowEmphasis === "receded"
+                    ? "text-sidebar-foreground/60 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                    : status === "failed" && !isUnread && !isWoke
+                      ? "text-sidebar-foreground/95"
+                      : "text-sidebar-foreground"
+                  : shouldRecede
+                    ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                    : status === "failed" && !isUnread && !isWoke
+                      ? "text-sidebar-foreground/95"
+                      : "text-sidebar-foreground",
               )
             : cn(
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-                shouldRecede
-                  ? "text-secondary-label"
-                  : props.isActive ||
-                      isWoke ||
-                      status === "input" ||
-                      status === "action" ||
-                      status === "request"
-                    ? "text-foreground"
-                    : isUnread
-                      ? "text-muted-foreground"
-                      : "text-secondary-label/70",
+                rowEmphasis !== null
+                  ? rowEmphasis === "receded"
+                    ? "text-secondary-label/75"
+                    : "text-foreground"
+                  : shouldRecede
+                    ? "text-secondary-label"
+                    : props.isActive ||
+                        isWoke ||
+                        status === "input" ||
+                        status === "action" ||
+                        status === "request"
+                      ? "text-foreground"
+                      : isUnread
+                        ? "text-muted-foreground"
+                        : "text-secondary-label/70",
               ),
       )}
       dir={textDirection(thread.title)}

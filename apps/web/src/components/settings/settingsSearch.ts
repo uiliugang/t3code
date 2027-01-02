@@ -861,6 +861,16 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("Labs"), msg("composer search favorites")],
   },
   {
+    id: "sidebar-triage",
+    title: msg("Sidebar actionable triage"),
+    to: "/settings/labs",
+    searchTerms: [
+      msg("Labs"),
+      msg("sidebar actionable filter needs my action ready triage next thread"),
+      "待我处理 侧边栏 筛选 已读 未决策 视觉层级 下一条",
+    ],
+  },
+  {
     id: "bot-beta",
     title: msg("Bot"),
     to: "/settings/bot",
@@ -2536,6 +2546,7 @@ const SETTINGS_SUBSECTIONS = {
       "selective-undo",
       "browser-tests",
       "meituan-integration-beta",
+      "sidebar-triage",
     ],
   },
   about: {

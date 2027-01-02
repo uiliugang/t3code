@@ -4254,6 +4254,8 @@
   "65be55ab7a5695a0": "Labs",
   "fb73abf0a389fb8d": "Prompt history",
   "aa915fe1bf69bf17": "Search your sent prompts and reuse favorites in a draft.",
+  "0631524fc16fd151": "Sidebar actionable triage",
+  "2a7ba73e18712cc0": "Keep read completed threads clear and add a Needs my action filter.",
   "4f53d02f0c3fe305": "Scope confirmed",
   "4f612bf1873cfdc6": "Retrying…",
   "4f62bdd48ed8f5bd": ["You don't have ", ["repository"]],
@@ -6422,6 +6424,8 @@
       }
     ]
   ],
+  "956bea1492d29bb2": ["Needs my action (", ["count"], ")"],
+  "6276c151069dfd03": "Needs my action",
   "4cde99c3c6972059": "Filter and view",
   "767c5d67fe1a1da5": [["label"], ", ", ["value"]],
   "7680872380257a67": "Wrap lines",
@@ -7872,6 +7876,9 @@
     ["query"],
     "\". Change the search to try again."
   ],
+  "25d570fe2e27277d": "No threads needing your action",
+  "8b8c1ea0a08ed27f": "All active threads are currently working, waiting, or settled.",
+  "9d86aa16167ae06e": "Show all threads",
   "8ecb601325fea12b": ["Open ", ["title"]],
   "8ecfa2d0860e1232": [
     [

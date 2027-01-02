@@ -84,6 +84,13 @@ export interface HomeListViewOptions {
   readonly onMembershipModeChange: (mode: SidebarTagMembershipMode) => void;
 }
 
+export interface HomeListActionableFilter {
+  readonly active: boolean;
+  readonly count: number;
+  readonly hasPendingAttention: boolean;
+  readonly onToggle: () => void;
+}
+
 /** The home thread list's environment and project scope. */
 export interface HomeListSelection {
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
@@ -94,6 +101,7 @@ export interface HomeListSelection {
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectsChange: (projectKeys: ReadonlyArray<string>) => void;
   readonly viewOptions?: HomeListViewOptions;
+  readonly actionableFilter?: HomeListActionableFilter;
 }
 
 export function homeAddProjectTarget(
