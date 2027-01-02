@@ -266,7 +266,11 @@ function extractProviderSnapshotSkills(input: {
       : provider.workspaceSnapshots?.find((snapshot) =>
           normalizedThreadCwds.has(normalizePathForComparison(snapshot.cwd)),
         );
-  const rawSkills = workspaceSnapshot?.skills ?? provider.skills;
+  const rawSkills =
+    workspaceSnapshot !== undefined &&
+    !(workspaceSnapshot.slashCommandsPending === true && workspaceSnapshot.skills.length === 0)
+      ? workspaceSnapshot.skills
+      : provider.skills;
   const projectSkills: Array<ExternalEffectiveSkillInput> = [];
   const providerNativeSkills: Array<ExternalEffectiveSkillInput> = [];
 

@@ -925,6 +925,7 @@ describe("EffectiveSkillResolver", () => {
         };
         const makeAgProvider = (
           skills: ServerProvider["skills"],
+          workspaceSnapshots?: ServerProvider["workspaceSnapshots"],
         ): ReadonlyArray<ServerProvider> => [
           {
             instanceId: agInstanceId,
@@ -938,6 +939,7 @@ describe("EffectiveSkillResolver", () => {
             models: [],
             slashCommands: [],
             skills,
+            ...(workspaceSnapshots === undefined ? {} : { workspaceSnapshots }),
           },
         ];
         const validSyncedEntry = {
@@ -951,6 +953,7 @@ describe("EffectiveSkillResolver", () => {
           ],
           userSkills: [{ name: "review", path: profileSkillPath, scope: "user", enabled: true }],
         };
+        const threadCwd = path.join(baseDir, "bot-workspace");
         const evaluate = (input: {
           readonly providers?: ReadonlyArray<ServerProvider>;
           readonly providerSyncedSkills?: {
@@ -967,7 +970,9 @@ describe("EffectiveSkillResolver", () => {
             environmentId: envLocal,
             providerInstanceId: agInstanceId,
             providerKind: ProviderDriverKind.make("antigravity"),
-            thread: makeThread(ThreadId.make("thread:ag-native"), now),
+            thread: makeThread(ThreadId.make("thread:ag-native"), now, {
+              worktreePath: threadCwd,
+            }),
             settings: DEFAULT_SERVER_SETTINGS,
             syncedState,
             tagSnapshot: { tags: [], repositoryTags: [] },
@@ -991,6 +996,24 @@ describe("EffectiveSkillResolver", () => {
           fullMatch.previewPlan.mcpFallbackSkills.map((skill) => skill.skillId).toSorted(),
           [syncedId, unexportedId],
         );
+
+        // 1b. Unscanned pending workspaceSnapshot placeholder (skills: [], slashCommandsPending: true) must fall back to top-level provider.skills.
+        const pendingWorkspacePlaceholder = yield* evaluate({
+          providers: makeAgProvider(
+            [{ name: "review", path: profileSkillPath, scope: "user", enabled: true }],
+            [
+              {
+                cwd: threadCwd,
+                checkedAt: nowIso,
+                slashCommands: [],
+                skills: [],
+                slashCommandsPending: true,
+              },
+            ],
+          ),
+          providerSyncedSkills: validSyncedEntry,
+        });
+        assert.deepEqual(pendingWorkspacePlaceholder.previewPlan.nativeIndexedSkillIds, [syncedId]);
 
         // 2. Cold-start empty native snapshot -> retain full index.
         const coldStart = yield* evaluate({

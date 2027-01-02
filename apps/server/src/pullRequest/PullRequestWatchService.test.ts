@@ -3451,4 +3451,273 @@ describe("PullRequestWatchService", () => {
         }),
       ),
   );
+
+  it.effect(
+    "preserves a snoozed supervision lane watch on in-flight non-autoMerge sync and keeps queued terminal wakes uncancelled under usage_limit snooze",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const targetThreadId = THREAD_ID;
+          const laneThreadId = botLaneThreadIdFor(targetThreadId);
+          const botThreadId = ThreadId.make("thread-bot-router");
+          const snoozedUntil = DateTime.makeUnsafe(DateTime.toEpochMillis(NOW) + 600_000);
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+            registerCodexAdapter: true,
+            settings: {
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+          });
+          yield* harness.writeEvents([
+            {
+              id: EventId.make(`event:seed:${laneThreadId}`),
+              type: "thread.created",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: makeThread([makeLink(7, { headBranch: "feature" })], {
+                id: laneThreadId,
+                lineage: {
+                  rootThreadId: laneThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              }),
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("seed-snoozed-lane-watch"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/7",
+              source: "manual",
+            },
+          });
+          const seededWatch = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(seededWatch?.until).toBe("merged");
+
+          // Snooze the lane (e.g. temporary usage_limit recovery or manual snooze).
+          const laneBeforeSnooze = (yield* harness.getProjection(laneThreadId)).thread;
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:snooze-lane"),
+              type: "thread.metadata-updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                ...laneBeforeSnooze,
+                snoozedUntil,
+              },
+            },
+          ]);
+
+          // 1. In-flight non-autoMerge monitor sync while snoozed fails for retry and preserves the active watch (no endedWatch).
+          const deferredSync = yield* harness
+            .dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("lane-pr-wake-while-snoozed"),
+              threadId: laneThreadId,
+              host: "github.com",
+              repository: "t3tools/t3code",
+              number: 7,
+              startedAt: seededWatch!.startedAt,
+              watch: { ...seededWatch!, wakes: 1 },
+              wake: {
+                messageId: MessageId.make("pr-wake-while-snoozed"),
+                text: "PR #7 has failing checks.",
+                notification: {
+                  source: { kind: "monitor" },
+                  outcome: "completed",
+                  summary: "PR #7 has failing checks.",
+                },
+              },
+            })
+            .pipe(Effect.result);
+          expect(deferredSync._tag).toBe("Failure");
+          const prAfterSnoozedSync = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          );
+          expect(prAfterSnoozedSync?.watch?.startedAt).toBe(seededWatch!.startedAt);
+          expect(prAfterSnoozedSync?.endedWatch).toBeUndefined();
+
+          // 2. A terminal PR wake queued before usage_limit snooze must NOT be cancelled when queue promotion runs while snoozed.
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:unsnooze-lane-for-queue"),
+              type: "thread.metadata-updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                ...(yield* harness.getProjection(laneThreadId)).thread,
+                snoozedUntil: null,
+              },
+            },
+          ]);
+          const activeRunId = RunId.make("run-lane-limit-active");
+          const activeProviderThreadId = ProviderThreadId.make("provider-thread-lane-limit");
+          const activeRunPayload = {
+            id: activeRunId,
+            threadId: laneThreadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            providerThreadId: activeProviderThreadId,
+            userMessageId: MessageId.make("msg-lane-limit-active"),
+            rootNodeId: NodeId.make("node-lane-limit-active"),
+            activeAttemptId: null,
+            status: "running" as const,
+            queuePosition: null,
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-limit-provider-thread"),
+              type: "provider-thread.updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                id: activeProviderThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerSessionId: null,
+                appThreadId: laneThreadId,
+                ownerNodeId: NodeId.make("node-lane-limit-active"),
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("event:lane-limit-active-run"),
+              type: "run.created",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: activeRunPayload,
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: CommandId.make("lane-pr-wake-queued-before-limit"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            startedAt: seededWatch!.startedAt,
+            watch: null,
+            wake: {
+              messageId: MessageId.make("pr-wake-queued-before-limit"),
+              text: "PR #7 merged.",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "completed",
+                summary: "PR #7 merged.",
+              },
+            },
+          });
+          // Run 1 fails with usage_limit and the lane gets snoozed until resetAt; queue promotion holds Run 2 without cancelling it.
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-limit-snooze"),
+              type: "thread.metadata-updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                ...(yield* harness.getProjection(laneThreadId)).thread,
+                snoozedUntil,
+              },
+            },
+            {
+              id: EventId.make("event:lane-limit-failure-item"),
+              type: "turn-item.updated",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              nodeId: NodeId.make("node-lane-limit-active"),
+              occurredAt: NOW,
+              payload: {
+                id: TurnItemId.make("item-lane-limit-failure"),
+                threadId: laneThreadId,
+                runId: activeRunId,
+                nodeId: NodeId.make("node-lane-limit-active"),
+                providerThreadId: activeProviderThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                title: "Usage limit reached",
+                failure: {
+                  class: "usage_limit",
+                  code: "usageLimitExceeded",
+                  message: "Usage limit reached",
+                  retryable: true,
+                  resetAt: DateTime.formatIso(snoozedUntil),
+                },
+                status: "failed",
+                startedAt: NOW,
+                completedAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("event:lane-limit-active-run-failed"),
+              type: "run.updated",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: {
+                ...activeRunPayload,
+                status: "failed",
+                completedAt: NOW,
+              },
+            },
+          ]);
+          // Trigger an unrelated PR watch mutation on the lane while snoozed (which invokes startNextQueuedRun).
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("lane-other-pr-watch-while-snoozed"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 8,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/8",
+              source: "manual",
+            },
+          });
+          const projectionWhileSnoozed = yield* harness.getProjection(laneThreadId);
+          expect(
+            projectionWhileSnoozed.runs.filter((candidate) => candidate.status === "queued"),
+          ).toHaveLength(1);
+          expect(
+            projectionWhileSnoozed.runs.filter((candidate) => candidate.status === "cancelled"),
+          ).toHaveLength(0);
+        }),
+      ),
+  );
 });

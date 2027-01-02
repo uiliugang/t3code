@@ -11,6 +11,7 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
   type ServerProviderUsageLimits,
+  type ServerProviderWorkspaceSnapshot,
 } from "@t3tools/contracts";
 import { createModelCapabilities, readCustomModelEntries } from "@t3tools/shared/model";
 import * as Clock from "effect/Clock";
@@ -384,6 +385,25 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // User-level skills discovered independently of any workspace cwd.
   let discoveredUserSkills: ServerProvider["skills"] | undefined;
   let lastUserSkillsGeneration = 0;
+  // Keep unscanned workspace placeholders in sync with user-level skills while leaving
+  // slashCommandsPending intact so clients still scan project skills on demand.
+  const syncPendingWorkspaceSkills = (
+    workspaces: ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined,
+    skills: ReadonlyArray<ServerProviderSkill> | undefined,
+  ): ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined => {
+    if (workspaces === undefined || workspaces.length === 0) return workspaces;
+    let changed = false;
+    const next = workspaces.map((entry) => {
+      if (discoveredSkills.has(entry.cwd) || entry.slashCommandsPending !== true) {
+        return entry;
+      }
+      const nextSkills = skills === undefined ? [] : offeredSkills(skills, entry.slashCommands);
+      if (Equal.equals(entry.skills, nextSkills)) return entry;
+      changed = true;
+      return { ...entry, skills: nextSkills };
+    });
+    return changed ? next : workspaces;
+  };
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
   const thinkingLevels = new Map<string, ThinkingConfig | null>(
@@ -598,6 +618,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         (initialized.userSkillsGeneration ?? lastUserSkillsGeneration) >= lastUserSkillsGeneration
           ? initialized.userSkills
           : undefined;
+      const nextPendingWorkspaces = timedOut
+        ? syncPendingWorkspaceSkills(draft.workspaceSnapshots, undefined)
+        : applyProbeUserSkills !== undefined
+          ? syncPendingWorkspaceSkills(draft.workspaceSnapshots, applyProbeUserSkills)
+          : undefined;
       return {
         ...state,
         draft: {
@@ -637,6 +662,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             ? {
                 skills: offeredSkills(applyProbeUserSkills, draft.slashCommands),
               }
+            : {}),
+          ...(!missingInstallation && nextPendingWorkspaces !== undefined
+            ? { workspaceSnapshots: nextPendingWorkspaces }
             : {}),
           ...(initialized !== undefined
             ? {
@@ -796,7 +824,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                     cwd,
                     checkedAt: updatedAt,
                     slashCommands: commands,
-                    skills: skills ? offeredSkills(skills, commands) : (workspace?.skills ?? []),
+                    skills: skills
+                      ? offeredSkills(skills, commands)
+                      : discoveredUserSkills !== undefined
+                        ? offeredSkills(discoveredUserSkills, commands)
+                        : (workspace?.skills ?? []),
                     ...(skills ? {} : { slashCommandsPending: true }),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
@@ -894,8 +926,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                     slashCommands,
                     skills: skills
                       ? offeredSkills(skills, slashCommands)
-                      : (state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)
-                          ?.skills ?? []),
+                      : discoveredUserSkills !== undefined
+                        ? offeredSkills(discoveredUserSkills, slashCommands)
+                        : (state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)
+                            ?.skills ?? []),
                     ...(skills ? {} : { slashCommandsPending: true }),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
@@ -965,7 +999,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         return Option.none();
       }
       const nextSkills = offeredSkills(skills, state.draft.slashCommands);
-      if (Equal.equals(state.draft.skills, nextSkills)) {
+      const nextWorkspaceSnapshots = syncPendingWorkspaceSkills(
+        state.draft.workspaceSnapshots,
+        skills,
+      );
+      if (
+        Equal.equals(state.draft.skills, nextSkills) &&
+        nextWorkspaceSnapshots === state.draft.workspaceSnapshots
+      ) {
         return Option.none();
       }
       return Option.some({
@@ -973,6 +1014,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         draft: {
           ...state.draft,
           skills: nextSkills,
+          ...(nextWorkspaceSnapshots === undefined
+            ? {}
+            : { workspaceSnapshots: nextWorkspaceSnapshots }),
         },
       });
     });
@@ -986,17 +1030,28 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       lastUserSkillsGeneration = generation;
     }
     discoveredUserSkills = undefined;
-    yield* SubscriptionRef.updateSome(metadata, (state) =>
-      state.draft.skills.length === 0
-        ? Option.none()
-        : Option.some({
-            ...state,
-            draft: {
-              ...state.draft,
-              skills: [],
-            },
-          }),
-    );
+    yield* SubscriptionRef.updateSome(metadata, (state) => {
+      const nextWorkspaceSnapshots = syncPendingWorkspaceSkills(
+        state.draft.workspaceSnapshots,
+        undefined,
+      );
+      if (
+        state.draft.skills.length === 0 &&
+        nextWorkspaceSnapshots === state.draft.workspaceSnapshots
+      ) {
+        return Option.none();
+      }
+      return Option.some({
+        ...state,
+        draft: {
+          ...state.draft,
+          skills: [],
+          ...(nextWorkspaceSnapshots === undefined
+            ? {}
+            : { workspaceSnapshots: nextWorkspaceSnapshots }),
+        },
+      });
+    });
   });
 
   const snapshotForCwd = Effect.fn("AntigravityProvider.snapshotForCwd")(function* (

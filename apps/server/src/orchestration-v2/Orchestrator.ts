@@ -3352,7 +3352,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     laneThreadId: ThreadId,
     laneThread: Pick<
       OrchestrationV2AppThread,
-      "deletedAt" | "archivedAt" | "settledAt" | "settledOverride" | "snoozedUntil"
+      "deletedAt" | "archivedAt" | "settledAt" | "settledOverride"
     >,
   ): Effect.fn.Return<"allowed" | "denied" | "unavailable"> {
     const targetThreadId = botLaneTargetThreadId(laneThreadId);
@@ -3368,18 +3368,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return "denied";
     }
-    const now = yield* DateTime.now;
     const laneSettled =
       laneThread.settledOverride === "settled" ||
       (laneThread.settledOverride !== "active" && laneThread.settledAt !== null);
-    const laneSnoozed =
-      laneThread.snoozedUntil != null && DateTime.isGreaterThan(laneThread.snoozedUntil, now);
-    if (
-      laneThread.deletedAt !== null ||
-      laneThread.archivedAt !== null ||
-      laneSettled ||
-      laneSnoozed
-    ) {
+    if (laneThread.deletedAt !== null || laneThread.archivedAt !== null || laneSettled) {
       return "denied";
     }
     const targetResult = yield* findThread(targetThreadId).pipe(Effect.result);
@@ -5934,6 +5926,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: "Could not verify supervision lane pull request wake eligibility.",
+        });
+      }
+      const laneSnoozedWithoutAutoMerge =
+        laneWakeEligibility === "allowed" &&
+        wake !== undefined &&
+        !outdated[0] &&
+        wake.notification.source.kind === "monitor" &&
+        isBotLaneThreadId(command.threadId) &&
+        thread.snoozedUntil != null &&
+        DateTime.isGreaterThan(thread.snoozedUntil, yield* DateTime.now) &&
+        entries.every(({ link }) => link?.watch?.autoMerge === undefined);
+      if (laneSnoozedWithoutAutoMerge) {
+        // Snooze is temporary (including usage-limit recovery): defer without clearing the active watch or writing endedWatch.
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Supervision lane is snoozed; keep pull request watch active until snooze ends.",
         });
       }
       const laneWakeBlocked = laneWakeEligibility === "denied";
