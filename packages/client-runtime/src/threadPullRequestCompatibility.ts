@@ -1,12 +1,14 @@
 import type {
   ExecutionEnvironmentCapabilities,
   ProjectId,
+  PullRequestAutoMergeSettlementSkipReason,
   PullRequestWebTarget,
   ThreadId,
   ThreadPullRequestKey,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { findArmedAutoMergePullRequest } from "@t3tools/shared/threadPullRequests";
+import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import { findProjectForChangeRequest } from "./changeRequestLinks.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
@@ -178,4 +180,23 @@ export function resolveThreadAutoMergeMenuState({
 
   if (targets.length === 0) return null;
   return { mode: "available", targets };
+}
+
+export function formatAutoMergeSettlementSkipReason(
+  reason: PullRequestAutoMergeSettlementSkipReason | undefined,
+  t: UiTranslator,
+): string {
+  switch (reason) {
+    case "waiting-on-user":
+      return t("Answer the pending approval or question before settling.");
+    case "running":
+      return t("The thread is still running. Stop it or wait for it to finish before settling.");
+    case "queued-message":
+      return t("Send or remove the queued message before settling.");
+    case "background-work":
+      return t("Wait for background agents or commands to finish before settling.");
+    case "unknown":
+    default:
+      return t("Could not settle the thread automatically. You can settle it manually.");
+  }
 }
