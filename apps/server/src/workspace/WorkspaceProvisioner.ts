@@ -612,6 +612,17 @@ export const layer = Layer.effect(
                       detail:
                         "Select the workspace roots or create a complete worktree group. A single existing worktree cannot represent this workspace.",
                     });
+                  if (
+                    Option.isSome(worktreeReuse) &&
+                    !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(
+                      input.strategy.worktreePath,
+                    ))
+                  ) {
+                    return yield* new WorkspacePreparationError({
+                      threadId: input.threadId,
+                      detail: `Cannot use the worktree at ${input.strategy.worktreePath}; an unresolved worktree reuse transfer still references this path.`,
+                    });
+                  }
                   const checkout = yield* resolver.inspect(input.strategy.worktreePath);
                   const source = resolved.resources[0]!.identity;
                   if (

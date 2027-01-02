@@ -1714,7 +1714,7 @@ describe("WorktreeReuseService", () => {
           const targetHash = Hex.encode(
             yield* digester.digest(
               Digest.sha256,
-              new TextEncoder().encode(`${confirmIdentity.commonDir}\0${targetBranchName}`),
+              new TextEncoder().encode(`reuse\0${confirmIdentity.commonDir}\0${targetBranchName}`),
             ),
           );
           const canonicalWorktreesDir = yield* fs.realPath(harness.worktreesDir);
@@ -1919,6 +1919,139 @@ describe("WorktreeReuseService", () => {
           })).stdout.trim();
           assert.equal(upstream, "refs/remotes/origin/main");
           assert.isTrue(yield* reuse.confirmTransfer(acquiredRemote!.transferId));
+
+          // Pre-existing upstream config on an absent target branch blocks reuse without clobbering config,
+          // and Unicode branch names ending in U+00A0 survive ref verification and confirmation.
+          const preconfigBranch = "t3/preconfigured-target";
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["config", `branch.${preconfigBranch}.remote`, "origin"],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["config", `branch.${preconfigBranch}.merge`, "refs/heads/main"],
+          });
+          const preconfigWt = path.join(harness.worktreesDir, "confirm-guard-repo", "cand-precfg");
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["worktree", "add", "-b", "t3/precfg-old", preconfigWt, confirmBase],
+          });
+          const canonicalPrecfgWt = yield* fs.realPath(preconfigWt);
+          const precfgOldThreadId = ThreadId.make("thread-precfg-old");
+          yield* insertThreadProjection({
+            threadId: precfgOldThreadId,
+            projectId: confirmProjectId,
+            worktreePath: canonicalPrecfgWt,
+            branch: "t3/precfg-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: precfgOldThreadId,
+            origin: "bot-launch",
+            projectId: confirmProjectId,
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-precfg-new"),
+              projectId: confirmProjectId,
+              repositoryCwd: confirmRepo,
+              targetBaseRef: "main",
+              newBranch: preconfigBranch,
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: confirmRepo,
+              args: ["config", "--get", `branch.${preconfigBranch}.remote`],
+            })).stdout.trim(),
+            "origin",
+          );
+          const unicodeBranch = "t3/unicode-\u00A0";
+          const acquiredUnicode = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-unicode-new"),
+            projectId: confirmProjectId,
+            repositoryCwd: confirmRepo,
+            targetBaseRef: "main",
+            newBranch: unicodeBranch,
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredUnicode);
+          assert.equal(acquiredUnicode!.branch, unicodeBranch);
+          assert.isTrue(yield* reuse.confirmTransfer(acquiredUnicode!.transferId));
+
+          // A failing post-checkout hook that switches back to source_branch and exits 1 must still
+          // clean up the newly created target branch and restore the source checkout.
+          const switchBackHooksDir = path.join(harness.temp, "switch-back-hooks");
+          yield* fs.makeDirectory(switchBackHooksDir, { recursive: true });
+          const switchBackHook = path.join(switchBackHooksDir, "post-checkout");
+          yield* fs.writeFileString(
+            switchBackHook,
+            `#!/bin/sh\ngit -c core.hooksPath=/dev/null checkout --quiet t3/hook-back-old\nexit 1\n`,
+          );
+          yield* fs.chmod(switchBackHook, 0o755);
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["config", "core.hooksPath", switchBackHooksDir],
+          });
+          const hookBackWt = path.join(harness.worktreesDir, "confirm-guard-repo", "cand-hback");
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: [
+              "-c",
+              "core.hooksPath=/dev/null",
+              "worktree",
+              "add",
+              "-b",
+              "t3/hook-back-old",
+              hookBackWt,
+              confirmBase,
+            ],
+          });
+          const canonicalHookBackWt = yield* fs.realPath(hookBackWt);
+          const hookBackOldThreadId = ThreadId.make("thread-hook-back-old");
+          yield* insertThreadProjection({
+            threadId: hookBackOldThreadId,
+            projectId: confirmProjectId,
+            worktreePath: canonicalHookBackWt,
+            branch: "t3/hook-back-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: hookBackOldThreadId,
+            origin: "bot-launch",
+            projectId: confirmProjectId,
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-hook-back-new"),
+              projectId: confirmProjectId,
+              repositoryCwd: confirmRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/hook-back-new",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["config", "--unset", "core.hooksPath"],
+          });
+          assert.isTrue(yield* fs.exists(canonicalHookBackWt));
+          const hookBackRef = yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/hook-back-new"],
+            allowNonZeroExit: true,
+          });
+          assert.equal(hookBackRef.exitCode, 1);
 
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
