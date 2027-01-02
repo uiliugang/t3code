@@ -660,6 +660,7 @@ export const make = Effect.gen(function* () {
     observedDetailSummaries.set(key, observed);
   };
   const forgetObservedDetailSummariesFor = (key: ThreadPullRequestKey) => {
+    if (observedDetailSummaries.size === 0) return;
     for (const [storedKey, observed] of observedDetailSummaries) {
       if (threadPullRequestKeysEqual(observed, key)) observedDetailSummaries.delete(storedKey);
     }
@@ -988,6 +989,7 @@ export const make = Effect.gen(function* () {
       info: SyncGroupInfo,
     ) {
       const first = entries[0]!;
+      forgetObservedDetailSummariesFor(normalizeThreadPullRequestKey(first.link));
       const ref = { ...referenceOf(first), projectId: info.canonicalProjectId };
       const refreshRequested = requested.has(key);
       const previousLastSyncedAt = lastSyncedAt.get(key);

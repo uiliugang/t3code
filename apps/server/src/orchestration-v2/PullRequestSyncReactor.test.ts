@@ -2346,6 +2346,73 @@ describe("PullRequestSyncReactor", () => {
       }),
   );
 
+  it.effect("clears a cached observed detail summary when a requested sweep fails", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const base = Date.parse(NOW);
+      const credentialFingerprint = "detail-credential";
+      const link = makeLink(42, { updatedAt: NOW });
+      let failing = false;
+      const fixture = yield* makeHarness({
+        threads: [makeThread("active", { pullRequests: [link] })],
+        syncGroupIdentity: () =>
+          Effect.succeed({
+            credentialFingerprint,
+            pauseKey: "detail-pause",
+            canonicalProjectId: PROJECT_ID,
+          }),
+        summary: (input) =>
+          failing
+            ? Effect.fail(
+                new PullRequestOperationError({
+                  operation: "summary",
+                  detail: "missing",
+                  reason: "not-found",
+                }),
+              )
+            : Clock.currentTimeMillis.pipe(
+                Effect.map((nowMs) => makeSummary(input, { updatedAt: NOW, observedAt: nowMs })),
+              ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+
+        yield* Queue.offer(
+          fixture.observedSummaryEvents,
+          observedSummaryEvent(
+            { ...link, target: githubTarget },
+            makeSummary(
+              { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+              { title: "Stale detail", updatedAt: NOW, observedAt: base + 60_000 },
+            ),
+            credentialFingerprint,
+          ),
+        );
+        yield* Effect.yieldNow;
+        failing = true;
+        yield* Queue.offer(fixture.stateChanges, {
+          host: "github.com",
+          repository: "owner/repository",
+          number: 42,
+          state: "closed",
+        });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+        // The failed requested sweep must not leave the pre-request observation to be consumed
+        // as a fresh update on the next all-scope sweep.
+        failing = false;
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("reads a pull request once across projects sharing a credential fingerprint", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
