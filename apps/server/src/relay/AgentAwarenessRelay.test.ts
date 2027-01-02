@@ -3076,6 +3076,87 @@ describe("phone alert hold", () => {
   );
 
   it.effect.each([
+    {
+      name: "unsettled read result at 366s after restart",
+      settled: false,
+      read: true,
+      waitBeforeStart: "300 seconds" as const,
+    },
+    {
+      name: "unsettled unread result at 366s after restart",
+      settled: false,
+      read: false,
+      waitBeforeStart: "300 seconds" as const,
+    },
+    {
+      name: "settled unread result reconstructed at 296s and confirmed at 301s after restart",
+      settled: true,
+      read: false,
+      waitBeforeStart: "235 seconds" as const,
+    },
+    {
+      name: "settled unread result at 366s after restart",
+      settled: true,
+      read: false,
+      waitBeforeStart: "300 seconds" as const,
+    },
+  ])("drops $name", ({ settled, read, waitBeforeStart }) =>
+    Effect.gen(function* () {
+      const sharedSecrets = yield* makeSharedSecrets();
+      let resultAt = yield* DateTime.now;
+      const result = (
+        lastVisitedAt: DateTime.Utc | null,
+        overrides: Partial<OrchestrationV2ThreadShell> = {},
+      ) =>
+        finished("run-1", resultAt, {
+          updatedAt: resultAt,
+          lastVisitedAt,
+          ...overrides,
+        });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* atDesk({ sharedSecrets });
+          resultAt = yield* DateTime.now;
+          yield* before.show(result(null));
+          if (settled) {
+            yield* before.pass("30 seconds");
+            yield* before.show(result(null, { settledOverride: "settled" }));
+            yield* before.pass("30 seconds");
+          } else {
+            yield* before.pass("60 seconds");
+          }
+          assert.deepEqual(before.phases(), ["running"]);
+        }),
+      );
+
+      yield* TestClock.adjust(waitBeforeStart);
+      const after = yield* makeTestRelay({ sharedSecrets });
+      yield* Ref.set(
+        after.currentShell,
+        result(read ? resultAt : null, settled ? { settledOverride: "settled" } : {}),
+      );
+      yield* after.relay.start();
+      for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+        yield* TestClock.adjust(step);
+        yield* after.relay.drain;
+      }
+      assert.deepEqual(
+        after.publications.map((publication) => publication.state?.updatedAt ?? null),
+        [null],
+      );
+      const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+      if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+      const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+        threads: string[];
+        heldCompletions?: unknown[];
+      };
+      assert.deepStrictEqual(decoded.threads, []);
+      assert.isUndefined(decoded.heldCompletions);
+    }),
+  );
+
+  it.effect.each([
     { outcome: "alerts once when hold ends", readDuringHold: false },
     { outcome: "drops when read during hold", readDuringHold: true },
   ])(

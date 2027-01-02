@@ -1600,17 +1600,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     nowMs: number,
   ) {
     const resultAgeMs = nowMs - held.resultAtMs;
+    if (held.restarted && resultAgeMs >= RESTARTED_ALERT_MAX_AGE_MS) {
+      return "read";
+    }
     if (held.holdUntilMs === undefined) {
-      const restarted = held.restarted && resultAgeMs < RESTARTED_ALERT_MAX_AGE_MS;
-      if (!restarted) {
+      if (held.restarted) {
+        if (resultReadSince(thread, held.resultAtMs)) return "read";
+        held.holdUntilMs = nowMs;
+      } else {
         // The relay stays silent for an older result, such as one replayed to a new link.
         if (resultAgeMs >= PHONE_ALERT_HOLD_MS) return "alert";
         if (!(yield* holdPhoneAlerts)) return "alert";
         if (!(yield* atComputer)) return "alert";
+        held.holdUntilMs = Math.min(held.dueMs ?? Infinity, held.resultAtMs + PHONE_ALERT_HOLD_MS);
       }
-      held.holdUntilMs = restarted
-        ? nowMs
-        : Math.min(held.dueMs ?? Infinity, held.resultAtMs + PHONE_ALERT_HOLD_MS);
       if (nowMs < held.holdUntilMs && !resultReadSince(thread, held.resultAtMs)) {
         yield* Effect.logInfo("phone alert held while the user is at a computer", {
           threadId: thread.id,

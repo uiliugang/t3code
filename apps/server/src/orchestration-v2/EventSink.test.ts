@@ -3242,6 +3242,12 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
             )
             .pipe(Effect.exit);
           assert.isTrue(Exit.isFailure(rollbackExit));
+          assert.deepEqual(
+            Exit.isFailure(rollbackExit)
+              ? Cause.findErrorOption(rollbackExit.cause)
+              : Option.none(),
+            Option.some("simulated-budget-rollback"),
+          );
           assert.equal((yield* readBudgetRow())?.active.length, 1);
           assert.isUndefined((yield* readBudgetRow())?.completed);
           const rolledBackEvents = yield* sql<{ event_id: string }>`
