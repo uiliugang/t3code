@@ -545,16 +545,6 @@
     ". Threads on other environments can't be linked here."
   ],
   "06ab0a44be26644b": "Explicit error (default)",
-  "06ad953103373329": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " definition"],
-        "other": [["count"], " definitions"]
-      }
-    ]
-  ],
   "06b27eebdd3f33be": "Couldn't open the folder picker",
   "06b52c7c27f85367": "Slack template",
   "06bd129e80b77a63": "No environments selected; this skill will stay inactive until at least one environment is chosen.",
@@ -1116,6 +1106,18 @@
   "0d10fae8b000d03a": ["Assignees: ", ["names"]],
   "0d1123972537dc36": "The network changed during connection setup.",
   "0d152217ba893473": "Stopped by the provider",
+  "c89d03ca6e331752": "Cancelled because the server shut down before the provider work completed.",
+  "e7bb9555dc4e98ef": "Cancelled because the server restarted before the provider work completed.",
+  "4e4c2c8b6be56956": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+  ],
+  "c9459b804254bc70": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+  ],
   "0d15945149507ad6": [
     [
       "count",
@@ -2603,6 +2605,9 @@
   "1ef45e053fb91fd5": "Testing…",
   "1ef62094cb3f667b": "Could not switch backend off",
   "1f04bb13e0cc55da": "Tool",
+  "277a89ea6c784080": "Stopped, no diff recorded.",
+  "3dac32233574305e": "Applying changes…",
+  "de5c9102065b7da8": "No diff recorded.",
   "1f05d83c5885d069": "Choose file",
   "1f0b4e11d0f21fc5": "Failed to pin project",
   "1f0fe4c400e5f57d": ["Turn on: ", ["agent"]],
@@ -3795,6 +3800,8 @@
   "87a85c9ae7f1b312": "shell bash zsh output rerun failure notifications",
   "8988f5101844e6b0": "Long command notifications",
   "f5ef5b06d1478e6b": "terminal background completion",
+  "aaacfad6fd71a623": "Highlight previous thread",
+  "67e9dc7a2ddcc607": "previous thread last visited sidebar switch return icon trail anchor",
   "2b9999cdd82a2860": ["Use ", ["version"], " for full support."],
   "2ba9d34961bf8a86": "Composer: Previous Worktree",
   "2baafdd458681dbe": "Git actions",
@@ -7256,6 +7263,7 @@
   "54e576947cb7f528": "Unable to load video.",
   "54eb3ed5fa2972b7": "Clones go to github.com/owner/repo under the folder above, like ghq.",
   "54f5e8078c35dae8": "Pinned tag",
+  "f0b64bd2a69bc05e": "Contains previous thread",
   "54fa0bbc8be95432": [["provider"], " is not set up on ", ["computer"]],
   "54fccb6e1ebbd42a": [["label"], ":"],
   "550072068803281e": "This environment is available to your other devices through T3 Connect.",
@@ -10347,6 +10355,10 @@
   "7a011c17a2c1423b": "Fast mode",
   "7a04546cd84a02fd": "The model reloads the next time you transcribe.",
   "7a0519cb192a9918": "Reading…",
+  "bec46ffe0214885b": "Grove",
+  "5c29fd4f1c06394c": "Ocean",
+  "bb794d9162d42d48": "Iris",
+  "e8c518aff3c81c1f": "Artifact Wall",
   "7a05b13179a956f4": "Without write access, your approval is visible but doesn't count toward required reviews.",
   "7a065a0adc81854f": "Your instructions shape commit messages and pull request titles and descriptions.",
   "b93e47319f0d6a2e": "Automatically compare new multi-model runs. Verification and independent review only start when you confirm.",
@@ -10834,6 +10846,7 @@
   "8093a166374c3111": "Panel animations",
   "809440738e384f2e": "The browser's cookie database could not be read.",
   "809a44f7d19a7a67": "Manage usage",
+  "11fa5e584de01eaf": "Manage providers & usage sources",
   "809ad4bcb44ffae0": "Rewrite guide",
   "809d0e3585ae77f9": "Subagent threads cannot start side chats.",
   "80a8c489bfe923f6": "Could not sign in.",
@@ -11068,7 +11081,6 @@
     ]
   ],
   "839eb1474e4df07b": "No marketplace skills available",
-  "83a00a8b00f571db": "Current checkout",
   "83a7ec0c25191300": ["Option ", ["position"], ": id \"", ["id"], "\" is used twice."],
   "83ab911c96bdbe78": "Opening the link...",
   "83afa97c0af23107": [
@@ -12160,6 +12172,7 @@
   "91547f3c1c36c209": "No icons found.",
   "9158eae47c21b730": "Bot model",
   "915c92ecde05b381": "Pending",
+  "b852693338a22c42": "Previous thread",
   "9166fb07e13f1ba7": "When you return",
   "916cac37cfe13e64": "This cannot be undone.",
   "9178c1029206037f": "Docs",
@@ -17633,6 +17646,11 @@
   "f3fbeafd87d26b66": "Preview and undo verified, unstaged edits in a turn diff. You can restore the last undo in this workspace.",
   "05211061b54aba39": "Record and replay project tests in the browser. Agent, PR and workflow access each require separate approval.",
   "75b7a16c36e91cc7": "Save model, permissions, workspace, skills and prompt settings for new threads on this device.",
+  "13133544b5a48e69": "Highlight the thread you just switched away from in the sidebar so you can jump back quickly.",
+  "31ae97cc43580293": "Previous thread highlight style",
+  "20bfd3f76864ddee": "Choose how the previous thread is marked in the sidebar.",
+  "37800aeedee4d05e": "Return icon",
+  "22c21a9fdcb75d18": "Trail anchor",
   "942bf854699cc0c2": "Investigate a running project. Turning this off stops debugging and removes verified temporary logs.",
   "d18a37db2d462005": ["File: ", ["name"]],
   "d18b054508621cf8": [
@@ -17850,6 +17868,7 @@
   "d4a8b34b68827fb4": "Could not skip release",
   "d4abb271b3db1c3c": "This attachment is no longer available. Attach the file again.",
   "d4b2f7ee5a355f8b": "Workspace",
+  "83a00a8b00f571db": "Current checkout",
   "d4c276eefad167a3": "Each line from here is a saved route to an environment.",
   "d4c57417c54e216e": "Turn it on at the computer",
   "d4ccbc96f4d05950": "Changed",

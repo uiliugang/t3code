@@ -3,8 +3,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useMemo, useCallback, type Dispatch, type SetStateAction } from "react";
+import { Platform } from "react-native";
 
 import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { useGlobalEnvironmentFilter } from "../../state/global-environment-filter";
 import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadFamilies } from "../../state/threads";
@@ -50,12 +52,22 @@ export function useScheduledTaskDestinationLabel(
 
 /** The form draft lives in an atom, so it survives while its native picker routes are on top. */
 export function useScheduledTaskEditor() {
-  const { selectedTargets, selectedProjectKey, projectGroups } = useSettingsEnvironmentFilter();
+  const { availableTargets, selectedTargets, selectedProjectKey, projectGroups } =
+    useSettingsEnvironmentFilter();
+  const globalEnvFilter = useGlobalEnvironmentFilter(
+    availableTargets.map((entry) => entry.environmentId),
+  );
+  const scopedTargets =
+    Platform.OS === "android"
+      ? availableTargets.filter(
+          (entry) => !globalEnvFilter.excludedEnvironmentIds.has(entry.environmentId),
+        )
+      : selectedTargets;
   const selectedGroup = projectGroups.find((group) => group.key === selectedProjectKey);
   const configs = useServerConfigs();
   const projects = useProjects();
   const defaultTarget = settingsTargetsForProject(
-    selectedTargets,
+    scopedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   )[0];
   const draftForEnvironment = useCallback(

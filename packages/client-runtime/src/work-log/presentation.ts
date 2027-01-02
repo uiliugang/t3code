@@ -39,6 +39,7 @@ import {
   type T3ToolSummaryCall,
 } from "@t3tools/client-runtime/t3ToolSummary";
 import { mSource, msg, plural, part } from "gt-i18n";
+import { runStopReasonLabel } from "../contractLabels.ts";
 import { formatConjunctionList } from "../listFormat.ts";
 import { t3ToolSentence } from "./t3ToolSentences.ts";
 import type { M } from "gt-i18n";
@@ -152,7 +153,7 @@ export function providerErrorPresentation(
         item.failure.class === "usage_limit"
           ? resolve(msg("Usage limit reached"))
           : item.title?.trim() || resolve(msg("Provider error")),
-      detail: item.failure.message,
+      detail: runStopReasonLabel(item.failure.message, resolve),
     };
   }
   const progress =
@@ -204,7 +205,7 @@ export function providerErrorPresentation(
       : "";
   return {
     label,
-    detail: `${item.failure.message}${retryDelay}`,
+    detail: `${runStopReasonLabel(item.failure.message, resolve)}${retryDelay}`,
   };
 }
 

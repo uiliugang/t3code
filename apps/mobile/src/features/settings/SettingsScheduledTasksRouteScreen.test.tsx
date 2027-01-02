@@ -58,6 +58,17 @@ vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
   ENVIRONMENT_MACHINE_SYMBOLS: {},
 }));
+vi.mock("../../components/GlobalEnvironmentPickerSheet", () => ({
+  GlobalEnvironmentPill: () => null,
+}));
+vi.mock("../../state/global-environment-filter", () => ({
+  useGlobalEnvironmentFilter: () => ({
+    excludedEnvironmentIds: new Set<string>(),
+    isFiltered: false,
+    toggleEnvironmentId: vi.fn(),
+    clearEnvironmentFilter: vi.fn(),
+  }),
+}));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: ({
     actions,
@@ -133,6 +144,7 @@ vi.mock("./settings-environment-filter", () => ({
     ],
     selectedProjectKey: null,
     projectGroups: [],
+    selectProject: vi.fn(),
   }),
 }));
 vi.mock("../../lib/modelOptions", () => ({

@@ -2057,6 +2057,10 @@ export function codexThreadRuntimeParams(input: {
           ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
+            http_headers: {
+              ...t3Server.http_headers,
+              [McpProviderSession.MCP_OMIT_IMAGE_STRUCTURED_CONTENT_HEADER]: "1",
+            },
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
             // These tools authorize the assigned task server-side without granting local writes.
             ...(isReadOnlySandboxPolicy(input.runtimePolicy?.sandboxPolicy)

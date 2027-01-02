@@ -1,6 +1,7 @@
 import { assert, describe, it } from "vite-plus/test";
 
 import { RECENT_THREAD_LIMIT, recentThreadList } from "./recentThreadVisits.logic";
+import { resolvePreviousVisitedThreadKey } from "./recentThreadVisitsStore";
 
 const candidates = (count: number) =>
   Array.from({ length: count }, (_, index) => ({ key: `f${index}`, recentUse: index }));
@@ -26,5 +27,23 @@ describe("recentThreadList", () => {
     const list = recentThreadList(visits, visible, candidates(1));
     assert.deepEqual(list.keys, visits);
     assert.strictEqual(list.ownCount, 11);
+  });
+});
+
+describe("resolvePreviousVisitedThreadKey", () => {
+  it("returns the non-draft thread visited right before the active thread", () => {
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a"], "b"), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", ":draft:1", "a"], "b"), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["a"], "a"), null);
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["a"], "b"), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a"], null), null);
+    // In-flight onBeforeLoad records destination `b` before route flips from `a` to `b`.
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a"], "a"), null);
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a", "prev"], "a"), "prev");
+    // Subagent visits normalize to their listed parent so leaving or deep-linking a subagent keeps the highlight.
+    const ancestorOf = (key: string) => (key === "a1" ? "a" : key === "b1" ? "b" : key);
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b1", "b", "a"], "b", ancestorOf), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b", "a1", "a"], "b", ancestorOf), "a");
+    assert.strictEqual(resolvePreviousVisitedThreadKey(["b1", "a"], "b", ancestorOf), "a");
   });
 });
