@@ -158,7 +158,7 @@ export function BotRouterOverflowMenu({
           onClick={() => {
             void navigate({
               to: "/settings/bot",
-              hash: "bot-memory",
+              hash: "bot-memory-instructions",
               ...(settingsSearch !== undefined ? { search: settingsSearch } : {}),
             });
           }}

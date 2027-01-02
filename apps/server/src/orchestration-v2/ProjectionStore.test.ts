@@ -21698,6 +21698,28 @@ it.effect("reads lightweight run timeline metadata with executedModel and stopRe
       activeAttemptId: null,
     });
     yield* insertRun({
+      runId: "run:tl:5-unstarted",
+      threadId,
+      ordinal: 5,
+      status: "completed",
+      requestedAt: "2027-01-02T05:58:00.000Z",
+      startedAt: null,
+      completedAt: "2027-01-02T05:58:30.000Z",
+      model: "gpt-5",
+      activeAttemptId: null,
+    });
+    yield* insertRun({
+      runId: "run:tl:6-queued",
+      threadId,
+      ordinal: 6,
+      status: "queued",
+      requestedAt: "2027-01-02T05:57:00.000Z",
+      startedAt: "2027-01-02T05:57:01.000Z",
+      completedAt: "2027-01-02T05:57:40.000Z",
+      model: "gpt-5",
+      activeAttemptId: null,
+    });
+    yield* insertRun({
       runId: "run:tl:child:1",
       threadId: childThreadId,
       ordinal: 1,
@@ -21737,7 +21759,8 @@ it.effect("reads lightweight run timeline metadata with executedModel and stopRe
     `;
 
     const all = yield* store.getThreadRunTimeline(threadId, 10);
-    assert.equal(all.totalCount, 4);
+    assert.equal(all.totalCount, 6);
+    assert.equal(all.omittedDurationMs, undefined);
     assert.deepEqual(
       all.runs.map((run) => ({
         id: run.id,
@@ -21780,11 +21803,29 @@ it.effect("reads lightweight run timeline metadata with executedModel and stopRe
           executedModel: undefined,
           stopRequested: undefined,
         },
+        {
+          id: RunId.make("run:tl:5-unstarted"),
+          ordinal: 5,
+          status: "completed",
+          model: "gpt-5",
+          executedModel: undefined,
+          stopRequested: undefined,
+        },
+        {
+          id: RunId.make("run:tl:6-queued"),
+          ordinal: 6,
+          status: "queued",
+          model: "gpt-5",
+          executedModel: undefined,
+          stopRequested: undefined,
+        },
       ],
     );
 
     const limited = yield* store.getThreadRunTimeline(threadId, 2);
-    assert.equal(limited.totalCount, 4);
+    assert.equal(limited.totalCount, 6);
+    // Only run:tl:2 (30s) and run:tl:4-out-of-order (20s) count; unstarted and queued runs are skipped.
+    assert.equal(limited.omittedDurationMs, 50_000);
     assert.deepEqual(
       limited.runs.map((run) => run.id),
       [RunId.make("run:tl:1"), RunId.make("run:tl:3")],

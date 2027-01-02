@@ -5068,6 +5068,8 @@ export type OrchestrationV2ThreadRunTimelineEntry =
 export const OrchestrationV2ThreadRunTimeline = Schema.Struct({
   runs: Schema.Array(OrchestrationV2ThreadRunTimelineEntry),
   totalCount: NonNegativeInt,
+  /** Cumulative duration (ms) of completed runs omitted when `totalCount > runs.length`. */
+  omittedDurationMs: Schema.optionalKey(NonNegativeInt),
 });
 export type OrchestrationV2ThreadRunTimeline = typeof OrchestrationV2ThreadRunTimeline.Type;
 

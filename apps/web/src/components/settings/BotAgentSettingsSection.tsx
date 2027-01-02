@@ -103,17 +103,24 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { WechatSettings } from "./WechatSettings";
-import { useSearchableSetting, type SettingsSearchItemId } from "./settingsSearch";
+import {
+  useSearchableSetting,
+  useSettingsSubsection,
+  type SettingsSearchItemId,
+} from "./settingsSearch";
 
 const ADVANCED_BOT_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
-  "bot-thread-memory-handoff",
-  "bot-auto-memory-capture",
-  "bot-memory-sync-enabled",
-  "bot-memory-embedding",
   "bot-watchdog-semantic-inspection",
   "bot-auto-triage-new-issues",
   "bot-activity-window",
   "bot-details-items",
+];
+
+const ADVANCED_BOT_MEMORY_SETTING_IDS: ReadonlyArray<SettingsSearchItemId> = [
+  "bot-thread-memory-handoff",
+  "bot-auto-memory-capture",
+  "bot-memory-sync-enabled",
+  "bot-memory-embedding",
 ];
 
 function isCanonicalBotEntryPlacement(
@@ -864,6 +871,7 @@ function BotAgentSettingsSection({
   const gt = useGT();
   const m = useMessages();
   const searchableSetting = useSearchableSetting();
+  const subsection = useSettingsSubsection();
   const formId = useId();
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "bot settings");
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
@@ -1016,7 +1024,7 @@ function BotAgentSettingsSection({
         id="bot"
         title={botDisplayName}
         icon={<BotPetIcon environmentId={environmentId} />}
-        description={gt`Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.`}
+        description={gt`Customize the assistant's name, pet style, entry position, model, and supervision scope.`}
       >
         <SettingsRow
           serverScoped
@@ -1524,6 +1532,102 @@ function BotAgentSettingsSection({
           }
         />
 
+        <AdvancedSettings
+          ariaLabel={gt`Advanced assistant settings`}
+          targetIds={ADVANCED_BOT_SETTING_IDS.map((id) => searchableSetting(id).id)}
+        >
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-watchdog-semantic-inspection")}
+            title={gt`Semantic stall inspection`}
+            settingKeys={["botWatchdogSemanticInspection"]}
+            description={gt`Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.`}
+            control={
+              <Switch
+                checked={settings.botWatchdogSemanticInspection}
+                disabled={isSaving("botWatchdogSemanticInspection") || !permitted}
+                onCheckedChange={(checked) =>
+                  void patchSettings({ botWatchdogSemanticInspection: Boolean(checked) })
+                }
+                aria-label={gt`Semantic stall inspection`}
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-auto-triage-new-issues")}
+            title={gt`Pre-triage newly assigned issues`}
+            settingKeys={["botAutoTriageNewIssues"]}
+            description={gt`When enabled, only the moment you turn it on is recorded as a watermark and existing issues are never replayed. After that, each newly opened or newly assigned requirement gets a read-only three-line pre-triage card in the Router inbox. It never edits code, posts tracker comments, or opens a pull request.`}
+            control={
+              <Switch
+                checked={settings.botAutoTriageNewIssues}
+                disabled={isSaving("botAutoTriageNewIssues") || !permitted}
+                onCheckedChange={(checked) =>
+                  void patchSettings({ botAutoTriageNewIssues: Boolean(checked) })
+                }
+                aria-label={gt`Pre-triage newly assigned issues`}
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            {...searchableSetting("bot-activity-window")}
+            title={gt`Subagent and side chat history`}
+            settingKeys={["botActivityWindow"]}
+            description={gt`How far back ${{ name: botDisplayName }}'s panel shows finished subagents and side chats. Running work always stays visible.`}
+            resetAction={
+              settings.botActivityWindow !== DEFAULT_BOT_ACTIVITY_WINDOW ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset history range to default`}
+                  onClick={() =>
+                    void patchSettings({ botActivityWindow: DEFAULT_BOT_ACTIVITY_WINDOW })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <div className="w-full sm:w-64">
+                <Select
+                  value={settings.botActivityWindow}
+                  disabled={isSaving("botActivityWindow") || !permitted}
+                  onValueChange={(value) => {
+                    if (!isBotActivityWindow(value) || value === settings.botActivityWindow) return;
+                    void patchSettings({ botActivityWindow: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Subagent and side chat history`}>
+                    <SelectValue>
+                      {settings.botActivityWindow === "1h"
+                        ? gt`Last hour`
+                        : settings.botActivityWindow === "6h"
+                          ? gt`Last 6 hours`
+                          : settings.botActivityWindow === "7d"
+                            ? gt`Last 7 days`
+                            : settings.botActivityWindow === "all"
+                              ? gt`All history`
+                              : gt`Last 24 hours`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="1h">{gt`Last hour`}</SelectItem>
+                    <SelectItem value="6h">{gt`Last 6 hours`}</SelectItem>
+                    <SelectItem value="24h">{gt`Last 24 hours`}</SelectItem>
+                    <SelectItem value="7d">{gt`Last 7 days`}</SelectItem>
+                    <SelectItem value="all">{gt`All history`}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+
+          <BotDetailsItemsRow />
+        </AdvancedSettings>
+      </SettingsSection>
+
+      <SettingsSection {...subsection("bot-memory-instructions")}>
         <SettingsRow
           serverScoped
           {...searchableSetting("bot-custom-instructions")}
@@ -1531,7 +1635,7 @@ function BotAgentSettingsSection({
           settingKeys={["botCustomInstructions"]}
           description={gt`Additional persona, workflow, or repository guidelines synced to ${{ name: botDisplayName }}'s AGENTS.md.`}
         >
-          <div className="mt-2 grid gap-2">
+          <div className="mt-2 grid gap-2 pb-2">
             <Textarea
               id={`${formId}-bot-instructions`}
               value={instructionsDraft}
@@ -1575,7 +1679,8 @@ function BotAgentSettingsSection({
         </SettingsRow>
 
         <AdvancedSettings
-          targetIds={ADVANCED_BOT_SETTING_IDS.map((id) => searchableSetting(id).id)}
+          ariaLabel={gt`Advanced memory settings`}
+          targetIds={ADVANCED_BOT_MEMORY_SETTING_IDS.map((id) => searchableSetting(id).id)}
         >
           <SettingsRow
             serverScoped
@@ -1678,95 +1783,6 @@ function BotAgentSettingsSection({
             permitted={permitted}
             onPatch={(next) => void patchSettings({ botMemoryEmbedding: next })}
           />
-
-          <SettingsRow
-            serverScoped
-            {...searchableSetting("bot-watchdog-semantic-inspection")}
-            title={gt`Semantic stall inspection`}
-            settingKeys={["botWatchdogSemanticInspection"]}
-            description={gt`Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.`}
-            control={
-              <Switch
-                checked={settings.botWatchdogSemanticInspection}
-                disabled={isSaving("botWatchdogSemanticInspection") || !permitted}
-                onCheckedChange={(checked) =>
-                  void patchSettings({ botWatchdogSemanticInspection: Boolean(checked) })
-                }
-                aria-label={gt`Semantic stall inspection`}
-              />
-            }
-          />
-
-          <SettingsRow
-            serverScoped
-            {...searchableSetting("bot-auto-triage-new-issues")}
-            title={gt`Pre-triage newly assigned issues`}
-            settingKeys={["botAutoTriageNewIssues"]}
-            description={gt`When enabled, only the moment you turn it on is recorded as a watermark and existing issues are never replayed. After that, each newly opened or newly assigned requirement gets a read-only three-line pre-triage card in the Router inbox. It never edits code, posts tracker comments, or opens a pull request.`}
-            control={
-              <Switch
-                checked={settings.botAutoTriageNewIssues}
-                disabled={isSaving("botAutoTriageNewIssues") || !permitted}
-                onCheckedChange={(checked) =>
-                  void patchSettings({ botAutoTriageNewIssues: Boolean(checked) })
-                }
-                aria-label={gt`Pre-triage newly assigned issues`}
-              />
-            }
-          />
-
-          <SettingsRow
-            serverScoped
-            {...searchableSetting("bot-activity-window")}
-            title={gt`Subagent and side chat history`}
-            settingKeys={["botActivityWindow"]}
-            description={gt`How far back ${{ name: botDisplayName }}'s panel shows finished subagents and side chats. Running work always stays visible.`}
-            resetAction={
-              settings.botActivityWindow !== DEFAULT_BOT_ACTIVITY_WINDOW ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset history range to default`}
-                  onClick={() =>
-                    void patchSettings({ botActivityWindow: DEFAULT_BOT_ACTIVITY_WINDOW })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <div className="w-full sm:w-64">
-                <Select
-                  value={settings.botActivityWindow}
-                  disabled={isSaving("botActivityWindow") || !permitted}
-                  onValueChange={(value) => {
-                    if (!isBotActivityWindow(value) || value === settings.botActivityWindow) return;
-                    void patchSettings({ botActivityWindow: value });
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Subagent and side chat history`}>
-                    <SelectValue>
-                      {settings.botActivityWindow === "1h"
-                        ? gt`Last hour`
-                        : settings.botActivityWindow === "6h"
-                          ? gt`Last 6 hours`
-                          : settings.botActivityWindow === "7d"
-                            ? gt`Last 7 days`
-                            : settings.botActivityWindow === "all"
-                              ? gt`All history`
-                              : gt`Last 24 hours`}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="1h">{gt`Last hour`}</SelectItem>
-                    <SelectItem value="6h">{gt`Last 6 hours`}</SelectItem>
-                    <SelectItem value="24h">{gt`Last 24 hours`}</SelectItem>
-                    <SelectItem value="7d">{gt`Last 7 days`}</SelectItem>
-                    <SelectItem value="all">{gt`All history`}</SelectItem>
-                  </SelectPopup>
-                </Select>
-              </div>
-            }
-          />
-
-          <BotDetailsItemsRow />
         </AdvancedSettings>
       </SettingsSection>
       <BotWechatSettingsSection

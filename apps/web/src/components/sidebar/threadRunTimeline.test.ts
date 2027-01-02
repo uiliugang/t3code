@@ -7,6 +7,7 @@ import {
   buildLatestTimelineRunFromShell,
   classifyTimelineRunState,
   computeTimelineRunDurationMs,
+  computeTimelineTotalDurationMs,
   formatTimelineDuration,
   formatTimelineTimeRange,
   formatTimelineTimestamp,
@@ -82,6 +83,66 @@ describe("computeTimelineRunDurationMs", () => {
         Date.parse("2027-01-02T07:02:18.000Z"),
       ),
     ).toBeNull();
+  });
+});
+
+describe("computeTimelineTotalDurationMs", () => {
+  it("sums all measurable run durations, live elapsed time, and omitted historical duration", () => {
+    const nowMs = Date.parse("2027-01-02T07:10:00.000Z");
+    expect(
+      computeTimelineTotalDurationMs(
+        [
+          {
+            category: "running",
+            startedAt: "2027-01-02T07:09:15.000Z",
+            completedAt: null,
+          },
+          {
+            category: "completed",
+            startedAt: "2027-01-02T07:05:00.000Z",
+            completedAt: "2027-01-02T07:06:08.000Z",
+          },
+          {
+            category: "stopped",
+            startedAt: "2027-01-02T07:03:00.000Z",
+            completedAt: "2027-01-02T07:03:32.000Z",
+          },
+          {
+            category: "queued",
+            startedAt: "2027-01-02T07:02:00.000Z",
+            completedAt: null,
+          },
+        ],
+        nowMs,
+        15_000,
+      ),
+    ).toBe(45_000 + 68_000 + 32_000 + 15_000);
+  });
+
+  it("returns null when no run has a measurable duration and preserves 0ms measured runs", () => {
+    const nowMs = Date.parse("2027-01-02T07:10:00.000Z");
+    expect(
+      computeTimelineTotalDurationMs(
+        [
+          { category: "queued", startedAt: null, completedAt: null },
+          { category: "stopped", startedAt: "2027-01-02T07:05:00.000Z", completedAt: null },
+        ],
+        nowMs,
+      ),
+    ).toBeNull();
+    expect(
+      computeTimelineTotalDurationMs(
+        [
+          {
+            category: "completed",
+            startedAt: "2027-01-02T07:05:00.000Z",
+            completedAt: "2027-01-02T07:05:00.000Z",
+          },
+        ],
+        nowMs,
+      ),
+    ).toBe(0);
+    expect(computeTimelineTotalDurationMs([], nowMs, 90_000)).toBe(90_000);
   });
 });
 

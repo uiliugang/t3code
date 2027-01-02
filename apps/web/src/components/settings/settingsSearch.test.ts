@@ -205,6 +205,8 @@ describe("searchSettings", () => {
         "pet style",
         "dewey",
         "custom instructions",
+        "Memory & instructions",
+        "memory instructions",
         "entry position",
         "subagent history",
         "wechat connection",

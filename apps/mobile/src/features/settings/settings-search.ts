@@ -472,6 +472,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`entry position`,
     msg({ context: "settings search keyword" })`supervise`,
     msg({ context: "settings search keyword" })`instructions`,
+    msg("Memory & instructions"),
+    msg({ context: "bot details item: persistent MEMORY.md notes" })`Memory`,
     msg({ context: "settings search keyword" })`model`,
     msg({ context: "settings search keyword" })`watchdog`,
     msg({ context: "settings search keyword" })`semantic stall`,
@@ -494,6 +496,9 @@ const SETTINGS_SEARCH_TERMS = {
     "微信",
     "看门狗",
     "语义停滞",
+    "记忆",
+    "记忆与指令",
+    "自定义指令",
   ],
   SettingsClientStorage: ["configuration", "import", "export", "backup", "restore", "sync", "JSON"],
   SettingsAbout: [

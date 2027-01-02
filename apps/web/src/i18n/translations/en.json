@@ -1513,6 +1513,7 @@
     ["name"],
     "."
   ],
+  "dda2bb3109e85816": "Advanced memory settings",
   "11bdcb45e30cda98": "All calm. Nothing needs your call right now.",
   "11c0cd6577972f59": [
     [
@@ -1868,7 +1869,6 @@
   "1649ccefd902d891": "Compact and send",
   "1650099f658e2d29": "Respond on a pull request",
   "165a1c9ccc2ccb64": "failed",
-  "165c1e4b646c24e6": "Customize the assistant's name, pet style, entry position, model, supervision scope, and instructions.",
   "165d0f587b040a74": "Sign in to T3 Connect before unlinking T3 Chat.",
   "1665f300c7036112": "Reset image attachment resizing to default",
   "16694d1e736bef9d": "Lightweight Android APK simulator on this environment's machine.",
@@ -4966,6 +4966,7 @@
   "3a22d6e521b377c5": "Started by hand",
   "3a274eb447a7dc3c": "Invalid TIFF strip.",
   "3a38879cd4d5dac5": "Could not delete custom pet",
+  "701a3db96961bccf": "Customize the assistant's name, pet style, entry position, model, and supervision scope.",
   "3a3b9f418d1cb3b9": "Nothing closed yet.",
   "3a47c1420ef44a91": "All agents",
   "3a52af5873eb6be7": "Tag name",
@@ -13227,7 +13228,8 @@
   "9e74c68221906af9": "Start a supervised thread for this newly assigned issue?",
   "9e804a6f336ca577": "Approval requested",
   "9e8470dfcf1004d6": "Settle thread",
-  "dace2b6e7fe40264": ["Running ", ["duration"]],
+  "cbf068f9d90f0df2": ["Total runtime: ", ["duration"], " (running)"],
+  "469ff2a88b379376": ["Total runtime: ", ["duration"]],
   "23e0bf9ccdb21980": ["Run #", ["ordinal"]],
   "62f2e76f03eb11b1": ["Elapsed ", ["duration"]],
   "56bb242db00016f7": [
@@ -19495,6 +19497,7 @@
   "e8077c880effb48e": "Click to hide account",
   "e80ac53c256085a3": "Files",
   "e80b46c9285e57c1": "Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.",
+  "80c158628e2efd6a": "Advanced assistant settings",
   "e815f49e5abedcfd": "Ask before unpinning a thread from the pinned section.",
   "e8205a3b0f0edb04": "Environments registered to your account. Connections on this device are managed in Settings.",
   "e8218ab1e3f848fe": [["count"], "m ago"],

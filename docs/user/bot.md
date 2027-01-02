@@ -13,10 +13,9 @@ Bot (Beta) gives an environment a single persistent coordinator session that act
    - **Supervision model** — Reuse Bot's model by default, or pick a lighter, faster model for background supervision and automated remediation.
    - **Supervision scope** — Choose **Only threads I @-mention** (default; this also covers threads Bot starts) or **Supervise all active threads**.
    - **Automatically fix issues before reporting** — Enabled by default; wakes background supervision only when a supervised thread needs recovery or follow-up. Tool and command permission approvals always require your confirmation.
-   - **Custom instructions** — Optional coordination instructions synced into Bot's `AGENTS.md`.
-   - **Memory** — Inspect, search, add, pin, pause, consolidate, or edit scoped structured memories and `MEMORY.md` directly in **Settings → Bot**.
    - **Bot details** — Choose which sections appear in the Bot chat right-hand details panel (**Supervised threads** and **Todos & deliveries** by default; **Subagents & lineage**, **Automations**, **Agent tasks**, and **Machine load** are optional). Right-click the panel to toggle items or drag sections to reorder.
-3. **WeChat** sits directly on the same page. Additional options (**Semantic stall inspection**, **Pre-triage newly assigned issues**, and **Subagent and side chat history**) live under **Advanced** on the same page.
+3. **Memory & instructions** has its own section on **Settings → Bot**, grouping **Custom instructions** (optional coordination instructions synced into Bot's `AGENTS.md`), **Memory** (inspect, search, add, pin, pause, consolidate, or edit scoped structured memories and `MEMORY.md`), and memory-specific advanced options (**Thread memory handoff**, **Auto-learn & consolidate memories**, **Cross-machine memory sync**, and **Semantic memory recall**).
+4. **WeChat** sits directly on the same page. Additional assistant options (**Semantic stall inspection**, **Pre-triage newly assigned issues**, and **Subagent and side chat history**) live under **Advanced** in the Bot section.
 
 ## Open Bot
 
