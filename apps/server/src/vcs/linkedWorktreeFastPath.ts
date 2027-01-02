@@ -334,6 +334,76 @@ export const resolveLinkedWorktreeFastPath = Effect.fnUntraced(
   Effect.orElseSucceed(() => null),
 );
 
+/**
+ * Validates a standard main worktree checkout directly from its `.git` directory metadata,
+ * returning `null` for linked worktrees, symlinks, bare repositories, unsafe config/env
+ * overrides, or ownership mismatch so callers fall back to `git rev-parse`.
+ */
+// Shared by enclosing WorkspaceRepositoryResolver.inspect spans.
+export const resolveMainWorktreeFastPath = Effect.fnUntraced(
+  function* (physicalCheckoutRoot: string) {
+    const env = yield* HostProcess.Environment;
+    if (env.GIT_DIR || env.GIT_COMMON_DIR || env.GIT_WORK_TREE || hasUnsafeEnvGitConfig(env)) {
+      return null;
+    }
+    const currentUid = yield* HostProcess.UserId;
+    if (currentUid === undefined) {
+      return null;
+    }
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+
+    const checkoutStat = yield* fileSystem.stat(physicalCheckoutRoot);
+    if (checkoutStat.type !== "Directory" || !Option.contains(checkoutStat.uid, currentUid)) {
+      return null;
+    }
+
+    const dotGitPath = path.join(physicalCheckoutRoot, ".git");
+    const dotGitStat = yield* fileSystem.lstat(dotGitPath);
+    if (dotGitStat.type !== "Directory") {
+      return null;
+    }
+    const commonDir = yield* fileSystem.realPath(dotGitPath);
+    const [
+      headContent,
+      hasCommonDirPointer,
+      worktreeConfigSafe,
+      commonDirSafe,
+      hasRefs,
+      hasReftable,
+    ] = yield* Effect.all([
+      readSmallSingleLineFile(fileSystem, path.join(commonDir, "HEAD")),
+      fileSystem.exists(path.join(commonDir, "commondir")),
+      isOptionalConfigFileSafe(fileSystem, path.join(commonDir, "config.worktree")),
+      isCommonDirSafeForLinkedWorktreeFastPath(commonDir),
+      fileSystem.stat(path.join(commonDir, "refs")).pipe(
+        Effect.map((info) => info.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      ),
+      fileSystem.stat(path.join(commonDir, "reftable")).pipe(
+        Effect.map((info) => info.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      ),
+    ]);
+    if (
+      headContent === null ||
+      !VALID_HEAD_PATTERN.test(headContent) ||
+      hasCommonDirPointer ||
+      !worktreeConfigSafe ||
+      !commonDirSafe ||
+      (!hasRefs && !hasReftable)
+    ) {
+      return null;
+    }
+    return {
+      checkoutRoot: physicalCheckoutRoot,
+      gitDir: commonDir,
+      commonDir,
+    } satisfies LinkedWorktreeFastPathResult;
+  },
+  Effect.orElseSucceed(() => null),
+);
+
 export interface WorktreeHeadFastPathResult {
   readonly commitSha: string;
   readonly branch: string | null;
