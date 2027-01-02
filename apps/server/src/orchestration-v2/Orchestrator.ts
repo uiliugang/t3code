@@ -5901,12 +5901,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           entry.checksPendingBefore !== undefined &&
           link?.watch?.checksPending === undefined,
       );
+      // Recording a merged autoMergeOutcome right after thread.settle / closeAfterRun cleared the
+      // watch keeps the persisted outcome faithful to what settlement actually did without letting
+      // stale cancellations overwrite an explicit user stop on an open thread.
+      const threadClosedForAutoMerge =
+        thread.settledOverride === "settled" ||
+        thread.settledAt !== null ||
+        thread.archivedAt !== null;
+      const recordingPostSettleOutcome =
+        wake === undefined &&
+        entries.length === 1 &&
+        entries[0]!.entry.watch === null &&
+        command.autoMergeOutcome?.status === "merged" &&
+        threadClosedForAutoMerge &&
+        entries[0]!.link?.watch === undefined &&
+        entries[0]!.link?.endedWatch?.startedAt === entries[0]!.entry.startedAt &&
+        entries[0]!.link?.autoMergeOutcome === undefined;
       if (
-        entries.some(
-          ({ entry, link }) =>
-            link?.watch?.startedAt !== entry.startedAt ||
-            (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
-        ) ||
+        (!recordingPostSettleOutcome &&
+          entries.some(
+            ({ entry, link }) =>
+              link?.watch?.startedAt !== entry.startedAt ||
+              (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
+          )) ||
         (wake && (inactive || raced)) ||
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
@@ -7591,7 +7608,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !isConditionalPullRequestWatchStop(command) &&
             existing.watch === undefined &&
             isRewatchableAutoMergeCancellation(existing);
-          if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
+          const recordingAutoMergeOutcome =
+            command.type === "thread.pull-request-watch.sync" &&
+            watch === undefined &&
+            command.autoMergeOutcome?.status === "merged" &&
+            (thread.settledOverride === "settled" ||
+              thread.settledAt !== null ||
+              thread.archivedAt !== null) &&
+            existing.watch === undefined &&
+            existing.endedWatch?.startedAt === command.startedAt &&
+            existing.autoMergeOutcome === undefined;
+          if (
+            watch === existing.watch &&
+            links === linked &&
+            !clearingRewatchableAutoMergeCancel &&
+            !recordingAutoMergeOutcome
+          ) {
             return thread;
           }
           if (

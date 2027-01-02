@@ -12,7 +12,6 @@ import {
   type PullRequestUnavailableError,
   type PullRequestWatchUntil,
   type ThreadPullRequestKey,
-  type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { findArmedAutoMergePullRequest } from "@t3tools/shared/threadPullRequests";
@@ -22,7 +21,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -519,19 +517,16 @@ const make = Effect.gen(function* () {
       threadId: ThreadId,
       key: ThreadPullRequestKey,
       fallbackTarget: ResolvedTarget["target"],
-    ): Effect.fn.Return<ThreadPullRequestWatch | null> {
+    ) {
       const current = yield* engine.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      if (current === null || current.deletedAt !== null || current.archivedAt !== null) {
-        return null;
-      }
+      if (current === null || current.deletedAt !== null || current.archivedAt !== null) return;
       const currentLink = threadPullRequestsOf(current).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
       );
-      if (currentLink?.watch === undefined) return null;
-      const previousWatch = currentLink.watch;
+      if (currentLink?.watch === undefined) return;
       const uuid = yield* random.uuidV4().pipe(Effect.orDie);
-      const stopExit = yield* Effect.exit(
-        engine.dispatch({
+      yield* engine
+        .dispatch({
           type: "thread.pull-request.watch",
           commandId: CommandId.make(`server:pr-auto-merge-clear-watch:${threadId}:${uuid}`),
           threadId,
@@ -540,62 +535,18 @@ const make = Effect.gen(function* () {
           repository: key.repository,
           number: key.number,
           watching: false,
-          expectedWatchStartedAt: previousWatch.startedAt,
-        }),
-      );
-      if (Exit.isFailure(stopExit)) {
-        if (Cause.hasInterruptsOnly(stopExit.cause)) {
-          return yield* Effect.interrupt;
-        }
-        return null;
-      }
-      return dispatchedLink(stopExit.value, key)?.watch === undefined ? previousWatch : null;
+          expectedWatchStartedAt: currentLink.watch.startedAt,
+        })
+        .pipe(Effect.ignore);
     },
   );
-
-  const restorePreMergeWatchBestEffort = Effect.fn(
-    "PullRequestWatchService.restorePreMergeWatchBestEffort",
-  )(function* (
-    threadId: ThreadId,
-    key: ThreadPullRequestKey,
-    fallbackTarget: ResolvedTarget["target"],
-    previousWatch: ThreadPullRequestWatch,
-  ) {
-    const current = yield* engine.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-    if (current === null || current.deletedAt !== null || current.archivedAt !== null) return;
-    const currentLink = threadPullRequestsOf(current).find(
-      (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
-    );
-    if (currentLink === undefined || currentLink.watch !== undefined) return;
-    const uuid = yield* random.uuidV4().pipe(Effect.orDie);
-    yield* engine
-      .dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make(`server:pr-auto-merge-restore-watch:${threadId}:${uuid}`),
-        threadId,
-        host: key.host,
-        target: currentLink.target ?? fallbackTarget,
-        repository: key.repository,
-        number: key.number,
-        watching: true,
-        ...(previousWatch.until !== undefined ? { until: previousWatch.until } : {}),
-        requireExistingLink: true,
-        expectedEndedWatch: previousWatch.startedAt,
-        ...(previousWatch.checksPending !== undefined
-          ? { checksPending: previousWatch.checksPending }
-          : {}),
-        ...(previousWatch.headSha != null ? { headSha: previousWatch.headSha } : {}),
-        ...(previousWatch.autoMerge !== undefined ? { autoMerge: previousWatch.autoMerge } : {}),
-      })
-      .pipe(Effect.ignore);
-  });
 
   const settleThread = Effect.fn("PullRequestWatchService.settleThread")(function* (
     threadId: ThreadId,
     key: ThreadPullRequestKey,
     fallbackTarget: ResolvedTarget["target"],
   ) {
-    // Clear any watch on the merged PR first so the watch reactor cannot race ahead and wake the agent.
+    // Clear any watch on the merged PR first so subsequent refresh notifications cannot wake the agent.
     yield* stopMergedWatchBestEffort(threadId, key, fallbackTarget);
     const outcome = yield* settleThreadAfterMerge({
       engine,
@@ -924,35 +875,23 @@ const make = Effect.gen(function* () {
       });
     }
     if (decision.kind === "ready-to-merge") {
-      // Clear any active watch before runAction("merge") publishes mergedPullRequests so
-      // PullRequestWatchReactor cannot wake the agent or duplicate auto-merge settlement.
-      const clearedWatch =
-        latestLink?.watch !== undefined
-          ? yield* stopMergedWatchBestEffort(thread.id, key, latestLink.target ?? target.target)
-          : null;
-      const mergeSummary = yield* pullRequests
-        .runAction({
-          ...reference,
-          action: "merge",
-          replyWithSummary: true,
-          ...(detail.headSha ? { expectedHeadSha: detail.headSha } : {}),
-          ...(mergeMethod !== undefined ? { mergeMethod } : {}),
-        })
-        .pipe(
-          Effect.tapError(() =>
-            clearedWatch !== null && (stoppedBy.get(callKey) ?? 0) <= call
-              ? restorePreMergeWatchBestEffort(
-                  thread.id,
-                  key,
-                  latestLink?.target ?? target.target,
-                  clearedWatch,
-                )
-              : Effect.void,
+      // Suppress self-triggered reactor wake/refresh during merge without mutating the watch,
+      // so a merge refusal leaves any pre-existing watch intact.
+      const mergeSummary = yield* pullRequests.runAction({
+        ...reference,
+        action: "merge",
+        replyWithSummary: true,
+        handledThreadId: thread.id,
+        deferRefreshNotification: true,
+        ...(detail.headSha ? { expectedHeadSha: detail.headSha } : {}),
+        ...(mergeMethod !== undefined ? { mergeMethod } : {}),
+      });
+      if (mergeSummary === undefined || mergeSummary.state === "merged") {
+        const settlement = yield* settleThread(thread.id, key, target.target).pipe(
+          Effect.ensuring(
+            pullRequests.invalidate({ reference }, { notifyReaders: true }).pipe(Effect.ignore),
           ),
         );
-      yield* pullRequests.invalidate({ reference }, { notifyReaders: true }).pipe(Effect.ignore);
-      if (mergeSummary === undefined || mergeSummary.state === "merged") {
-        const settlement = yield* settleThread(thread.id, key, target.target);
         return {
           status: "merged" as const,
           host: key.host,
@@ -963,7 +902,56 @@ const make = Effect.gen(function* () {
           ...settlementResultFields(settlement),
         };
       }
-      // Enqueueing into a merge queue leaves the PR open; fall through to arm the watch until merged.
+      yield* pullRequests.invalidate({ reference }, { notifyReaders: true }).pipe(Effect.ignore);
+      // Enqueueing into a merge queue leaves the PR open; re-check cancellation before arming.
+      if ((stoppedBy.get(callKey) ?? 0) > call) {
+        return {
+          status: "cancelled" as const,
+          host: key.host,
+          repository: key.repository,
+          number: key.number,
+          url: before?.url ?? target.url,
+        };
+      }
+      const postQueueThread = yield* engine.getThreadShell(thread.id).pipe(
+        Effect.mapError(
+          (cause) =>
+            new PullRequestOperationError({
+              operation: "setAutoMergeSettle",
+              detail: "Could not read thread state.",
+              cause,
+            }),
+        ),
+      );
+      if (
+        postQueueThread === null ||
+        postQueueThread.deletedAt !== null ||
+        postQueueThread.archivedAt !== null ||
+        postQueueThread.settledOverride === "settled" ||
+        postQueueThread.settledAt !== null ||
+        postQueueThread.handoff?.state === "departing" ||
+        postQueueThread.handoff?.state === "departed"
+      ) {
+        return {
+          status: "cancelled" as const,
+          host: key.host,
+          repository: key.repository,
+          number: key.number,
+          url: before?.url ?? target.url,
+        };
+      }
+      const postQueueLink = threadPullRequestsOf(postQueueThread).find(
+        (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
+      );
+      if (before?.watch?.autoMerge !== undefined && postQueueLink?.watch?.autoMerge === undefined) {
+        return {
+          status: "cancelled" as const,
+          host: key.host,
+          repository: key.repository,
+          number: key.number,
+          url: before.url,
+        };
+      }
     }
 
     const nowIso = DateTime.formatIso(yield* DateTime.now);

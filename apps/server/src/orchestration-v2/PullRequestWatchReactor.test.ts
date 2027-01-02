@@ -3224,6 +3224,243 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       }),
   );
 
+  it.effect(
+    "skips waking the merge caller's handledThreadId while still ending other threads watching the same PR",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projectId = ProjectId.make("project:merge-handled-thread-skip");
+          const handledThreadId = ThreadId.make("thread:merge-handled-caller");
+          const peerThreadId = ThreadId.make("thread:merge-handled-peer");
+          const key = {
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: 83,
+          };
+          const url = "https://github.com/pingdotgg/t3code/pull/83";
+          yield* seedProject({
+            projectId,
+            title: "Watch handled skip",
+            workspaceRoot: "/workspace/watch-handled-skip",
+            defaultModelSelection: null,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          });
+          for (const threadId of [handledThreadId, peerThreadId]) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`${threadId}-create`),
+              threadId,
+              projectId,
+              title: "Watch same PR",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: "feature",
+              worktreePath: "/workspace/watch-handled-skip",
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`${threadId}-watch`),
+              threadId,
+              ...key,
+              watching: true,
+              until: "merged",
+              headSha: "abc1234def",
+              link: { url, source: "manual" },
+            });
+          }
+          const merges = yield* Queue.unbounded<{
+            readonly projectId: ProjectId;
+            readonly host?: string;
+            readonly repository: string;
+            readonly number: number;
+            readonly mergedAt: string;
+            readonly baseBranch: string;
+            readonly headBranch: string;
+            readonly url: string;
+            readonly handledThreadId?: ThreadId;
+          }>();
+          const detailReads = yield* Queue.unbounded<number>();
+          let state: "open" | "merged" = "open";
+          const host = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: (input) =>
+                (input.number === 83 ? Queue.offer(detailReads, input.number) : Effect.void).pipe(
+                  Effect.as({
+                    ...watchedPullRequestDetail({
+                      projectId,
+                      number: input.number,
+                      at: "2026-10-02T12:00:00.000Z",
+                    }),
+                    state: input.number === 83 ? state : "open",
+                    checks: [{ name: "ci", status: "success", description: null, url: null }],
+                  }),
+                ),
+              watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
+              subscribeMerges: Effect.succeed(Stream.fromQueue(merges)),
+            }),
+          );
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+          yield* reactor.start();
+          yield* Queue.take(detailReads);
+          yield* reactor.sweep;
+
+          const peerEnded = yield* Deferred.make<void>();
+          yield* orchestrator.streamDomainEvents.pipe(
+            Stream.runForEach((event) =>
+              event.threadId === peerThreadId &&
+              event.type === "thread.pull-request-link-updated" &&
+              event.payload.watch === undefined
+                ? Deferred.succeed(peerEnded, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Effect.yieldNow;
+
+          state = "merged";
+          yield* Queue.offer(merges, {
+            projectId,
+            host: key.host,
+            repository: key.repository,
+            number: key.number,
+            mergedAt: "2026-10-02T12:05:00.000Z",
+            baseBranch: "main",
+            headBranch: "feature",
+            url,
+            handledThreadId,
+          });
+          yield* Queue.take(detailReads);
+          yield* Deferred.await(peerEnded);
+          assert.isUndefined(
+            (yield* orchestrator.getThreadShell(peerThreadId))?.pullRequests?.[0]?.watch,
+          );
+          // The merge caller's own watch was NOT woken or cleared by readMerged.
+          assert.isDefined(
+            (yield* orchestrator.getThreadShell(handledThreadId))?.pullRequests?.[0]?.watch,
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "rejects stale cancel outcomes and skips settling when auto-merge was manually cancelled mid-read",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const projectId = ProjectId.make("project:auto-merge-manual-cancel-race");
+        const threadId = ThreadId.make("thread:auto-merge-manual-cancel-race");
+        const key = {
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number: 84,
+        };
+        const url = "https://github.com/pingdotgg/t3code/pull/84";
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}-create`),
+          threadId,
+          projectId,
+          title: "Manual cancel during merged read",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feature",
+          worktreePath: "/workspace/watch",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-arm`),
+          threadId,
+          ...key,
+          watching: true,
+          until: "merged",
+          checksPending: true,
+          headSha: "abc1234def",
+          link: { url, source: "manual" },
+          autoMerge: {
+            settleOnMerge: true,
+            pinnedHeadSha: "abc1234def",
+            armedAt: now,
+          },
+        });
+        const armedWatch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+        assert.isDefined(armedWatch);
+        if (armedWatch === undefined) return;
+        const detailStarted = yield* Deferred.make<void>();
+        const releaseDetail = yield* Deferred.make<void>();
+        const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor.pipe(
+          Effect.provide(
+            Layer.effect(
+              PullRequestWatchReactor.PullRequestWatchReactor,
+              PullRequestWatchReactor.makeFromSource,
+            ).pipe(
+              Layer.provide(NodeCrypto.layer),
+              Layer.provide(
+                layerWatchSource({
+                  detail: () =>
+                    Deferred.succeed(detailStarted, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseDetail)),
+                      Effect.as({
+                        ...watchedPullRequestDetail({ projectId, number: 84, at: now }),
+                        state: "merged",
+                        checks: [{ name: "ci", status: "success", description: null, url: null }],
+                      }),
+                    ),
+                }),
+              ),
+            ),
+          ),
+        );
+
+        const sweepFiber = yield* Effect.forkChild(reactor.sweep);
+        yield* Deferred.await(detailStarted);
+        // User explicitly cancels auto-merge while the sweep is reading the merged PR.
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-manual-cancel`),
+          threadId,
+          ...key,
+          watching: false,
+        });
+        yield* Deferred.succeed(releaseDetail, undefined);
+        yield* Fiber.join(sweepFiber);
+
+        const afterSweep = yield* orchestrator.getThreadShell(threadId);
+        assert.isNull(afterSweep?.settledOverride);
+        assert.isUndefined(afterSweep?.pullRequests?.[0]?.watch);
+        assert.isUndefined(afterSweep?.pullRequests?.[0]?.autoMergeOutcome);
+
+        // Stale cancelled autoMergeOutcome sync must also be rejected on an open manually-stopped link.
+        const staleCancelResult = yield* Effect.result(
+          orchestrator.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: CommandId.make(`${threadId}-stale-cancel`),
+            threadId,
+            ...key,
+            startedAt: armedWatch.startedAt,
+            watch: null,
+            autoMergeOutcome: {
+              status: "cancelled",
+              at: now,
+              reason: "checks-failed",
+            },
+          }),
+        );
+        assert.equal(staleCancelResult._tag, "Failure");
+        const afterStale = yield* orchestrator.getThreadShell(threadId);
+        assert.isUndefined(afterStale?.pullRequests?.[0]?.autoMergeOutcome);
+      }),
+  );
+
   it.effect("invokes maybeAutoAssignDefaultReviewers when sweeping an open watched PR", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -27,6 +27,7 @@ import {
   resolvePullRequestAuthorFilter,
   type OrchestrationProjectShell,
   type ProjectId,
+  type ThreadId,
   type PullRequestAction,
   type PullRequestActionInput,
   type PullRequestActivity,
@@ -146,6 +147,8 @@ export interface PullRequestMergeEvent extends PullRequestRef {
   readonly baseBranch: string;
   readonly headBranch?: string | null;
   readonly url: string;
+  /** Thread whose merge caller (e.g. setAutoMergeSettle) already handles watch cleanup and settlement. */
+  readonly handledThreadId?: ThreadId;
 }
 
 export interface PullRequestStateChange extends ThreadPullRequestKey {
@@ -408,7 +411,12 @@ export class PullRequestService extends Context.Service<
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChangeBreakdown, PullRequestError>;
     readonly runAction: (
-      input: PullRequestActionInput,
+      input: PullRequestActionInput & {
+        /** Thread whose merge caller handles watch cleanup and settlement itself. */
+        readonly handledThreadId?: ThreadId;
+        /** Skip post-action refresh emission so the caller can invalidate after clearing watches. */
+        readonly deferRefreshNotification?: boolean;
+      },
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
     /** Tails of the failing checks' logs, or only the named check's. */
     readonly checkLogs: (
@@ -6715,6 +6723,7 @@ const make = Effect.gen(function* () {
     );
     yield* invalidateRefAndEmit(ref, "mutation", {
       bumpListings: true,
+      emit: input.deferRefreshNotification !== true,
       project,
       inputRef: input,
     });
@@ -6743,6 +6752,9 @@ const make = Effect.gen(function* () {
           baseBranch: confirmed.baseBranch,
           headBranch: confirmed.headBranch,
           url: confirmed.url,
+          ...(input.handledThreadId !== undefined
+            ? { handledThreadId: input.handledThreadId }
+            : {}),
         });
         if (input.replyWithSummary === true) return confirmed;
       }

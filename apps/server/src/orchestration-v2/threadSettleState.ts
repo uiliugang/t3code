@@ -131,7 +131,7 @@ type ThreadSettleBlocker =
   | { readonly kind: "running"; readonly runId: RunId }
   | { readonly kind: "blocked"; readonly reason: PullRequestAutoMergeSettlementSkipReason };
 
-export const inspectThreadSettleBlocker = Effect.fn("orchestrationV2.inspectThreadSettleBlocker")(
+const inspectThreadSettleBlocker = Effect.fn("orchestrationV2.inspectThreadSettleBlocker")(
   function* (
     projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
     threadId: ThreadId,
@@ -165,15 +165,29 @@ export const inspectThreadSettleBlocker = Effect.fn("orchestrationV2.inspectThre
       return { kind: "already-settled" };
     }
     const queuedRuns = records.runs.filter((run) => run.status === "queued");
-    const latestStartedRun =
-      records.runs.at(-1)?.status === "queued"
-        ? yield* projectionStore
-            .getThreadRecords(threadId, ["runs"], { latestRunLimit: queuedRuns.length + 1 })
-            .pipe(
-              Effect.map((loaded) => loaded.runs.findLast((run) => run.status !== "queued")),
-              Effect.orElseSucceed(() => undefined),
-            )
-        : records.runs.at(-1);
+    let latestStartedRun: OrchestrationV2Run | undefined = records.runs.at(-1);
+    if (latestStartedRun?.status === "queued") {
+      const latestRunExit = yield* Effect.exit(
+        projectionStore.getThreadRecords(threadId, ["runs"], {
+          latestRunLimit: queuedRuns.length + 1,
+        }),
+      );
+      if (Exit.isFailure(latestRunExit)) {
+        if (Cause.hasInterruptsOnly(latestRunExit.cause)) {
+          return yield* Effect.interrupt;
+        }
+        const error = Option.getOrUndefined(Cause.findErrorOption(latestRunExit.cause));
+        if (error?._tag === "ProjectionStoreThreadNotFoundError") {
+          return { kind: "already-closed" };
+        }
+        yield* Effect.logWarning("could not inspect latest started run for thread settlement", {
+          threadId,
+          cause: latestRunExit.cause,
+        });
+        return { kind: "blocked", reason: "unknown" };
+      }
+      latestStartedRun = latestRunExit.value.runs.findLast((run) => run.status !== "queued");
+    }
     let queuedMessages: ReadonlyMap<MessageId, OrchestrationV2ConversationMessage> = new Map();
     if (queuedRuns.length > 0) {
       const messagesExit = yield* Effect.exit(
@@ -185,6 +199,10 @@ export const inspectThreadSettleBlocker = Effect.fn("orchestrationV2.inspectThre
       if (Exit.isFailure(messagesExit)) {
         if (Cause.hasInterruptsOnly(messagesExit.cause)) {
           return yield* Effect.interrupt;
+        }
+        const error = Option.getOrUndefined(Cause.findErrorOption(messagesExit.cause));
+        if (error?._tag === "ProjectionStoreThreadNotFoundError") {
+          return { kind: "already-closed" };
         }
         yield* Effect.logWarning("could not inspect queued messages for thread settlement", {
           threadId,
@@ -212,6 +230,19 @@ export const inspectThreadSettleBlocker = Effect.fn("orchestrationV2.inspectThre
       return { kind: "blocked", reason: "queued-message" };
     }
     if (state.activeRun !== undefined) {
+      // closeAfterRun only waits on notification / delegatedCompletion wakes; any other queued
+      // run (such as a scheduled task or non-notification message) cancels deferred settlement.
+      const supersedingQueuedBehindRun = queuedRuns.some((candidate) => {
+        if (candidate.ordinal <= state.activeRun!.ordinal) return false;
+        const message = queuedMessages.get(candidate.userMessageId);
+        return (
+          message === undefined ||
+          (message.notification === undefined && message.delegatedCompletion === undefined)
+        );
+      });
+      if (supersedingQueuedBehindRun) {
+        return { kind: "blocked", reason: "queued-message" };
+      }
       return {
         kind: "running",
         runId: state.activeRun.id,
@@ -338,12 +369,16 @@ export const settleThreadAfterMerge = Effect.fn("orchestrationV2.settleThreadAft
         if (Cause.hasInterruptsOnly(deferExit.cause)) {
           return yield* Effect.interrupt;
         }
-        const shellAfter = yield* input.engine
-          .getThreadShell(input.threadId)
-          .pipe(Effect.orElseSucceed(() => null));
-        const blockerAfter = inspectThreadSettleBlockerFromShell(shellAfter);
-        if (blockerAfter.kind === "already-closed" || blockerAfter.kind === "already-settled") {
-          return { status: "settled" };
+        const shellAfterExit = yield* Effect.exit(input.engine.getThreadShell(input.threadId));
+        if (Exit.isFailure(shellAfterExit)) {
+          if (Cause.hasInterruptsOnly(shellAfterExit.cause)) {
+            return yield* Effect.interrupt;
+          }
+        } else {
+          const blockerAfter = inspectThreadSettleBlockerFromShell(shellAfterExit.value);
+          if (blockerAfter.kind === "already-closed" || blockerAfter.kind === "already-settled") {
+            return { status: "settled" };
+          }
         }
         yield* Effect.logWarning("could not schedule deferred post-merge thread settlement", {
           threadId: input.threadId,

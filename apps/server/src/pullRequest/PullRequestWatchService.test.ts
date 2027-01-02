@@ -2027,7 +2027,9 @@ describe("PullRequestWatchService", () => {
             },
           ]);
           const queuedResult = yield* queuedHarness.setAutoMergeSettle({ enabled: true });
-          expect(watchDuringMerge).toBeUndefined();
+          // Pre-existing watch stays untouched while runAction("merge") executes so merge failures
+          // never clobber watch cursors or resurrect externally stopped watches; it clears on merge.
+          expect(watchDuringMerge).toEqual(watchedLink.watch);
           expect(queuedResult).toMatchObject({
             status: "merged",
             number: 12,
@@ -2058,8 +2060,7 @@ describe("PullRequestWatchService", () => {
           );
           expect(failedMergeResult._tag).toBe("Failure");
           const afterFailedMerge = yield* failedMergeHarness.getThread();
-          expect(afterFailedMerge?.pullRequests?.[0]?.watch).toBeDefined();
-          expect(afterFailedMerge?.pullRequests?.[0]?.watch?.headSha).toBe("deadbeef01");
+          expect(afterFailedMerge?.pullRequests?.[0]?.watch).toEqual(watchedLink.watch);
 
           const approvalHarness = yield* makeHarness({
             withThreadManagement: true,
