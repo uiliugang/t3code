@@ -19,6 +19,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type ThreadId,
+  botLaneThreadIdFor,
   effectiveBotName,
   isBotLaneThreadId,
   isSafeBotDiagnosticsIdentifier,
@@ -41,7 +42,10 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import {
+  threadPullRequestKeyOf,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 import * as BotMemoryService from "./BotMemoryService.ts";
 import { formatPinnedL0Text } from "./botMemoryScoring.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
@@ -290,8 +294,42 @@ function priorityTier(entry: {
   return 4;
 }
 
+function mergeWatchedPullRequestLinks(
+  shell: OrchestrationV2ThreadShell,
+  laneShell: OrchestrationV2ThreadShell | undefined,
+) {
+  const byKey = new Map<string, ReturnType<typeof threadPullRequestsOf>[number]>();
+  for (const current of [shell, laneShell]) {
+    if (current === undefined || current.deletedAt !== null || current.archivedAt !== null) {
+      continue;
+    }
+    for (const link of threadPullRequestsOf(current)) {
+      if (link.source === "stack-dismissed" || link.watch == null) continue;
+      const key = threadPullRequestKeyOf(link);
+      if (!byKey.has(key)) byKey.set(key, link);
+    }
+  }
+  return [...byKey.values()];
+}
+
+function indexLaneShellsByTarget(
+  supervisedShells: ReadonlyArray<OrchestrationV2ThreadShell>,
+  loadedShells: ReadonlyArray<OrchestrationV2ThreadShell>,
+): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> {
+  const loadedById = new Map(loadedShells.map((shell) => [shell.id, shell]));
+  const laneByTarget = new Map<ThreadId, OrchestrationV2ThreadShell>();
+  for (const target of supervisedShells) {
+    const laneShell = loadedById.get(botLaneThreadIdFor(target.id));
+    if (laneShell !== undefined && laneShell.deletedAt === null && laneShell.archivedAt === null) {
+      laneByTarget.set(target.id, laneShell);
+    }
+  }
+  return laneByTarget;
+}
+
 function toSummary(
   shell: OrchestrationV2ThreadShell,
+  laneShell: OrchestrationV2ThreadShell | undefined,
   scope: Pick<McpInvocationContext.McpInvocationScope, "environmentId" | "client">,
 ) {
   const hasPendingUserInput = shell.pendingRuntimeRequest?.kind === "user_input";
@@ -300,13 +338,11 @@ function toSummary(
     shell.pendingRuntimeRequest.kind !== "user_input" &&
     shell.pendingRuntimeRequest.kind !== "auth_refresh" &&
     shell.pendingRuntimeRequest.kind !== "dynamic_tool_call";
-  const watchedPullRequests = threadPullRequestsOf(shell)
-    .filter((link) => link.watch != null)
-    .map((link) => ({
-      repository: link.repository,
-      number: link.number,
-      url: link.url,
-    }));
+  const watchedPullRequests = mergeWatchedPullRequestLinks(shell, laneShell).map((link) => ({
+    repository: link.repository,
+    number: link.number,
+    url: link.url,
+  }));
   const summary: BotSupervisedThreadSummary = {
     threadId: shell.id,
     projectId: shell.projectId,
@@ -348,8 +384,10 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
 
   const shellThreads = yield* collectShellThreads(threads, settings, excludedSet, watchedSet);
 
-  const supervisedThreads = filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet)
-    .map((shell) => toSummary(shell, scope))
+  const supervisedShells = filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet);
+  const laneShellsByTarget = indexLaneShellsByTarget(supervisedShells, shellThreads);
+  const supervisedThreads = supervisedShells
+    .map((shell) => toSummary(shell, laneShellsByTarget.get(shell.id), scope))
     .toSorted((left, right) => left.tier - right.tier || right.updatedAtMs - left.updatedAtMs)
     .slice(0, MAX_SUPERVISED_THREADS)
     .map((entry) => entry.summary);
@@ -767,12 +805,19 @@ export const readBotDiagnostics = Effect.fn("Bot.readDiagnostics")(function* () 
       ? []
       : yield* collectShellThreads(threads, settings, excludedSet, watchedSet);
 
-  const supervisedThreads =
+  const supervisedDiagnosticShells =
     settings.botThreadId === null
       ? []
-      : filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet)
-          .filter((shell) => !isManagedExecutionThread(shell) && !isSettledThreadShell(shell))
-          .map(toDiagnosticsSupervisedThread);
+      : filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet).filter(
+          (shell) => !isManagedExecutionThread(shell) && !isSettledThreadShell(shell),
+        );
+  const diagnosticLaneShellsByTarget =
+    supervisedDiagnosticShells.length === 0
+      ? new Map<ThreadId, OrchestrationV2ThreadShell>()
+      : indexLaneShellsByTarget(supervisedDiagnosticShells, shellThreads);
+  const supervisedThreads = supervisedDiagnosticShells.map((shell) =>
+    toDiagnosticsSupervisedThread(shell, diagnosticLaneShellsByTarget.get(shell.id)),
+  );
 
   const botShell =
     settings.botThreadId === null
@@ -832,6 +877,7 @@ export const readBotDiagnostics = Effect.fn("Bot.readDiagnostics")(function* () 
 /** Only structured fields are needed by diagnostics; the title/link never leave this function. */
 function toDiagnosticsSupervisedThread(
   shell: OrchestrationV2ThreadShell,
+  laneShell: OrchestrationV2ThreadShell | undefined,
 ): BotDiagnosticsSupervisedThreadInput {
   const hasPendingUserInput = shell.pendingRuntimeRequest?.kind === "user_input";
   const hasPendingApprovals =
@@ -843,6 +889,6 @@ function toDiagnosticsSupervisedThread(
     status: shell.status,
     hasPendingApprovals,
     hasPendingUserInput,
-    watchedPullRequests: threadPullRequestsOf(shell).filter((link) => link.watch != null),
+    watchedPullRequests: mergeWatchedPullRequestLinks(shell, laneShell),
   };
 }

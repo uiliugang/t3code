@@ -239,8 +239,17 @@ export function formatManagedSkillsIndexForPlan(
   maxBytes?: number,
 ): string | null {
   if (plan === undefined || plan.mcpFallbackSkills.length === 0) return null;
+  const nativeIndexed =
+    plan.nativeIndexedSkillIds === undefined || plan.nativeIndexedSkillIds.length === 0
+      ? undefined
+      : new Set(plan.nativeIndexedSkillIds);
+  const visibleSkills =
+    nativeIndexed === undefined
+      ? plan.mcpFallbackSkills
+      : plan.mcpFallbackSkills.filter((skill) => !nativeIndexed.has(skill.skillId));
+  if (visibleSkills.length === 0) return null;
   return formatManagedSkillsIndexBlock({
-    skills: plan.mcpFallbackSkills,
+    skills: visibleSkills,
     tagMatchedSkillIds:
       plan.tagMatchedSkillIds === undefined || plan.tagMatchedSkillIds.length === 0
         ? undefined
@@ -703,7 +712,7 @@ const ACP_REVOCATION_TEXT: Partial<Record<InstructionSectionKey, string>> = {
   device:
     "Device update: T3 Code device (`device_*`) tools are no longer enabled for this session. Do not call `device_*` tools.",
   managed_skills:
-    "Managed skills update: no managed fallback skills are active in this session. Do not rely on the earlier managed skills list.",
+    "The previous managed skills index is no longer current. Use t3_skill_list to discover available managed skills.",
   tool_exposure:
     "Tool exposure update: deferred T3 tool proxy mode is no longer active; call declared T3 tools directly.",
   delegation:

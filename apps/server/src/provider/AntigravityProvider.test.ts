@@ -168,6 +168,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
     readonly rememberedMetadata?: ServerProvider;
+    readonly onUserSkillsInvalidated?: Effect.Effect<void>;
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
@@ -194,6 +195,9 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
       ...(options.rememberedMetadata ? { rememberedMetadata: options.rememberedMetadata } : {}),
+      ...(options.onUserSkillsInvalidated
+        ? { onUserSkillsInvalidated: options.onUserSkillsInvalidated }
+        : {}),
       rememberRuntimeModes: (modes) => Ref.update(savedRuntimeModes, (saved) => [...saved, modes]),
       probe: Ref.update(probeCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(probe)),
@@ -1323,5 +1327,120 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
       expect(auth.slice(auth.indexOf("unauthenticated"))).not.toContain("authenticated");
       expect(auth.at(-1)).toBe("unauthenticated");
     }),
+  );
+
+  it.effect(
+    "ignores older user-skill generations after newer discovery or clear and keeps signed-out snapshots empty",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.initialize;
+        const skillV1 = { name: "review", path: "/profile/skills/review/SKILL.md", enabled: true };
+        const skillV2 = { name: "deploy", path: "/profile/skills/deploy/SKILL.md", enabled: true };
+
+        yield* harness.provider.onUserSkills([skillV2], 2);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([skillV2]);
+
+        // An older generation from a slower scan must not overwrite gen 2.
+        yield* harness.provider.onUserSkills([skillV1], 1);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([skillV2]);
+
+        // Clearing at gen 3 empties user skills and rejects gen 2 replays.
+        yield* harness.provider.onUserSkillsCleared(3);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([]);
+        yield* harness.provider.onUserSkills([skillV2], 2);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([]);
+
+        // After sign-out, publishing user skills does not repopulate an unauthenticated snapshot.
+        yield* harness.provider.onSignedOut;
+        yield* harness.provider.onUserSkills([skillV2], 4);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([]);
+      }),
+  );
+
+  it.effect("invalidates cached user skills when a health check probe times out", () =>
+    Effect.gen(function* () {
+      const invalidations = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        onUserSkillsInvalidated: Ref.update(invalidations, (count) => count + 1),
+      });
+      yield* harness.initialize;
+      const skill = { name: "review", path: "/profile/skills/review/SKILL.md", enabled: true };
+      yield* harness.provider.onUserSkills([skill], 1);
+      expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([skill]);
+
+      // Probe hangs until timeoutOption returns Option.none() -> invalidates user skills cache.
+      yield* Ref.set(harness.probe, Effect.never);
+      const refreshFiber = yield* harness.provider.snapshot.refresh.pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("90 seconds");
+      const timedOutSnapshot = yield* Fiber.join(refreshFiber);
+      expect(timedOutSnapshot.skills).toEqual([]);
+      expect(yield* Ref.get(invalidations)).toBe(1);
+    }),
+  );
+
+  it.effect(
+    "keeps unscanned pending workspace snapshots synchronized with user skills across session start, updates, and clear",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.initialize;
+        const userV1 = {
+          name: "review",
+          path: "/profile/skills/review/SKILL.md",
+          scope: "user",
+          enabled: true,
+        };
+        const userV2 = {
+          name: "deploy",
+          path: "/profile/skills/deploy/SKILL.md",
+          scope: "user",
+          enabled: true,
+        };
+        const scannedProjectSkill = {
+          name: "repo-only",
+          path: "/scanned/.agents/skills/repo-only/SKILL.md",
+          scope: "project",
+          enabled: true,
+        };
+
+        yield* harness.provider.onUserSkills([userV1], 1);
+        // Simulate a real scanned workspace alongside an unscanned background thread (e.g. Bot/lane).
+        yield* harness.provider.snapshotForCwd("/scanned", [scannedProjectSkill]);
+        yield* harness.provider.onSessionStarted(started, "/scanned");
+        yield* harness.provider.onSessionStarted(started, "/unscanned-bot");
+        yield* harness.provider.onAvailableCommands(commands, "/unscanned-bot");
+
+        const afterStart = yield* harness.provider.snapshot.getSnapshot;
+        const pendingEntry = afterStart.workspaceSnapshots?.find(
+          (entry) => entry.cwd === "/unscanned-bot",
+        );
+        expect(pendingEntry?.slashCommandsPending).toBe(true);
+        expect(pendingEntry?.skills).toEqual([userV1]);
+        expect(
+          afterStart.workspaceSnapshots?.find((entry) => entry.cwd === "/scanned")?.skills,
+        ).toEqual([scannedProjectSkill]);
+
+        // Updating user skills refreshes pending placeholders without clobbering scanned workspaces.
+        yield* harness.provider.onUserSkills([userV2], 2);
+        const afterUpdate = yield* harness.provider.snapshot.getSnapshot;
+        expect(
+          afterUpdate.workspaceSnapshots?.find((entry) => entry.cwd === "/unscanned-bot")?.skills,
+        ).toEqual([userV2]);
+        expect(
+          afterUpdate.workspaceSnapshots?.find((entry) => entry.cwd === "/scanned")?.skills,
+        ).toEqual([scannedProjectSkill]);
+
+        // Clearing user skills clears pending placeholders while leaving scanned workspaces intact.
+        yield* harness.provider.onUserSkillsCleared(3);
+        const afterClear = yield* harness.provider.snapshot.getSnapshot;
+        expect(
+          afterClear.workspaceSnapshots?.find((entry) => entry.cwd === "/unscanned-bot")?.skills,
+        ).toEqual([]);
+        expect(
+          afterClear.workspaceSnapshots?.find((entry) => entry.cwd === "/scanned")?.skills,
+        ).toEqual([scannedProjectSkill]);
+      }),
   );
 });

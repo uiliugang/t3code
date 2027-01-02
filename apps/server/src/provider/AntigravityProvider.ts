@@ -8,8 +8,10 @@ import {
   type RuntimeMode,
   type ServerProvider,
   type ServerProviderModel,
+  type ServerProviderSkill,
   type ServerProviderSlashCommand,
   type ServerProviderUsageLimits,
+  type ServerProviderWorkspaceSnapshot,
 } from "@t3tools/contracts";
 import { createModelCapabilities, readCustomModelEntries } from "@t3tools/shared/model";
 import * as Clock from "effect/Clock";
@@ -279,9 +281,14 @@ interface AntigravityProviderOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly stampIdentity: (snapshot: ServerProviderDraft) => Effect.Effect<ServerProvider>;
   readonly probe: Effect.Effect<
-    EffectAcpSchema.InitializeResponse & { readonly invalidatedVersion?: string },
+    EffectAcpSchema.InitializeResponse & {
+      readonly invalidatedVersion?: string;
+      readonly userSkills?: ReadonlyArray<ServerProviderSkill>;
+      readonly userSkillsGeneration?: number;
+    },
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
+  readonly onUserSkillsInvalidated?: Effect.Effect<void>;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
   readonly probeUsage?: Effect.Effect<AntigravityUsageResult>;
   /** Whether the user lets `probeUsage` read the sign-in. Absent means not allowed. */
@@ -375,6 +382,28 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
   // Skills from the registry's last scan of each folder. A folder without them stays pending so it is scanned.
   const discoveredSkills = new Map<string, ServerProvider["skills"]>();
+  // User-level skills discovered independently of any workspace cwd.
+  let discoveredUserSkills: ServerProvider["skills"] | undefined;
+  let lastUserSkillsGeneration = 0;
+  // Keep unscanned workspace placeholders in sync with user-level skills while leaving
+  // slashCommandsPending intact so clients still scan project skills on demand.
+  const syncPendingWorkspaceSkills = (
+    workspaces: ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined,
+    skills: ReadonlyArray<ServerProviderSkill> | undefined,
+  ): ReadonlyArray<ServerProviderWorkspaceSnapshot> | undefined => {
+    if (workspaces === undefined || workspaces.length === 0) return workspaces;
+    let changed = false;
+    const next = workspaces.map((entry) => {
+      if (discoveredSkills.has(entry.cwd) || entry.slashCommandsPending !== true) {
+        return entry;
+      }
+      const nextSkills = skills === undefined ? [] : offeredSkills(skills, entry.slashCommands);
+      if (Equal.equals(entry.skills, nextSkills)) return entry;
+      changed = true;
+      return { ...entry, skills: nextSkills };
+    });
+    return changed ? next : workspaces;
+  };
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
   const thinkingLevels = new Map<string, ThinkingConfig | null>(
@@ -543,6 +572,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const result = yield* options.probe.pipe(Effect.timeoutOption(timeoutMs), Effect.result);
     const initialized =
       Result.isSuccess(result) && Option.isSome(result.success) ? result.success.value : undefined;
+    const timedOut = Result.isSuccess(result) && Option.isNone(result.success);
     const failure = Result.isFailure(result) ? result.failure : undefined;
     const incompatible = failure?._tag === "AntigravityProbeIncompatibility" ? failure : undefined;
     const version = incompatible?.version ?? initialized?.agentInfo?.version;
@@ -580,6 +610,19 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           : draft.auth.status === "unauthenticated"
             ? signInMessage
             : authUncheckedMessage);
+      const applyProbeUserSkills =
+        !missingInstallation &&
+        !timedOut &&
+        draft.auth.status !== "unauthenticated" &&
+        initialized?.userSkills !== undefined &&
+        (initialized.userSkillsGeneration ?? lastUserSkillsGeneration) >= lastUserSkillsGeneration
+          ? initialized.userSkills
+          : undefined;
+      const nextPendingWorkspaces = timedOut
+        ? syncPendingWorkspaceSkills(draft.workspaceSnapshots, undefined)
+        : applyProbeUserSkills !== undefined
+          ? syncPendingWorkspaceSkills(draft.workspaceSnapshots, applyProbeUserSkills)
+          : undefined;
       return {
         ...state,
         draft: {
@@ -614,6 +657,15 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                 supportsTextGeneration: false,
               }
             : {}),
+          ...(timedOut ? { skills: [] } : {}),
+          ...(applyProbeUserSkills !== undefined
+            ? {
+                skills: offeredSkills(applyProbeUserSkills, draft.slashCommands),
+              }
+            : {}),
+          ...(!missingInstallation && nextPendingWorkspaces !== undefined
+            ? { workspaceSnapshots: nextPendingWorkspaces }
+            : {}),
           ...(initialized !== undefined
             ? {
                 supportsTextGeneration:
@@ -631,6 +683,20 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
+    if (next.authRevision === before.authRevision) {
+      if (missingInstallation || timedOut) {
+        discoveredUserSkills = undefined;
+        if (options.onUserSkillsInvalidated) {
+          yield* options.onUserSkillsInvalidated;
+        }
+      } else if (
+        initialized?.userSkills !== undefined &&
+        (initialized.userSkillsGeneration ?? lastUserSkillsGeneration) >= lastUserSkillsGeneration
+      ) {
+        lastUserSkillsGeneration = initialized.userSkillsGeneration ?? lastUserSkillsGeneration;
+        discoveredUserSkills = initialized.userSkills;
+      }
+    }
     // A republish normally ends the read. If the account switched during the health
     // check, the discarded windows belong to the old account and we need a new read.
     const discarded =
@@ -758,7 +824,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                     cwd,
                     checkedAt: updatedAt,
                     slashCommands: commands,
-                    skills: skills ? offeredSkills(skills, commands) : (workspace?.skills ?? []),
+                    skills: skills
+                      ? offeredSkills(skills, commands)
+                      : discoveredUserSkills !== undefined
+                        ? offeredSkills(discoveredUserSkills, commands)
+                        : (workspace?.skills ?? []),
                     ...(skills ? {} : { slashCommandsPending: true }),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
@@ -843,6 +913,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         draft: {
           ...state.draft,
           slashCommands,
+          ...(discoveredUserSkills !== undefined
+            ? { skills: offeredSkills(discoveredUserSkills, slashCommands) }
+            : {}),
           ...(cwd
             ? {
                 workspaceSnapshots: [
@@ -853,8 +926,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                     slashCommands,
                     skills: skills
                       ? offeredSkills(skills, slashCommands)
-                      : (state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)
-                          ?.skills ?? []),
+                      : discoveredUserSkills !== undefined
+                        ? offeredSkills(discoveredUserSkills, slashCommands)
+                        : (state.draft.workspaceSnapshots?.find((entry) => entry.cwd === cwd)
+                            ?.skills ?? []),
                     ...(skills ? {} : { slashCommandsPending: true }),
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
@@ -901,9 +976,82 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       Effect.forkIn(scope),
     );
     discoveredSkills.clear();
+    discoveredUserSkills = undefined;
     workspaceCommands.clear();
     thinkingLevels.clear();
     defaultModelSlug = undefined;
+  });
+
+  const onUserSkills = Effect.fn("AntigravityProvider.onUserSkills")(function* (
+    skills: ReadonlyArray<ServerProviderSkill>,
+    generation?: number,
+  ) {
+    if (!settings.enabled) return;
+    if (generation !== undefined && generation < lastUserSkillsGeneration) return;
+    const current = yield* SubscriptionRef.get(metadata);
+    if (current.draft.auth.status === "unauthenticated" || !current.draft.installed) return;
+    if (generation !== undefined) {
+      lastUserSkillsGeneration = generation;
+    }
+    discoveredUserSkills = skills;
+    yield* SubscriptionRef.updateSome(metadata, (state) => {
+      if (state.draft.auth.status === "unauthenticated" || !state.draft.installed) {
+        return Option.none();
+      }
+      const nextSkills = offeredSkills(skills, state.draft.slashCommands);
+      const nextWorkspaceSnapshots = syncPendingWorkspaceSkills(
+        state.draft.workspaceSnapshots,
+        skills,
+      );
+      if (
+        Equal.equals(state.draft.skills, nextSkills) &&
+        nextWorkspaceSnapshots === state.draft.workspaceSnapshots
+      ) {
+        return Option.none();
+      }
+      return Option.some({
+        ...state,
+        draft: {
+          ...state.draft,
+          skills: nextSkills,
+          ...(nextWorkspaceSnapshots === undefined
+            ? {}
+            : { workspaceSnapshots: nextWorkspaceSnapshots }),
+        },
+      });
+    });
+  });
+
+  const onUserSkillsCleared = Effect.fn("AntigravityProvider.onUserSkillsCleared")(function* (
+    generation?: number,
+  ) {
+    if (generation !== undefined && generation < lastUserSkillsGeneration) return;
+    if (generation !== undefined) {
+      lastUserSkillsGeneration = generation;
+    }
+    discoveredUserSkills = undefined;
+    yield* SubscriptionRef.updateSome(metadata, (state) => {
+      const nextWorkspaceSnapshots = syncPendingWorkspaceSkills(
+        state.draft.workspaceSnapshots,
+        undefined,
+      );
+      if (
+        state.draft.skills.length === 0 &&
+        nextWorkspaceSnapshots === state.draft.workspaceSnapshots
+      ) {
+        return Option.none();
+      }
+      return Option.some({
+        ...state,
+        draft: {
+          ...state.draft,
+          skills: [],
+          ...(nextWorkspaceSnapshots === undefined
+            ? {}
+            : { workspaceSnapshots: nextWorkspaceSnapshots }),
+        },
+      });
+    });
   });
 
   const snapshotForCwd = Effect.fn("AntigravityProvider.snapshotForCwd")(function* (
@@ -960,9 +1108,16 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,
+    onUserSkills,
+    onUserSkillsCleared,
     // The new sign-in may be another account. Clear and republish its limits so a failed read
     // cannot fall back to them; the session start then reads the new account's limits.
     onSignedIn: resetUsage.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          discoveredUserSkills = undefined;
+        }),
+      ),
       Effect.andThen(
         SubscriptionRef.update(metadata, (state) => {
           const { usageLimits: _previousAccount, ...draft } = state.draft;

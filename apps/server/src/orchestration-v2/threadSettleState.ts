@@ -174,17 +174,26 @@ export const inspectThreadSettleBlocker = Effect.fn("orchestrationV2.inspectThre
               Effect.orElseSucceed(() => undefined),
             )
         : records.runs.at(-1);
-    const queuedMessages =
-      queuedRuns.length === 0
-        ? new Map<MessageId, OrchestrationV2ConversationMessage>()
-        : yield* projectionStore
-            .getMessagesById(
-              threadId,
-              queuedRuns.map((run) => run.userMessageId),
-            )
-            .pipe(
-              Effect.orElseSucceed(() => new Map<MessageId, OrchestrationV2ConversationMessage>()),
-            );
+    let queuedMessages: ReadonlyMap<MessageId, OrchestrationV2ConversationMessage> = new Map();
+    if (queuedRuns.length > 0) {
+      const messagesExit = yield* Effect.exit(
+        projectionStore.getMessagesById(
+          threadId,
+          queuedRuns.map((run) => run.userMessageId),
+        ),
+      );
+      if (Exit.isFailure(messagesExit)) {
+        if (Cause.hasInterruptsOnly(messagesExit.cause)) {
+          return yield* Effect.interrupt;
+        }
+        yield* Effect.logWarning("could not inspect queued messages for thread settlement", {
+          threadId,
+          cause: messagesExit.cause,
+        });
+        return { kind: "blocked", reason: "unknown" };
+      }
+      queuedMessages = messagesExit.value;
+    }
     const state = evaluateThreadSettleState({
       runs: records.runs,
       latestStartedRun,

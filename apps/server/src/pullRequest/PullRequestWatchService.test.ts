@@ -1,15 +1,19 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  botLaneThreadIdFor,
   CommandId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
+  ServerSettingsError,
   SourceControlProviderKind,
   ThreadId,
   TurnItemId,
@@ -38,12 +42,14 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -157,6 +163,8 @@ interface HarnessOptions {
   readonly checkoutProject?: OrchestrationProjectShell;
   readonly extraProjects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly thread?: OrchestrationV2AppThread;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly registerCodexAdapter?: boolean;
   readonly readFailure?: PullRequestProviderError;
   readonly readState?: PullRequestSummary["state"];
   readonly readChecksState?: PullRequestSummary["checksState"];
@@ -166,6 +174,9 @@ interface HarnessOptions {
   readonly detailEntered?: Deferred.Deferred<void>;
   readonly detailRelease?: Deferred.Deferred<void>;
   readonly mergeActionSummary?: ProviderChangeRequestSummary;
+  readonly onMergeAction?: (context: {
+    readonly getThread: () => Effect.Effect<OrchestrationV2ThreadShell | null>;
+  }) => Effect.Effect<void, PullRequestProviderError>;
   readonly snoozedUntil?: string;
   readonly onSummaryCwd?: (cwd: string) => void;
   readonly onDetailCwd?: (cwd: string) => void;
@@ -186,6 +197,8 @@ interface HarnessOptions {
   readonly beforeDispatch?: ((command: OrchestrationCommand) => Effect.Effect<void>) | undefined;
   readonly onDispatchResult?: (result: Orchestrator.OrchestratorV2DispatchResult) => void;
   readonly withThreadManagement?: boolean;
+  readonly failSettingsReadRef?: Ref.Ref<boolean> | undefined;
+  readonly onSettingsRead?: (() => Effect.Effect<void>) | undefined;
   readonly threadShellGate?:
     | {
         readonly match: (threadId: ThreadId, shell: OrchestrationV2ThreadShell | null) => boolean;
@@ -204,18 +217,68 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(++draws));
 
   const databaseLayer = SqlitePersistence.layerMemory;
+  const baseServerSettingsLayer = ServerSettings.layerTest(options.settings);
+  const serverSettingsLayer =
+    options.failSettingsReadRef === undefined
+      ? baseServerSettingsLayer
+      : Layer.effect(
+          ServerSettings.ServerSettingsService,
+          Effect.gen(function* () {
+            const base = yield* ServerSettings.ServerSettingsService;
+            const failRef = options.failSettingsReadRef!;
+            return ServerSettings.ServerSettingsService.of({
+              ...base,
+              getSettings: (options.onSettingsRead?.() ?? Effect.void).pipe(
+                Effect.andThen(Ref.get(failRef)),
+                Effect.flatMap((shouldFail) =>
+                  shouldFail
+                    ? Effect.fail(
+                        new ServerSettingsError({
+                          settingsPath: "/tmp/test-settings.json",
+                          operation: "read-file",
+                          detail: "Transient settings read failure.",
+                        }),
+                      )
+                    : base.getSettings,
+                ),
+              ),
+            });
+          }),
+        ).pipe(Layer.provide(baseServerSettingsLayer));
+  const codexStubAdapter = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("no provider session expected"),
+  };
   const baseRuntimeLayer = ProviderReplayHarness.layerWithRegistry(
     { name: "pr-watch-service" },
-    ProviderAdapterRegistry.layerFromAdapters([]),
-  ).pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(databaseLayer));
+    ProviderAdapterRegistry.layerFromAdapters(
+      options.registerCodexAdapter === true
+        ? ([codexStubAdapter] as unknown as Parameters<
+            typeof ProviderAdapterRegistry.layerFromAdapters
+          >[0])
+        : [],
+    ),
+    {
+      serverSettingsLayer,
+      ...(options.registerCodexAdapter === true ? { runEffectWorker: false } : {}),
+    },
+  ).pipe(
+    Layer.provideMerge(serverSettingsLayer),
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provide(databaseLayer),
+  );
   const projectionLayer = ProjectionStore.layer.pipe(Layer.provide(databaseLayer));
   const runtimeLayer = Layer.mergeAll(baseRuntimeLayer, projectionLayer);
 
   const runtimeContext = yield* Layer.build(runtimeLayer);
   const engine = Context.get(runtimeContext, Orchestrator.OrchestratorV2);
-  const projectionStore = Context.get(runtimeContext, ProjectionStore.ProjectionStoreV2);
   const executor = Context.get(runtimeContext, ThreadCommandExecutor.ThreadCommandExecutor);
   const eventSink = Context.get(runtimeContext, EventSink.EventSinkV2);
+  const projectionStore = Context.get(runtimeContext, ProjectionStore.ProjectionStoreV2);
+  const serverSettings = Context.get(runtimeContext, ServerSettings.ServerSettingsService);
   const seededThread =
     options.snoozedUntil === undefined
       ? thread
@@ -372,6 +435,11 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           }),
         runAction: (input) =>
           Ref.update(mergeActions, (existing) => [...existing, input]).pipe(
+            Effect.andThen(
+              options.onMergeAction?.({
+                getThread: () => engine.getThreadShell(thread.id).pipe(Effect.orDie),
+              }) ?? Effect.void,
+            ),
             Effect.as(options.mergeActionSummary),
           ),
       }),
@@ -415,9 +483,13 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
     mergeActions,
     engine,
     executor,
+    serverSettings,
+    streamDomainEvents: engine.streamDomainEvents,
     dispatch: (command: OrchestrationCommand) => engine.dispatch(command),
     writeEvents: (events: ReadonlyArray<OrchestrationV2DomainEvent>) => eventSink.write({ events }),
     getThread: (threadId: ThreadId = THREAD_ID) => engine.getThreadShell(threadId),
+    getProjection: (threadId: ThreadId = THREAD_ID) =>
+      projectionStore.getThreadProjection(threadId),
     setWatching: (
       watching: boolean,
       target: PullRequestTarget,
@@ -1168,9 +1240,9 @@ describe("PullRequestWatchService", () => {
               }),
             },
           ]);
-          for (const [threadId, commandId] of [
-            [sourceThreadId, "seed-source-watch"],
-            [botThreadId, "seed-bot-watch"],
+          for (const [threadId, commandId, until] of [
+            [sourceThreadId, "seed-source-watch", undefined],
+            [botThreadId, "seed-bot-watch", "merged"],
           ] as const) {
             yield* harness.dispatch({
               type: "thread.pull-request.watch",
@@ -1180,6 +1252,7 @@ describe("PullRequestWatchService", () => {
               repository: "t3tools/t3code",
               number: 7,
               watching: true,
+              ...(until === undefined ? {} : { until }),
               link,
             });
           }
@@ -1259,9 +1332,9 @@ describe("PullRequestWatchService", () => {
               }),
             },
           ]);
-          for (const [threadId, commandId] of [
-            [sourceThreadId, "seed-source-watch"],
-            [botThreadId, "seed-bot-watch"],
+          for (const [threadId, commandId, until] of [
+            [sourceThreadId, "seed-source-watch", undefined],
+            [botThreadId, "seed-bot-watch", "merged"],
           ] as const) {
             yield* harness.dispatch({
               type: "thread.pull-request.watch",
@@ -1271,6 +1344,7 @@ describe("PullRequestWatchService", () => {
               repository: "t3tools/t3code",
               number: 7,
               watching: true,
+              ...(until === undefined ? {} : { until }),
               link,
             });
           }
@@ -1344,9 +1418,9 @@ describe("PullRequestWatchService", () => {
               }),
             },
           ]);
-          for (const [threadId, commandId] of [
-            [sourceThreadId, "seed-source-watch"],
-            [botThreadId, "seed-bot-watch"],
+          for (const [threadId, commandId, until] of [
+            [sourceThreadId, "seed-source-watch", undefined],
+            [botThreadId, "seed-bot-watch", "merged"],
           ] as const) {
             yield* harness.dispatch({
               type: "thread.pull-request.watch",
@@ -1356,6 +1430,7 @@ describe("PullRequestWatchService", () => {
               repository: "t3tools/t3code",
               number: 7,
               watching: true,
+              ...(until === undefined ? {} : { until }),
               link,
             });
           }
@@ -1857,15 +1932,50 @@ describe("PullRequestWatchService", () => {
               checksPending: false,
             },
           };
+          let watchDuringMerge: ThreadPullRequestLink["watch"] | "not-checked" = "not-checked";
           const queuedHarness = yield* makeHarness({
             withThreadManagement: true,
             thread: makeThread([watchedLink]),
             detailChecks: [{ name: "ci", status: "success", description: null, url: null }],
+            onMergeAction: ({ getThread }) =>
+              Effect.gen(function* () {
+                const current = yield* getThread();
+                watchDuringMerge = current?.pullRequests?.[0]?.watch;
+              }),
           });
+          const activeRunId = RunId.make("run:auto-merge-queued:active");
           const queuedMessageId = MessageId.make("msg:auto-merge-queued:1");
           const queuedRunId = RunId.make("run:auto-merge-queued:1");
           const queuedNodeId = NodeId.make("node:auto-merge-queued:1");
           yield* queuedHarness.writeEvents([
+            {
+              id: EventId.make("evt:auto-merge-queued:active-run"),
+              type: "run.created",
+              threadId: THREAD_ID,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: {
+                id: activeRunId,
+                threadId: THREAD_ID,
+                ordinal: 1,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                providerThreadId: null,
+                userMessageId: MessageId.make("msg:auto-merge-queued:active"),
+                rootNodeId: NodeId.make("node:auto-merge-queued:active"),
+                activeAttemptId: null,
+                status: "running",
+                queuePosition: null,
+                requestedAt: NOW,
+                startedAt: NOW,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
             {
               id: EventId.make("evt:auto-merge-queued:msg"),
               type: "message.updated",
@@ -1896,7 +2006,7 @@ describe("PullRequestWatchService", () => {
               payload: {
                 id: queuedRunId,
                 threadId: THREAD_ID,
-                ordinal: 1,
+                ordinal: 2,
                 providerInstanceId: ProviderInstanceId.make("codex"),
                 modelSelection: {
                   instanceId: ProviderInstanceId.make("codex"),
@@ -1917,6 +2027,7 @@ describe("PullRequestWatchService", () => {
             },
           ]);
           const queuedResult = yield* queuedHarness.setAutoMergeSettle({ enabled: true });
+          expect(watchDuringMerge).toBeUndefined();
           expect(queuedResult).toMatchObject({
             status: "merged",
             number: 12,
@@ -1927,6 +2038,28 @@ describe("PullRequestWatchService", () => {
           const afterQueued = yield* queuedHarness.getThread();
           expect(afterQueued?.settledOverride).not.toBe("settled");
           expect(afterQueued?.pullRequests?.[0]?.watch).toBeUndefined();
+
+          const failedMergeHarness = yield* makeHarness({
+            withThreadManagement: true,
+            thread: makeThread([watchedLink]),
+            detailChecks: [{ name: "ci", status: "success", description: null, url: null }],
+            onMergeAction: () =>
+              Effect.fail(
+                new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "merge",
+                  reason: "failed",
+                  detail: "Branch protection rejected merge",
+                }),
+              ),
+          });
+          const failedMergeResult = yield* Effect.result(
+            failedMergeHarness.setAutoMergeSettle({ enabled: true }),
+          );
+          expect(failedMergeResult._tag).toBe("Failure");
+          const afterFailedMerge = yield* failedMergeHarness.getThread();
+          expect(afterFailedMerge?.pullRequests?.[0]?.watch).toBeDefined();
+          expect(afterFailedMerge?.pullRequests?.[0]?.watch?.headSha).toBe("deadbeef01");
 
           const approvalHarness = yield* makeHarness({
             withThreadManagement: true,
@@ -3014,6 +3147,900 @@ describe("PullRequestWatchService", () => {
           expect(persisted?.watch).toBeUndefined();
           expect(persisted?.endedWatch).toEqual(cancelledWatch);
           expect(persisted?.autoMergeOutcome).toEqual(outcome);
+        }),
+      ),
+  );
+
+  it.effect(
+    "requireActiveWatchOnThreadId keeps the source watch when the required thread only holds a short-lived checks watch",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sourceThreadId = THREAD_ID;
+          const ownerThreadId = ThreadId.make("thread-owner-checks-only");
+          const link = {
+            url: "https://github.com/t3tools/t3code/pull/7",
+            source: "manual" as const,
+          };
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+          });
+          yield* harness.writeEvents([
+            {
+              id: EventId.make(`event:seed:${ownerThreadId}`),
+              type: "thread.created",
+              threadId: ownerThreadId,
+              occurredAt: NOW,
+              payload: makeThread([makeLink(7, { headBranch: "feature" })], {
+                id: ownerThreadId,
+                lineage: {
+                  rootThreadId: ownerThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              }),
+            },
+          ]);
+          for (const [threadId, commandId] of [
+            [sourceThreadId, "seed-source-watch"],
+            [ownerThreadId, "seed-owner-short-watch"],
+          ] as const) {
+            yield* harness.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(commandId),
+              threadId,
+              host: "github.com",
+              repository: "t3tools/t3code",
+              number: 7,
+              watching: true,
+              link,
+            });
+          }
+          const sourceBefore = (yield* harness.getThread(sourceThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(sourceBefore).toBeDefined();
+
+          const result = yield* harness.setWatching(
+            false,
+            { repository: "t3tools/t3code", number: 7 },
+            {
+              threadId: sourceThreadId,
+              expectedWatchStartedAt: sourceBefore!.startedAt,
+              expectedWatchRequestedAt: sourceBefore!.requestedAt ?? sourceBefore!.startedAt,
+              skipIfAutoMerge: true,
+              requireActiveWatchOnThreadId: ownerThreadId,
+            },
+          );
+          expect(result).toMatchObject({ number: 7, watching: true, wasWatching: true });
+          const sourceAfter = (yield* harness.getThread(sourceThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          );
+          expect(sourceAfter?.watch).toBeDefined();
+        }),
+      ),
+  );
+
+  it.effect(
+    "Orchestrator clears and suppresses a bot:lane monitor pull-request wake when botAutoRemediate turns off on idle and queued paths",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const targetThreadId = ThreadId.make("thread-supervised-target");
+          const laneThreadId = botLaneThreadIdFor(targetThreadId);
+          const botThreadId = ThreadId.make("thread-bot-router");
+          const harness = yield* makeHarness({
+            thread: makeThread([], { id: targetThreadId }),
+            registerCodexAdapter: true,
+            settings: {
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+          });
+          yield* harness.writeEvents([
+            {
+              id: EventId.make(`event:seed:${laneThreadId}`),
+              type: "thread.created",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: makeThread([makeLink(7, { headBranch: "feature" })], {
+                id: laneThreadId,
+                lineage: {
+                  rootThreadId: laneThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              }),
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("seed-lane-watch"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/7",
+              source: "manual",
+            },
+          });
+          const activeWatch = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(activeWatch?.until).toBe("merged");
+
+          // 1. Dynamic permission downgrade before idle PR wake: watch is cleared and no run is dispatched.
+          yield* harness.serverSettings.updateSettings({ botAutoRemediate: false });
+          yield* harness.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: CommandId.make("lane-pr-wake-after-disable"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            startedAt: activeWatch!.startedAt,
+            watch: { ...activeWatch!, wakes: 1 },
+            wake: {
+              messageId: MessageId.make("pr-wake-idle-blocked"),
+              text: "PR #7 checks failed.",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "failed",
+                summary: "PR #7 checks failed.",
+              },
+            },
+          });
+          const laneAfterIdleBlock = yield* harness.getThread(laneThreadId);
+          expect(
+            laneAfterIdleBlock?.pullRequests?.find((candidate) => candidate.number === 7)?.watch,
+          ).toBeUndefined();
+          expect(laneAfterIdleBlock?.latestRunId).toBeNull();
+
+          // 2. Queued PR wake while lane is busy, then botAutoRemediate turns off before active run ends: queued wake is cancelled.
+          yield* harness.serverSettings.updateSettings({ botAutoRemediate: true });
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("reseed-lane-watch"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/7",
+              source: "manual",
+            },
+          });
+          const reseededWatch = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(reseededWatch?.until).toBe("merged");
+
+          const activeRunId = RunId.make("run-lane-active");
+          const activeProviderThreadId = ProviderThreadId.make("provider-thread-lane-active");
+          const activeRunPayload = {
+            id: activeRunId,
+            threadId: laneThreadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            providerThreadId: activeProviderThreadId,
+            userMessageId: MessageId.make("msg-lane-active"),
+            rootNodeId: NodeId.make("node-lane-active"),
+            activeAttemptId: null,
+            status: "running" as const,
+            queuePosition: null,
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-active-provider-thread"),
+              type: "provider-thread.updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                id: activeProviderThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerSessionId: null,
+                appThreadId: laneThreadId,
+                ownerNodeId: NodeId.make("node-lane-active"),
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("event:lane-active-run"),
+              type: "run.created",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: activeRunPayload,
+            },
+          ]);
+
+          // While botAutoRemediate is true and lane is busy, monitor wake is queued.
+          yield* harness.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: CommandId.make("lane-pr-wake-queued"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            startedAt: reseededWatch!.startedAt,
+            watch: { ...reseededWatch!, wakes: 1 },
+            wake: {
+              messageId: MessageId.make("pr-wake-queued-blocked"),
+              text: "PR #7 has new comments.",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "completed",
+                summary: "PR #7 has new comments.",
+              },
+            },
+          });
+          const queuedBeforeDisable = yield* harness.getProjection(laneThreadId);
+          expect(
+            queuedBeforeDisable.runs.filter((candidate) => candidate.status === "queued"),
+          ).toHaveLength(1);
+
+          // User disables botAutoRemediate while the wake is queued; completing the active run cancels the stale queued wake instead of running it.
+          yield* harness.serverSettings.updateSettings({ botAutoRemediate: false });
+          const cancelledWakeFiber = yield* harness.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === laneThreadId &&
+                event.payload.id !== activeRunId &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-active-run-completed"),
+              type: "run.updated",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: {
+                ...activeRunPayload,
+                status: "completed",
+                completedAt: NOW,
+              },
+            },
+          ]);
+          const cancelledWake = yield* Fiber.join(cancelledWakeFiber);
+          expect(cancelledWake._tag).toBe("Some");
+          const afterComplete = yield* harness.getProjection(laneThreadId);
+          expect(
+            afterComplete.runs.filter((candidate) => candidate.status === "queued"),
+          ).toHaveLength(0);
+          expect(
+            afterComplete.runs.filter((candidate) => candidate.status === "cancelled"),
+          ).toHaveLength(1);
+          expect(
+            afterComplete.runs
+              .filter((candidate) => candidate.status === "completed")
+              .map((candidate) => candidate.id),
+          ).toEqual([activeRunId]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "requireActiveWatchOnThreadId keeps the source watch when a required lane loses supervision permission while the stop is queued",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sourceThreadId = THREAD_ID;
+          const laneThreadId = botLaneThreadIdFor(sourceThreadId);
+          const botThreadId = ThreadId.make("thread-bot-router");
+          const link = {
+            url: "https://github.com/t3tools/t3code/pull/7",
+            source: "manual" as const,
+          };
+          const gateStarted = yield* Deferred.make<void>();
+          const gateRelease = yield* Deferred.make<void>();
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+            settings: {
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+            dispatchGate: {
+              match: (command) =>
+                command.type === "thread.pull-request.watch" &&
+                command.threadId === sourceThreadId &&
+                command.watching === false,
+              started: gateStarted,
+              release: gateRelease,
+            },
+          });
+          yield* harness.writeEvents([
+            {
+              id: EventId.make(`event:seed:${laneThreadId}`),
+              type: "thread.created",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: makeThread([makeLink(7, { headBranch: "feature" })], {
+                id: laneThreadId,
+                lineage: {
+                  rootThreadId: laneThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              }),
+            },
+          ]);
+          for (const [threadId, commandId, until] of [
+            [sourceThreadId, "seed-source-watch", undefined],
+            [laneThreadId, "seed-lane-watch", "merged"],
+          ] as const) {
+            yield* harness.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(commandId),
+              threadId,
+              host: "github.com",
+              repository: "t3tools/t3code",
+              number: 7,
+              watching: true,
+              ...(until === undefined ? {} : { until }),
+              link,
+            });
+          }
+          const sourceBefore = (yield* harness.getThread(sourceThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(sourceBefore).toBeDefined();
+
+          const stopFiber = yield* Effect.forkChild(
+            harness.setWatching(
+              false,
+              { repository: "t3tools/t3code", number: 7 },
+              {
+                threadId: sourceThreadId,
+                expectedWatchStartedAt: sourceBefore!.startedAt,
+                expectedWatchRequestedAt: sourceBefore!.requestedAt ?? sourceBefore!.startedAt,
+                skipIfAutoMerge: true,
+                requireActiveWatchOnThreadId: laneThreadId,
+              },
+            ),
+          );
+          yield* Deferred.await(gateStarted);
+
+          // Revoke lane auto-remediate permission while the cross-thread stop is waiting to acquire locks.
+          yield* harness.serverSettings.updateSettings({ botAutoRemediate: false });
+          yield* Deferred.succeed(gateRelease, undefined);
+
+          const result = yield* Fiber.join(stopFiber);
+          expect(result).toMatchObject({ number: 7, watching: true, wasWatching: true });
+          const sourceAfter = (yield* harness.getThread(sourceThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          );
+          expect(sourceAfter?.watch?.startedAt).toBe(sourceBefore!.startedAt);
+        }),
+      ),
+  );
+
+  it.effect(
+    "preserves a supervision lane watch and queued monitor wake when settings read fails transiently",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const targetThreadId = THREAD_ID;
+          const laneThreadId = botLaneThreadIdFor(targetThreadId);
+          const botThreadId = ThreadId.make("thread-bot-router");
+          const failSettingsReadRef = yield* Ref.make(false);
+          const settingsReadAttempts = yield* Queue.unbounded<void>();
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+            registerCodexAdapter: true,
+            failSettingsReadRef,
+            onSettingsRead: () => Queue.offer(settingsReadAttempts, undefined).pipe(Effect.asVoid),
+            settings: {
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+          });
+          yield* harness.writeEvents([
+            {
+              id: EventId.make(`event:seed:${laneThreadId}`),
+              type: "thread.created",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: makeThread([makeLink(7, { headBranch: "feature" })], {
+                id: laneThreadId,
+                lineage: {
+                  rootThreadId: laneThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              }),
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("seed-lane-watch-transient"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/7",
+              source: "manual",
+            },
+          });
+          const seededWatch = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(seededWatch).toBeDefined();
+
+          // 1. Idle lane sync during transient settings failure rejects for retry and keeps the watch active (never persists endedWatch).
+          yield* Ref.set(failSettingsReadRef, true);
+          const failedSync = yield* harness
+            .dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("lane-pr-wake-transient-error"),
+              threadId: laneThreadId,
+              host: "github.com",
+              repository: "t3tools/t3code",
+              number: 7,
+              startedAt: seededWatch!.startedAt,
+              watch: { ...seededWatch!, wakes: 1 },
+              wake: {
+                messageId: MessageId.make("pr-wake-transient-error"),
+                text: "PR #7 has failing checks.",
+                notification: {
+                  source: { kind: "monitor" },
+                  outcome: "completed",
+                  summary: "PR #7 has failing checks.",
+                },
+              },
+            })
+            .pipe(Effect.result);
+          expect(failedSync._tag).toBe("Failure");
+          const laneAfterTransientError = yield* harness.getThread(laneThreadId);
+          const prAfterTransientError = laneAfterTransientError?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          );
+          expect(prAfterTransientError?.watch?.startedAt).toBe(seededWatch!.startedAt);
+          expect(prAfterTransientError?.endedWatch).toBeUndefined();
+
+          // 2. Queued monitor wake during transient settings failure stays queued (neither cancelled nor started)
+          // and drains automatically via the scheduled retry once settings reads recover.
+          yield* Ref.set(failSettingsReadRef, false);
+          const activeRunId = RunId.make("run-lane-transient-active");
+          const activeProviderThreadId = ProviderThreadId.make("provider-thread-lane-transient");
+          const activeRunPayload = {
+            id: activeRunId,
+            threadId: laneThreadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            providerThreadId: activeProviderThreadId,
+            userMessageId: MessageId.make("msg-lane-transient-active"),
+            rootNodeId: NodeId.make("node-lane-transient-active"),
+            activeAttemptId: null,
+            status: "running" as const,
+            queuePosition: null,
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-transient-provider-thread"),
+              type: "provider-thread.updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                id: activeProviderThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerSessionId: null,
+                appThreadId: laneThreadId,
+                ownerNodeId: NodeId.make("node-lane-transient-active"),
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("event:lane-transient-active-run"),
+              type: "run.created",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: activeRunPayload,
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: CommandId.make("lane-pr-wake-queued-transient"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            startedAt: seededWatch!.startedAt,
+            watch: null,
+            wake: {
+              messageId: MessageId.make("pr-wake-queued-transient"),
+              text: "PR #7 merged.",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "completed",
+                summary: "PR #7 merged.",
+              },
+            },
+          });
+          yield* Queue.takeAll(settingsReadAttempts);
+          yield* Ref.set(failSettingsReadRef, true);
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-transient-active-run-completed"),
+              type: "run.updated",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: {
+                ...activeRunPayload,
+                status: "completed",
+                completedAt: NOW,
+              },
+            },
+          ]);
+          // Wait for startNextQueuedRun's initial permission check to observe the failure and schedule retry #1.
+          yield* Queue.take(settingsReadAttempts);
+          yield* Effect.yieldNow;
+          const afterTransientComplete = yield* harness.getProjection(laneThreadId);
+          expect(
+            afterTransientComplete.runs.filter((candidate) => candidate.status === "queued"),
+          ).toHaveLength(1);
+          expect(
+            afterTransientComplete.runs.filter((candidate) => candidate.status === "cancelled"),
+          ).toHaveLength(0);
+          expect(
+            afterTransientComplete.runs.filter((candidate) => candidate.status === "starting"),
+          ).toHaveLength(0);
+
+          // Retry #1 at +1s still hits the transient failure -> wake remains queued and backs off to 2s.
+          yield* TestClock.adjust("1 second");
+          yield* Queue.take(settingsReadAttempts);
+          yield* Effect.yieldNow;
+          const afterFirstRetry = yield* harness.getProjection(laneThreadId);
+          expect(
+            afterFirstRetry.runs.filter((candidate) => candidate.status === "queued"),
+          ).toHaveLength(1);
+          expect(
+            afterFirstRetry.runs.filter((candidate) => candidate.status === "cancelled"),
+          ).toHaveLength(0);
+
+          // Once settings reads recover, retry #2 at +2s starts the terminal wake even though the watch already ended.
+          yield* Ref.set(failSettingsReadRef, false);
+          const startedWakeFiber = yield* harness.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === laneThreadId &&
+                event.payload.id !== activeRunId &&
+                event.payload.status === "starting",
+            ),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          const startedWake = yield* Fiber.join(startedWakeFiber);
+          expect(startedWake._tag).toBe("Some");
+        }),
+      ),
+  );
+
+  it.effect(
+    "preserves a snoozed supervision lane watch on in-flight non-autoMerge sync and keeps queued terminal wakes uncancelled under usage_limit snooze",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const targetThreadId = THREAD_ID;
+          const laneThreadId = botLaneThreadIdFor(targetThreadId);
+          const botThreadId = ThreadId.make("thread-bot-router");
+          const snoozedUntil = DateTime.makeUnsafe(DateTime.toEpochMillis(NOW) + 600_000);
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+            registerCodexAdapter: true,
+            settings: {
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+          });
+          yield* harness.writeEvents([
+            {
+              id: EventId.make(`event:seed:${laneThreadId}`),
+              type: "thread.created",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: makeThread([makeLink(7, { headBranch: "feature" })], {
+                id: laneThreadId,
+                lineage: {
+                  rootThreadId: laneThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              }),
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("seed-snoozed-lane-watch"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/7",
+              source: "manual",
+            },
+          });
+          const seededWatch = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          )?.watch;
+          expect(seededWatch?.until).toBe("merged");
+
+          // Snooze the lane (e.g. temporary usage_limit recovery or manual snooze).
+          const laneBeforeSnooze = (yield* harness.getProjection(laneThreadId)).thread;
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:snooze-lane"),
+              type: "thread.metadata-updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                ...laneBeforeSnooze,
+                snoozedUntil,
+              },
+            },
+          ]);
+
+          // 1. In-flight non-autoMerge monitor sync while snoozed fails for retry and preserves the active watch (no endedWatch).
+          const deferredSync = yield* harness
+            .dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("lane-pr-wake-while-snoozed"),
+              threadId: laneThreadId,
+              host: "github.com",
+              repository: "t3tools/t3code",
+              number: 7,
+              startedAt: seededWatch!.startedAt,
+              watch: { ...seededWatch!, wakes: 1 },
+              wake: {
+                messageId: MessageId.make("pr-wake-while-snoozed"),
+                text: "PR #7 has failing checks.",
+                notification: {
+                  source: { kind: "monitor" },
+                  outcome: "completed",
+                  summary: "PR #7 has failing checks.",
+                },
+              },
+            })
+            .pipe(Effect.result);
+          expect(deferredSync._tag).toBe("Failure");
+          const prAfterSnoozedSync = (yield* harness.getThread(laneThreadId))?.pullRequests?.find(
+            (candidate) => candidate.number === 7,
+          );
+          expect(prAfterSnoozedSync?.watch?.startedAt).toBe(seededWatch!.startedAt);
+          expect(prAfterSnoozedSync?.endedWatch).toBeUndefined();
+
+          // 2. A terminal PR wake queued before usage_limit snooze must NOT be cancelled when queue promotion runs while snoozed.
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:unsnooze-lane-for-queue"),
+              type: "thread.metadata-updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                ...(yield* harness.getProjection(laneThreadId)).thread,
+                snoozedUntil: null,
+              },
+            },
+          ]);
+          const activeRunId = RunId.make("run-lane-limit-active");
+          const activeProviderThreadId = ProviderThreadId.make("provider-thread-lane-limit");
+          const activeRunPayload = {
+            id: activeRunId,
+            threadId: laneThreadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            providerThreadId: activeProviderThreadId,
+            userMessageId: MessageId.make("msg-lane-limit-active"),
+            rootNodeId: NodeId.make("node-lane-limit-active"),
+            activeAttemptId: null,
+            status: "running" as const,
+            queuePosition: null,
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-limit-provider-thread"),
+              type: "provider-thread.updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                id: activeProviderThreadId,
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerSessionId: null,
+                appThreadId: laneThreadId,
+                ownerNodeId: NodeId.make("node-lane-limit-active"),
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("event:lane-limit-active-run"),
+              type: "run.created",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: activeRunPayload,
+            },
+          ]);
+          yield* harness.dispatch({
+            type: "thread.pull-request-watch.sync",
+            commandId: CommandId.make("lane-pr-wake-queued-before-limit"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            startedAt: seededWatch!.startedAt,
+            watch: null,
+            wake: {
+              messageId: MessageId.make("pr-wake-queued-before-limit"),
+              text: "PR #7 merged.",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "completed",
+                summary: "PR #7 merged.",
+              },
+            },
+          });
+          // Run 1 fails with usage_limit and the lane gets snoozed until resetAt; queue promotion holds Run 2 without cancelling it.
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("event:lane-limit-snooze"),
+              type: "thread.metadata-updated",
+              threadId: laneThreadId,
+              occurredAt: NOW,
+              payload: {
+                ...(yield* harness.getProjection(laneThreadId)).thread,
+                snoozedUntil,
+              },
+            },
+            {
+              id: EventId.make("event:lane-limit-failure-item"),
+              type: "turn-item.updated",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              nodeId: NodeId.make("node-lane-limit-active"),
+              occurredAt: NOW,
+              payload: {
+                id: TurnItemId.make("item-lane-limit-failure"),
+                threadId: laneThreadId,
+                runId: activeRunId,
+                nodeId: NodeId.make("node-lane-limit-active"),
+                providerThreadId: activeProviderThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                type: "error",
+                title: "Usage limit reached",
+                failure: {
+                  class: "usage_limit",
+                  code: "usageLimitExceeded",
+                  message: "Usage limit reached",
+                  retryable: true,
+                  resetAt: DateTime.formatIso(snoozedUntil),
+                },
+                status: "failed",
+                startedAt: NOW,
+                completedAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("event:lane-limit-active-run-failed"),
+              type: "run.updated",
+              threadId: laneThreadId,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: {
+                ...activeRunPayload,
+                status: "failed",
+                completedAt: NOW,
+              },
+            },
+          ]);
+          // Trigger an unrelated PR watch mutation on the lane while snoozed (which invokes startNextQueuedRun).
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("lane-other-pr-watch-while-snoozed"),
+            threadId: laneThreadId,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 8,
+            watching: true,
+            until: "merged",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/8",
+              source: "manual",
+            },
+          });
+          const projectionWhileSnoozed = yield* harness.getProjection(laneThreadId);
+          expect(
+            projectionWhileSnoozed.runs.filter((candidate) => candidate.status === "queued"),
+          ).toHaveLength(1);
+          expect(
+            projectionWhileSnoozed.runs.filter((candidate) => candidate.status === "cancelled"),
+          ).toHaveLength(0);
         }),
       ),
   );

@@ -437,20 +437,11 @@ export function BotRouteScreen({
           }),
         );
       }}
-      onOpenMemory={(targetEnvironmentId) => setMemoryTargetEnvId(targetEnvironmentId)}
-      onOpenSettings={(targetEnvironmentId) => handleOpenSettings(targetEnvironmentId)}
       onOpenSupervision={(targetEnvironmentId, targetBotName) => {
         navigation.dispatch(
           StackActions.push("BotSupervision", {
             environmentId: targetEnvironmentId,
             botName: targetBotName,
-          }),
-        );
-      }}
-      onOpenWechat={(targetEnvironmentId) => {
-        navigation.dispatch(
-          StackActions.push("SettingsSharingAccess", {
-            environmentId: targetEnvironmentId,
           }),
         );
       }}
