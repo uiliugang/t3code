@@ -1840,7 +1840,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           }) =>
             value.environment?.environmentId === undefined ||
             value.environment.environmentId === environmentId;
-          const needsInitialConfig = Option.isNone(current.data) && session.transport !== "noise";
+          const needsInitialConfig =
+            !isOpening || (Option.isNone(current.data) && session.transport !== "noise");
           let config = Option.none<Awaited<Effect.Success<RpcSession["initialConfig"]>>>();
           if (needsInitialConfig) {
             const configResult = yield* Effect.result(session.initialConfig);
