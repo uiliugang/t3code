@@ -5,6 +5,7 @@ import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connect
 import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { threadCommandErrorMessage } from "../../state/thread-composer-error";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -1250,7 +1251,10 @@ function ThreadRouteContent(
         if (isBackgroundWorkRefusal(error)) {
           setActivity({ thread: routeThreadIdentity, kind: "background" });
         }
-        Dialog.alert(gt`Could not resume thread`, errorDisplayMessage(error, m) ?? gt`Try again.`);
+        Dialog.alert(
+          gt`Could not resume thread`,
+          threadCommandErrorMessage(error, m) ?? gt`Try again.`,
+        );
       }
       return;
     }

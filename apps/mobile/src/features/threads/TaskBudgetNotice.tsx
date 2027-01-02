@@ -5,6 +5,8 @@ import {
   type ThreadId,
   type TaskBudgetSnapshot,
   taskBudgetMetrics,
+  taskBudgetValue,
+  type TaskBudgetMetric,
 } from "@t3tools/contracts";
 import {
   budgetLabels,
@@ -14,11 +16,13 @@ import {
   parseBudgetFields,
 } from "@t3tools/client-runtime/task-budget";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { clearExhaustedBudgetError } from "../../state/thread-composer-error";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -37,25 +41,43 @@ export function TaskBudgetNotice({
       ? orchestrationEnvironment.taskBudgets({ environmentId, input: threadId ? { threadId } : {} })
       : null,
   );
-  const notices = data?.filter(
-    (budget) =>
-      budget.status !== "open" ||
-      budget.exhausted.length ||
-      budget.warning.length ||
-      (threadId &&
-        taskBudgetMetrics.some((metric) => {
-          const limit = { ...budget.defaults, ...budget.overrides }[metric];
-          const used = metric === "minutes" ? budget.used.seconds / 60 : budget.used[metric];
-          return limit != null && used > 0 && used >= limit;
-        })),
-  );
+  const notices = data?.flatMap((budget) => {
+    const metrics = [...budget.exhausted, ...budget.warning];
+    // Natural completion suppresses alerts. Keep the spent limit editable in its thread.
+    if (threadId && budget.status === "open" && !metrics.length) {
+      const limits = { ...budget.defaults, ...budget.overrides };
+      for (const metric of taskBudgetMetrics) {
+        const used = taskBudgetValue(budget.used, metric);
+        const limit = limits[metric];
+        if (limit != null && used > 0 && used >= limit) metrics.push(metric);
+      }
+    }
+    return budget.status !== "open" || metrics.length ? [{ budget, metrics }] : [];
+  });
+  // Extensions may restore admission only after outstanding requests finish.
+  const recovered =
+    threadId !== undefined &&
+    !error &&
+    data?.some((budget) => {
+      if (budget.status !== "open") return false;
+      const limits = { ...budget.defaults, ...budget.overrides };
+      return (["minutes", "tokens", "usd"] as const).every((metric) => {
+        const limit = limits[metric];
+        return limit == null || taskBudgetValue(budget.used, metric) < limit;
+      });
+    });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Retire the persisted outbox error when the server subscription confirms recovery, including changes made on another client.
+  useEffect(() => {
+    if (threadId && recovered) clearExhaustedBudgetError(scopedThreadKey(environmentId, threadId));
+  }, [environmentId, threadId, recovered]);
   if (!notices?.length) return null;
   return (
     <ScrollView nestedScrollEnabled className="max-h-48 shrink px-3">
-      {notices.map((budget) => (
+      {notices.map(({ budget, metrics }) => (
         <TaskBudgetActions
           key={budget.threadId}
           budget={budget}
+          visibleMetrics={metrics}
           environmentId={environmentId}
           enabled={server?.settings.taskBudgetsEnabled === true}
           offline={!!error}
@@ -68,11 +90,13 @@ export function TaskBudgetNotice({
 function TaskBudgetActions({
   environmentId,
   budget,
+  visibleMetrics,
   enabled,
   offline,
 }: {
   environmentId: EnvironmentId;
   budget: TaskBudgetSnapshot;
+  visibleMetrics: readonly TaskBudgetMetric[];
   enabled: boolean;
   offline: boolean;
 }) {
@@ -96,12 +120,13 @@ function TaskBudgetActions({
       input: { threadId: budget.threadId, revision: budget.revision, action },
     });
     setBusy(false);
-    if (result._tag === "Failure")
+    if (result._tag === "Failure") {
       Dialog.alert(
         gt`Budget changed or could not be saved. Check the latest limits and try again.`,
       );
+    }
   };
-  const metrics = expanded ? taskBudgetMetrics : [...budget.exhausted, ...budget.warning];
+  const metrics = expanded ? taskBudgetMetrics : visibleMetrics;
   return (
     <View className="gap-1 rounded-xl border border-border bg-subtle p-2">
       <Button
