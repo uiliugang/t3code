@@ -50,6 +50,7 @@ import {
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import {
+  readAntigravityTurnUsage,
   watchAntigravityPromptOutcome,
   watchAntigravityRunningOutputMetrics,
 } from "../../provider/acp/AntigravityTurnOutcome.ts";
@@ -106,6 +107,7 @@ export type AntigravityAdapterRuntimeInput = Omit<
 > & {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
+  readonly profileMcpCsrfToken?: string;
 };
 
 // A child transcript can still encode the thinking level in the model ID.
@@ -221,6 +223,8 @@ export function makeAntigravityAcpAdapterFlavor(
               "log",
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
+      const newCsrfToken =
+        profileDirectory === undefined ? undefined : yield* options.random.uuidV4();
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
       const runtime = yield* options
@@ -229,12 +233,14 @@ export function makeAntigravityAcpAdapterFlavor(
           options.makeRuntime({
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
+            ...(newCsrfToken === undefined ? {} : { profileMcpCsrfToken: newCsrfToken }),
             clientFileReads: true,
             sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
             eagerMcpServers: ["t3-code"],
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
+      const profileMcpCsrfToken = newCsrfToken;
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
@@ -298,6 +304,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 const ready = yield* waitForAntigravityProfileMcpServers(
                   profileDirectory,
                   profileMcpLogFile,
+                  profileMcpCsrfToken,
                 ).pipe(
                   Effect.provideService(FileSystem.FileSystem, options.fileSystem),
                   Effect.provideService(Path.Path, options.path),
@@ -547,6 +554,7 @@ export function makeAntigravityAcpAdapterFlavor(
           },
           watchRunningOutputTokens: (sessionId) =>
             watchAntigravityRunningOutputMetrics(profileDirectory, sessionId),
+          readTurnUsage: readAntigravityTurnUsage,
           subagentsOutlivingPrompt: Effect.fn("AntigravityAdapter.subagentsOutlivingPrompt")(
             function* ({
               sessionId,

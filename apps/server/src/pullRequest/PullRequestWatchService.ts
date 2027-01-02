@@ -452,6 +452,9 @@ const make = Effect.gen(function* () {
           ...(watching && checksPendingAtStart !== undefined
             ? { checksPending: checksPendingAtStart }
             : {}),
+          ...(watching && !wasWatching && checksPendingAtStart === undefined
+            ? { checksUnknown: true }
+            : {}),
           ...(isConditionalStop && input.expectedWatchStartedAt !== undefined
             ? { expectedWatchStartedAt: input.expectedWatchStartedAt }
             : {}),

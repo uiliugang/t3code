@@ -261,6 +261,9 @@ import Migration0241 from "./Migrations/241_VerificationOptimization.ts";
 import Migration0242 from "./Migrations/242_VerificationBlindReview.ts";
 import Migration0243 from "./Migrations/243_VerificationParallelTracks.ts";
 import Migration0244 from "./Migrations/244_CoordinationBoards.ts";
+import Migration0245 from "./Migrations/245_SubagentThreadIndex.ts";
+import Migration0246 from "./Migrations/246_RunInstanceExecutionOrder.ts";
+import Migration0247 from "./Migrations/247_FewerTurnItemIndexes.ts";
 
 const verificationRunsMigration = [230, "VerificationRuns", Migration0230] as const;
 const personalPromptsMigration = [232, "PersonalPrompts", Migration0232] as const;
@@ -513,6 +516,9 @@ const migrationEntries = [
   [242, "VerificationBlindReview", Migration0242],
   [243, "VerificationParallelTracks", Migration0243],
   [244, "CoordinationBoards", Migration0244],
+  [245, "SubagentThreadIndex", Migration0245],
+  [246, "RunInstanceExecutionOrder", Migration0246],
+  [247, "FewerTurnItemIndexes", Migration0247],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

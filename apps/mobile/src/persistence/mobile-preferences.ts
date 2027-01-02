@@ -191,6 +191,7 @@ export interface Preferences {
   readonly diffFilesCollapsed?: boolean;
   readonly diffColorScheme?: "red-green" | "blue-orange";
   readonly usageLimitsShowUsed?: boolean;
+  readonly usageLimitsShowOtherModels?: boolean;
   readonly mathRenderingEnabled?: boolean;
   readonly apkAutoUpdateEnabled?: boolean;
   readonly allowT3ConnectWithoutE2ee?: boolean;
@@ -342,6 +343,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     diffFilesCollapsed?: boolean;
     diffColorScheme?: NonNullable<Preferences["diffColorScheme"]>;
     usageLimitsShowUsed?: boolean;
+    usageLimitsShowOtherModels?: boolean;
     mathRenderingEnabled?: boolean;
     apkAutoUpdateEnabled?: boolean;
     allowT3ConnectWithoutE2ee?: boolean;
@@ -517,6 +519,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.diffColorScheme = parsed.diffColorScheme;
   if (typeof parsed.usageLimitsShowUsed === "boolean")
     preferences.usageLimitsShowUsed = parsed.usageLimitsShowUsed;
+  if (typeof parsed.usageLimitsShowOtherModels === "boolean")
+    preferences.usageLimitsShowOtherModels = parsed.usageLimitsShowOtherModels;
   if (typeof parsed.mathRenderingEnabled === "boolean")
     preferences.mathRenderingEnabled = parsed.mathRenderingEnabled;
   if (typeof parsed.apkAutoUpdateEnabled === "boolean") {

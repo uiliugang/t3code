@@ -558,6 +558,7 @@
   "06eaa31e4413f4f0": "Open parent thread",
   "06ec0d8964fa64d8": [["name"], ": ", ["remaining"], "% left"],
   "06fc34ffaa476b64": "notification sound alert completion input approval desktop",
+  "9323375520089c56": "mobile push notification delay quiet mute read active desk away",
   "07002b88ac8fb6b8": "Emerald",
   "070330891adff2ed": [["message"], ": ", ["detail"]],
   "0708395b968a9c69": "Codex runtime",
@@ -10846,6 +10847,8 @@
   "8093a166374c3111": "Panel animations",
   "809440738e384f2e": "The browser's cookie database could not be read.",
   "809a44f7d19a7a67": "Manage usage",
+  "587680cf8c576047": ["More actions for ", ["label"]],
+  "9ed5508f0bc1e2fa": "Other models",
   "11fa5e584de01eaf": "Manage providers & usage sources",
   "809ad4bcb44ffae0": "Rewrite guide",
   "809d0e3585ae77f9": "Subagent threads cannot start side chats.",
@@ -11440,6 +11443,8 @@
     " - Merged"
   ],
   "883cb1fd1467ce6f": "Usage",
+  "3ec291a05872d6fc": "Hold phone alerts while you're at your computer",
+  "cfeaffbcbdad649a": "A finished turn waits up to two minutes, and reading it first skips the alert. Approvals, questions and failures alert right away.",
   "883d489d2c10e9c0": ["Accepted for ", ["machine"]],
   "8848060105e09176": [
     "This deletes the API key stored on ",

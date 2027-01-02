@@ -229,6 +229,7 @@ function curatedCauseMessages(cause: unknown): {
       case "CodexGoalObjectiveTooLongError":
       case "CodexAppServerUnresponsiveError":
       case "CodexAppServerRetiredError":
+      case "CodexStoppedCompactionError":
       case "ProviderSetupError":
       case "ProviderAdapterThreadInUseError":
       case "ProviderCompactionUnsupportedError":
