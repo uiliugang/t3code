@@ -132,7 +132,7 @@ import {
   ThreadSearchPullRequestNumber,
 } from "../ThreadStatusIndicators";
 import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
-import { useThreadShell } from "../../state/entities";
+import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ProjectLabel } from "../ProjectLabel";
 import { TagGlyph, tagColorChipClassName } from "../TagGlyph";
@@ -162,7 +162,10 @@ import {
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { SidebarThreadTimeline } from "./SidebarThreadTimeline";
+import { resolveHoverCardRepositories } from "./threadRunTimeline";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -303,6 +306,7 @@ function SidebarThreadTooltip({
   project,
   projectIconFallbacks,
   projectDisplayName,
+  repositories = [],
   environmentLabel,
   environmentMachine,
   providerEntry,
@@ -313,11 +317,13 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  dwellFetch = true,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   projectDisplayName: string | null;
+  repositories?: ReadonlyArray<string>;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   providerEntry: SidebarProviderEntry | null;
@@ -331,19 +337,36 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  dwellFetch?: boolean;
 }) {
   const t = useUiTranslation();
+  const timelineSettingEnabled = useClientSettings((settings) => settings.sidebarHoverCardTimeline);
+  const serverConfigs = useServerConfigs();
+  const supportsRunTimeline =
+    serverConfigs.get(thread.environmentId)?.environment?.capabilities?.threadRunTimeline === true;
+  const showTimeline =
+    timelineSettingEnabled &&
+    supportsRunTimeline &&
+    Boolean(thread.createdAt || thread.latestRun || thread.source.latestRunId);
+  const threadScopeKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
+  const worktreeLabel = worktreePath ? formatWorktreePathForDisplay(worktreePath) : null;
+  const showWorktreePath =
+    worktreeLabel !== null &&
+    !repositories.some((repo) => repo.toLowerCase() === worktreeLabel.toLowerCase());
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const m = useMessages();
+  const repositoryText = repositories.join(", ");
+  const hasIdentityRow = Boolean(projectDisplayName || repositoryText);
   return (
     <>
       <ThreadHoverCard
         title={thread.title}
+        className={showTimeline ? "min-w-72" : undefined}
         footer={
           supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
@@ -356,55 +379,93 @@ function SidebarThreadTooltip({
           ) : null
         }
       >
-        {projectDisplayName ? (
-          <div className="flex min-w-0 items-center gap-2">
-            {project ? (
-              <ProjectFavicon
-                project={project}
-                fallbackProjects={projectIconFallbacks}
-                className="size-3 shrink-0"
-              />
+        {hasIdentityRow ? (
+          <div
+            data-testid="sidebar-hover-project-repos"
+            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+          >
+            {projectDisplayName ? (
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                {project ? (
+                  <ProjectFavicon
+                    project={project}
+                    fallbackProjects={projectIconFallbacks}
+                    className="size-3 shrink-0"
+                  />
+                ) : null}
+                <ProjectLabel
+                  name={projectDisplayName}
+                  project={project ?? undefined}
+                  className="text-foreground/80"
+                />
+              </span>
             ) : null}
-            <ProjectLabel
-              name={projectDisplayName}
-              project={project ?? undefined}
-              className="text-foreground/75"
-            />
+            {projectDisplayName && repositoryText ? (
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+            ) : null}
+            {repositoryText ? (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-muted-foreground">
+                <FolderGit2Icon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+                <span data-privacy="project" className="min-w-0 break-all text-foreground/70">
+                  {repositoryText}
+                </span>
+              </span>
+            ) : null}
           </div>
         ) : null}
-        {environmentLabel ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <EnvironmentMachineIcon
-              kind={environmentMachine}
-              className="size-3 shrink-0 stroke-muted-foreground"
-            />
-            <div
-              data-privacy="project"
-              className="min-w-0 truncate text-foreground/75"
-              dir={textDirection(environmentLabel)}
-            >
-              {environmentLabel}
-            </div>
+        {environmentLabel || thread.branch ? (
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-foreground/75">
+            {environmentLabel ? (
+              <span
+                className={cn(
+                  "inline-flex min-w-0 shrink items-center gap-1.5",
+                  thread.branch && "max-w-[55%]",
+                )}
+              >
+                <EnvironmentMachineIcon
+                  kind={environmentMachine}
+                  className="size-3 shrink-0 stroke-muted-foreground"
+                />
+                <span
+                  data-privacy="project"
+                  className="min-w-0 truncate"
+                  dir={textDirection(environmentLabel)}
+                >
+                  {environmentLabel}
+                </span>
+              </span>
+            ) : null}
+            {environmentLabel && thread.branch ? (
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+            ) : null}
+            {thread.branch ? (
+              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                <GitBranchIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+                <MiddleTruncate
+                  data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
+                  value={thread.branch}
+                  className="flex"
+                />
+              </span>
+            ) : null}
           </div>
         ) : null}
-        {thread.branch ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <MiddleTruncate
-              data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
-              value={thread.branch}
-              className="flex"
-            />
-          </div>
-        ) : null}
-        {worktreePath ? (
+        {showWorktreePath && worktreeLabel ? (
           <div className="flex min-w-0 items-center gap-2">
             <FolderGit2Icon className="size-3 shrink-0 stroke-muted-foreground" />
-            <MiddleTruncate
-              data-privacy="project"
-              value={formatWorktreePathForDisplay(worktreePath)}
-              className="flex"
-            />
+            <MiddleTruncate data-privacy="project" value={worktreeLabel} className="flex" />
+          </div>
+        ) : null}
+        {previousProviderNames.length > 0 ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate text-foreground/75">
+              {t("Handed off from")} {previousProviderNames.join(", ")}
+            </div>
           </div>
         ) : null}
         <SidebarThreadHostPressureLine environmentId={thread.environmentId} threadId={thread.id} />
@@ -416,8 +477,8 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        {driverKind ? (
-          <div className="flex min-w-0 items-center gap-2">
+        {!showTimeline && driverKind ? (
+          <div data-testid="sidebar-hover-basic-model" className="flex min-w-0 items-center gap-2">
             <ProviderInstanceIcon
               driverKind={driverKind}
               displayName={
@@ -435,15 +496,6 @@ function SidebarThreadTooltip({
               {showInstanceBadge && providerEntry
                 ? `${modelLabel} · ${providerEntry.displayName}`
                 : modelLabel}
-            </div>
-          </div>
-        ) : null}
-        {previousProviderNames.length > 0 ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <div className="min-w-0 truncate text-foreground/75">
-              {t("Handed off from")}
-              {previousProviderNames.join(", ")}
             </div>
           </div>
         ) : null}
@@ -472,6 +524,14 @@ function SidebarThreadTooltip({
                 : t("Error occurred")}
             </div>
           </div>
+        ) : null}
+        {showTimeline ? (
+          <SidebarThreadTimeline
+            key={threadScopeKey}
+            thread={thread}
+            providerEntryByInstanceId={providerEntryByInstanceId}
+            dwellFetch={dwellFetch}
+          />
         ) : null}
       </ThreadHoverCard>
     </>
@@ -1060,12 +1120,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : formatModelSlugName(thread.modelSelection.model);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
+  const hoverCardRepositories = resolveHoverCardRepositories({
+    thread: checkoutThread,
+    project: props.project,
+  });
   const detailsTooltip = (
     <SidebarThreadTooltip
+      key={threadKey}
       thread={checkoutThread}
       project={props.project}
       projectIconFallbacks={projectIconFallbacks}
       projectDisplayName={props.projectDisplayName}
+      repositories={hoverCardRepositories}
       environmentLabel={props.environmentLabel}
       environmentMachine={props.environmentMachine}
       providerEntry={providerEntry}
@@ -2509,10 +2575,15 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
       <ThreadHoverCardTrigger
         card={
           <SidebarThreadTooltip
+            key={scopedThreadKey(threadRef)}
             thread={checkoutThread}
             project={props.project}
             projectIconFallbacks={projectIconFallbacks}
             projectDisplayName={props.projectDisplayName}
+            repositories={resolveHoverCardRepositories({
+              thread: checkoutThread,
+              project: props.project,
+            })}
             environmentLabel={props.environmentLabel}
             environmentMachine={props.environmentMachine}
             providerEntry={providerEntry}

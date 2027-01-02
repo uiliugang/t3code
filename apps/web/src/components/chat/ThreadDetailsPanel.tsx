@@ -21,7 +21,6 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { RepositoryDetails, RepositorySummary } from "./RepositoryDetails";
 import { BranchIssuesPanel } from "./BranchIssuesPanel";
-import { GroupedBranchIssuesPanel } from "./GroupedBranchIssuesPanel";
 import { BranchIssueAssociationProvider } from "./branchIssueAssociation";
 
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -145,7 +144,6 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
     ? (resolveWorkspaceSummaryBinding(workspace)?.resourceId ?? workspace.resources[0]?.id)
     : undefined;
   const visible = useClientSettings(resolveThreadDetailsVisibility);
-  const issuesPlacement = useClientSettings((settings) => settings.branchIssuesPlacement);
   const showIssues = visible.issues && !(props.draftId && props.envMode === "worktree");
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
@@ -467,23 +465,20 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
           openIn: summary || editorInMachineRow ? null : editor,
           scripts: null,
           branch:
-            !workspace &&
-            (summary ||
-              show.pullRequests ||
-              (props.gitCwd && showIssues && issuesPlacement === "inline")) ? (
+            !workspace && (summary || show.pullRequests || showIssues) ? (
               <>
                 {summary}
                 {show.pullRequests ? (
-                  <>
-                    <ThreadDetailsThreadPrRows
-                      threadRef={activeThreadRef}
-                      project={project}
-                      composerTarget={props.composerDraftTarget}
-                    />
-                    <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} />
-                  </>
+                  <ThreadDetailsThreadPrRows
+                    threadRef={activeThreadRef}
+                    project={project}
+                    composerTarget={props.composerDraftTarget}
+                  />
                 ) : null}
-                {!workspace && props.gitCwd && showIssues && issuesPlacement === "inline" ? (
+                {!(showSummary && show.branch) && showIssues ? (
+                  <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} />
+                ) : null}
+                {!workspace && props.gitCwd && showIssues ? (
                   <div className="space-y-1">
                     <BranchIssuesPanel
                       environmentId={props.environmentId}
@@ -516,6 +511,12 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                   key={`${workspace.id}:${resource.id}`}
                   environmentId={props.environmentId}
                   threadId={props.threadId}
+                  projectId={resource.id === summaryResourceId ? props.projectId : undefined}
+                  issueThreadId={
+                    resource.id === summaryResourceId && props.isServerThread
+                      ? props.threadId
+                      : undefined
+                  }
                   workspace={workspace}
                   resource={resource}
                   openInOptions={{
@@ -534,7 +535,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                   }}
                 />
               ))}
-              {visible.branch ? <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} /> : null}
+              {showIssues ? <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} /> : null}
             </>
           ) : show.repositories ? (
             <ThreadRepositorySections
@@ -594,37 +595,6 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
           <>
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
-              <div className="border-t border-border/60 p-2 empty:hidden">
-                {showIssues && issuesPlacement === "separate" ? (
-                  <GroupedBranchIssuesPanel
-                    key={`${props.environmentId}:${props.threadId}`}
-                    environmentId={props.environmentId}
-                    cwds={
-                      workspace
-                        ? workspace.resources.map((resource) => resource.checkoutRoot)
-                        : props.gitCwd
-                          ? [props.gitCwd]
-                          : []
-                    }
-                    {...(workspace
-                      ? {
-                          repositoryNames: new Map(
-                            workspace.resources.map((resource) => [
-                              resource.checkoutRoot,
-                              workspace.bindings
-                                .filter((binding) => binding.resourceId === resource.id)
-                                .map((binding) => binding.alias)
-                                .join(" / ") || resource.name,
-                            ]),
-                          ),
-                        }
-                      : {})}
-                    currentCwd={props.gitCwd}
-                    projectId={props.projectId}
-                    {...(props.isServerThread ? { threadId: props.threadId } : {})}
-                  />
-                ) : null}
-              </div>
               {thread?.workspaceConfiguration &&
               (workspace !== undefined || threadShell?.runtime?.status !== "preparing") ? (
                 <WorkspaceRecoveryControl

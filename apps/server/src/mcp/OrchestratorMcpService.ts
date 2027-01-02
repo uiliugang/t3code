@@ -8,6 +8,7 @@ import {
 import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
+  BoardId,
   CommandId,
   type DelegatedTaskContextForkRequest,
   type DelegatedTaskContextSource,
@@ -124,6 +125,7 @@ import {
 } from "@t3tools/shared/usageLimits";
 import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
@@ -184,6 +186,7 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as CoordinationBoardService from "../orchestration-v2/board/CoordinationBoardService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -412,6 +415,23 @@ const isMultiRootWorkspace = (
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
 }
+
+const boardFailure = (error: { readonly code: string; readonly message: string }) =>
+  failure(
+    error.code === "forbidden"
+      ? "capability_denied"
+      : error.code === "persistence" || error.code === "wake_failed"
+        ? "orchestration_error"
+        : "invalid_request",
+    error.message,
+  );
+
+const coordinationBoardPrompt = (input: {
+  readonly boardId: string;
+  readonly hostEnvironmentId: string;
+  readonly handle: string;
+}) =>
+  `Coordination Board: boardId="${input.boardId}", hostEnvironmentId="${input.hostEnvironmentId}", your handle=@${input.handle}.\nLoad the board tools with tool_search("board") (board_read, board_post). Read with board_read and post short #seq handoffs with board_post using explicit @handle mentions (never @all), passing boardId (and hostEnvironmentId when the board host is not your environment). End your turn after posting to sleep at 0 tokens.`;
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
   if (!isThreadManagementError(error)) return failure("orchestration_error", errorMessage(error));
@@ -2102,6 +2122,10 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const coordinationBoard = yield* Effect.serviceOption(
+    CoordinationBoardService.CoordinationBoardService,
+  );
+  const boardDelegateLocks = yield* KeyedLock.make<string>();
   const tagService = yield* Effect.serviceOption(TagService.TagService);
   const botMemory = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -4815,19 +4839,37 @@ const make = Effect.gen(function* () {
         `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
       );
       const decisionKey = `delegate:${scope.requestNamespace}\0${key}`;
+      const boardRequest = input.board;
+      if (boardRequest !== undefined && Option.isNone(coordinationBoard)) {
+        return yield* failure(
+          "orchestration_error",
+          "Coordination boards are unavailable on this server, so delegate_task cannot register a board member.",
+        );
+      }
+      let preparedBoardId: BoardId | undefined;
+      let boardRegistered = false;
+      let createdLocalTaskId: NodeId | undefined;
+      let remoteRoutePinned = false;
+      let remoteDispatchMayHaveSent = false;
 
       type DispatchedDelegation =
         | {
             readonly kind: "remote";
             readonly taskId: NodeId;
             readonly initialRunStatus?: OrchestrationV2RunStatus | null | undefined;
+            readonly remoteChild?:
+              | {
+                  readonly environmentId: EnvironmentId;
+                  readonly threadId: ThreadId;
+                  readonly label: string;
+                }
+              | undefined;
           }
         | {
             readonly kind: "local";
             readonly taskId: NodeId;
+            readonly childThreadId: ThreadId | null;
           };
-
-      let createdLocalTaskId: NodeId | undefined;
 
       const resolveDelegatedContext = Effect.fn("OrchestratorMcpService.resolveDelegatedContext")(
         function* (
@@ -4899,6 +4941,9 @@ const make = Effect.gen(function* () {
               kind: "remote" as const,
               taskId: existingRemoteTask.id,
               initialRunStatus: undefined,
+              ...(existingRemoteTask.remoteChild === undefined
+                ? {}
+                : { remoteChild: existingRemoteTask.remoteChild }),
             };
           }
 
@@ -4915,6 +4960,36 @@ const make = Effect.gen(function* () {
               "Delegated tasks require an active run owned by this MCP provider session.",
             );
           }
+
+          const ensureBoardPrepared = Effect.fnUntraced(function* () {
+            if (boardRequest === undefined || preparedBoardId !== undefined) return;
+            if (Option.isNone(coordinationBoard)) {
+              return yield* failure(
+                "orchestration_error",
+                "Coordination boards are unavailable on this server.",
+              );
+            }
+            const isIdempotentRetry =
+              input.clientRequestId !== undefined &&
+              ((yield* threadManagement.hasReceipt(commandId)) ||
+                (yield* threadManagement.hasReceipt(remoteCommandId)));
+            const prepared = yield* coordinationBoard.value
+              .setupBoardForDelegation({
+                ownerThreadId: scope.thread.threadId,
+                handle: boardRequest.handle,
+                allowExistingHandle: isIdempotentRetry,
+              })
+              .pipe(Effect.mapError(boardFailure));
+            preparedBoardId = prepared.board.boardId;
+            input = {
+              ...input,
+              task: `${input.task.trimEnd()}\n\n${coordinationBoardPrompt({
+                boardId: prepared.board.boardId,
+                hostEnvironmentId: prepared.board.hostEnvironmentId,
+                handle: boardRequest.handle,
+              })}`,
+            };
+          });
 
           const dispatchRemoteDelegation = Effect.fn(
             "OrchestratorMcpService.dispatchRemoteDelegation",
@@ -5084,10 +5159,12 @@ const make = Effect.gen(function* () {
                       remotePrompt: workspacePrep.remotePrompt,
                     }),
               });
+              remoteRoutePinned = true;
             }
 
             const effectiveTitle = firstLineTitle(params.effectiveInput.title);
-            const { taskId, initialRunStatus } = yield* remoteDelegation.delegate(
+            remoteDispatchMayHaveSent = true;
+            const { taskId, initialRunStatus, remoteChild } = yield* remoteDelegation.delegate(
               scope,
               {
                 ...params.effectiveInput,
@@ -5111,7 +5188,12 @@ const make = Effect.gen(function* () {
                   : { contextSource: remoteContextSource }),
               },
             );
-            return { kind: "remote" as const, taskId, initialRunStatus };
+            return {
+              kind: "remote" as const,
+              taskId,
+              initialRunStatus,
+              ...(remoteChild === undefined ? {} : { remoteChild }),
+            };
           });
 
           const settings = yield* serverSettings.getSettings.pipe(
@@ -5377,6 +5459,10 @@ const make = Effect.gen(function* () {
           } else if (pinnedDecision?.kind === "remote") {
             // Replay a durably pinned post-guard remote request directly to the same peer so a
             // lost reply or restart never re-routes to a different machine or falls back locally.
+            remoteRoutePinned = true;
+            if (input.board !== undefined && pinnedDecision.remotePrompt === undefined) {
+              yield* ensureBoardPrepared();
+            }
             return yield* dispatchRemoteDelegation({
               environmentId: pinnedDecision.environmentId,
               environmentLabel: pinnedDecision.environmentLabel,
@@ -5527,6 +5613,7 @@ const make = Effect.gen(function* () {
               profileRemoteEnvironmentId !== undefined && explicitTargetEnvId === undefined
                 ? undefined
                 : input.target?.projectId;
+            yield* ensureBoardPrepared();
             const remoteExit = yield* Effect.exit(
               dispatchRemoteDelegation({
                 environmentId: effectiveExplicitEnvId,
@@ -5550,12 +5637,12 @@ const make = Effect.gen(function* () {
             }
             const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
               ?.error as OrchestratorMcpFailure | undefined;
-            if (
-              causeError !== undefined &&
-              isDefinitelyNotDispatched(causeError) &&
-              input.clientRequestId !== undefined
-            ) {
-              yield* peerRouteDecisions.clear(decisionKey);
+            if (causeError !== undefined && isDefinitelyNotDispatched(causeError)) {
+              remoteDispatchMayHaveSent = false;
+              if (input.clientRequestId !== undefined) {
+                yield* peerRouteDecisions.clear(decisionKey);
+                remoteRoutePinned = false;
+              }
             }
             if (causeError !== undefined && isDeterministicPreDispatchUnavailable(causeError)) {
               const failedInstanceId =
@@ -5652,6 +5739,7 @@ const make = Effect.gen(function* () {
                 const preResolvedRemoteProjectId = repoMatch?.remoteProjectIdByEnvironment.get(
                   selection.environmentId,
                 );
+                yield* ensureBoardPrepared();
                 const remoteExit = yield* Effect.exit(
                   dispatchRemoteDelegation({
                     environmentId: selection.environmentId,
@@ -5677,12 +5765,12 @@ const make = Effect.gen(function* () {
                 }
                 const causeError = remoteExit.cause.reasons.find((reason) => reason._tag === "Fail")
                   ?.error as OrchestratorMcpFailure | undefined;
-                if (
-                  causeError !== undefined &&
-                  isDefinitelyNotDispatched(causeError) &&
-                  input.clientRequestId !== undefined
-                ) {
-                  yield* peerRouteDecisions.clear(decisionKey);
+                if (causeError !== undefined && isDefinitelyNotDispatched(causeError)) {
+                  remoteDispatchMayHaveSent = false;
+                  if (input.clientRequestId !== undefined) {
+                    yield* peerRouteDecisions.clear(decisionKey);
+                    remoteRoutePinned = false;
+                  }
                 }
                 if (causeError !== undefined && isDeterministicPreDispatchUnavailable(causeError)) {
                   const fellBack = yield* tryLocalFallbackForFailure({
@@ -6104,6 +6192,7 @@ const make = Effect.gen(function* () {
             ? []
             : yield* resolveParentInheritedTagIds(parent.thread);
           // Optional automatic memory handoff when Router Bot delegates a child task in auto mode.
+          yield* ensureBoardPrepared();
           let delegatedTaskText = taskPrompt(input);
           let packedAutoHandoff: {
             readonly memoryIds: ReadonlyArray<BotMemoryId>;
@@ -6221,7 +6310,7 @@ const make = Effect.gen(function* () {
                   ...(isBotCaller(scope) ? { worktreeReuseOrigin: "bot-delegation" as const } : {}),
                 });
               }
-              return { kind: "local" as const, taskId };
+              return { kind: "local" as const, taskId, childThreadId };
             }),
           );
         },
@@ -6234,25 +6323,103 @@ const make = Effect.gen(function* () {
 
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const dispatched = yield* restore(serializedDispatch).pipe(
-            Effect.onInterrupt(() =>
-              createdLocalTaskId !== undefined && input.mode === "wait"
-                ? threadManagement
-                    .dispatch({
-                      type: "delegated_task.wake-policy",
-                      commandId: stableCommandId({
-                        scope,
-                        requestKey: key,
-                        operation: "delegate-task-wake-policy",
+          const dispatchAndRegister = Effect.gen(function* () {
+            const dispatched = yield* restore(serializedDispatch).pipe(
+              Effect.onInterrupt(() =>
+                createdLocalTaskId !== undefined && input.mode === "wait"
+                  ? threadManagement
+                      .dispatch({
+                        type: "delegated_task.wake-policy",
+                        commandId: stableCommandId({
+                          scope,
+                          requestKey: key,
+                          operation: "delegate-task-wake-policy",
+                        }),
+                        parentThreadId: scope.thread.threadId,
+                        taskId: createdLocalTaskId,
+                        completionWake: "always",
+                      })
+                      .pipe(Effect.ignore)
+                  : Effect.void,
+              ),
+            );
+            if (boardRequest !== undefined) {
+              if (Option.isNone(coordinationBoard)) {
+                return yield* failure(
+                  "orchestration_error",
+                  "Coordination boards are unavailable on this server.",
+                );
+              }
+              const records = yield* loadTasks(scope.thread.threadId, [dispatched.taskId]).pipe(
+                Effect.orElseSucceed(() => [] as ReadonlyArray<OrchestrationV2Subagent>),
+              );
+              const task = records.find(
+                (candidate) =>
+                  candidate.id === dispatched.taskId && candidate.origin === "app_owned",
+              );
+              const child:
+                | {
+                    readonly environmentId: EnvironmentId;
+                    readonly threadId: ThreadId;
+                    readonly environmentLabel?: string;
+                  }
+                | undefined =
+                dispatched.kind === "remote"
+                  ? (() => {
+                      const remote = dispatched.remoteChild ?? task?.remoteChild;
+                      return remote === undefined
+                        ? undefined
+                        : {
+                            environmentId: remote.environmentId,
+                            threadId: remote.threadId,
+                            environmentLabel: remote.label,
+                          };
+                    })()
+                  : dispatched.childThreadId !== null
+                    ? {
+                        environmentId: scope.environmentId,
+                        threadId: dispatched.childThreadId,
+                      }
+                    : task?.childThreadId !== null && task?.childThreadId !== undefined
+                      ? { environmentId: scope.environmentId, threadId: task.childThreadId }
+                      : undefined;
+              if (child === undefined) {
+                return yield* failure(
+                  "orchestration_error",
+                  "The delegated task has no child thread to register on the coordination board.",
+                );
+              }
+              const model = task?.model ?? task?.modelSelection?.model;
+              yield* coordinationBoard.value
+                .registerDelegatedMember({
+                  ownerThreadId: scope.thread.threadId,
+                  handle: boardRequest.handle,
+                  ...(boardRequest.role === undefined ? {} : { role: boardRequest.role }),
+                  environmentId: child.environmentId,
+                  threadId: child.threadId,
+                  ...(task === undefined
+                    ? {}
+                    : {
+                        providerInstanceId:
+                          task.modelSelection?.instanceId ?? task.providerInstanceId,
+                        driver: task.driver,
+                        ...(model === undefined ? {} : { model }),
                       }),
-                      parentThreadId: scope.thread.threadId,
-                      taskId: createdLocalTaskId,
-                      completionWake: "always",
-                    })
-                    .pipe(Effect.ignore)
-                : Effect.void,
-            ),
-          );
+                  ...(child.environmentLabel === undefined
+                    ? {}
+                    : { environmentLabel: child.environmentLabel }),
+                })
+                .pipe(Effect.mapError(boardFailure));
+              boardRegistered = true;
+            }
+            return dispatched;
+          });
+          const dispatched = yield* boardRequest === undefined
+            ? dispatchAndRegister
+            : boardDelegateLocks.withLock(
+                `board-delegate:${scope.thread.threadId}:${boardRequest.handle}`,
+                dispatchAndRegister,
+              );
           if (dispatched.kind === "remote") {
             if (input.mode === "wait") {
               yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
@@ -6283,6 +6450,24 @@ const make = Effect.gen(function* () {
           }
           return yield* restore(readTask(scope, dispatched.taskId, false, true));
         }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            const boardId = preparedBoardId;
+            if (boardId === undefined || Option.isNone(coordinationBoard)) return;
+            // Release this call's preparation hold exactly once. Only delete an empty board this
+            // call created when no child or pinned remote route depends on it.
+            yield* coordinationBoard.value
+              .releaseDelegationPreparation(boardId, {
+                discardIfEmpty:
+                  !boardRegistered &&
+                  createdLocalTaskId === undefined &&
+                  !remoteRoutePinned &&
+                  !remoteDispatchMayHaveSent,
+              })
+              .pipe(Effect.ignore);
+          }),
+        ),
       );
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {

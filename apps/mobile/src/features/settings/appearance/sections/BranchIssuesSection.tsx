@@ -21,12 +21,6 @@ export function BranchIssuesSection() {
         onValueChange={(branchIssuesVisible) => void update({ branchIssuesVisible })}
       />
       <SettingsSwitchRow
-        label={t("Separate card")}
-        value={values.branchIssuesSeparate ?? false}
-        disabled={!AsyncResult.isSuccess(preferences)}
-        onValueChange={(branchIssuesSeparate) => void update({ branchIssuesSeparate })}
-      />
-      <SettingsSwitchRow
         label={t("Expand issue descriptions by default")}
         value={values.branchIssuesExpanded ?? false}
         disabled={!AsyncResult.isSuccess(preferences)}

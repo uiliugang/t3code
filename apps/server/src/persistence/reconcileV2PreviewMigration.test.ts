@@ -150,7 +150,8 @@ describe("V2 preview upgrade", () => {
           [241, "VerificationOptimization"],
           [242, "VerificationBlindReview"],
           [243, "VerificationParallelTracks"],
-          [244, "WorktreeReuse"],
+          [244, "CoordinationBoards"],
+          [245, "WorktreeReuse"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -272,6 +273,7 @@ describe("V2 preview upgrade", () => {
             { name: "VerificationOptimization" },
             { name: "VerificationBlindReview" },
             { name: "VerificationParallelTracks" },
+            { name: "CoordinationBoards" },
             { name: "WorktreeReuse" },
           ],
         );
@@ -410,7 +412,8 @@ describe("V2 preview upgrade", () => {
                 [241, "VerificationOptimization"],
                 [242, "VerificationBlindReview"],
                 [243, "VerificationParallelTracks"],
-                [244, "WorktreeReuse"],
+                [244, "CoordinationBoards"],
+                [245, "WorktreeReuse"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -516,7 +519,8 @@ describe("V2 preview upgrade", () => {
                 [241, "VerificationOptimization"],
                 [242, "VerificationBlindReview"],
                 [243, "VerificationParallelTracks"],
-                [244, "WorktreeReuse"],
+                [244, "CoordinationBoards"],
+                [245, "WorktreeReuse"],
               ],
         );
         assert.deepStrictEqual(
@@ -626,6 +630,7 @@ describe("V2 preview upgrade", () => {
             { name: "VerificationOptimization" },
             { name: "VerificationBlindReview" },
             { name: "VerificationParallelTracks" },
+            { name: "CoordinationBoards" },
             { name: "WorktreeReuse" },
           ],
         );
@@ -837,7 +842,8 @@ describe("V2 preview upgrade", () => {
         [241, "VerificationOptimization"],
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
-        [244, "WorktreeReuse"],
+        [244, "CoordinationBoards"],
+        [245, "WorktreeReuse"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1109,7 +1115,8 @@ describe("V2 preview upgrade", () => {
         [241, "VerificationOptimization"],
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
-        [244, "WorktreeReuse"],
+        [244, "CoordinationBoards"],
+        [245, "WorktreeReuse"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

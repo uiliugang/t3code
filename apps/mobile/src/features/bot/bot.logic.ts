@@ -40,7 +40,6 @@ import {
   type ServerSettings,
   type ThreadId,
   type ThreadPullRequestLink,
-  type WechatState,
   type WorkItemSummary,
 } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
@@ -297,79 +296,6 @@ export function buildMobileCrossMachinePendingSummary(input: {
     hasAnyOverview,
     aggregation,
   };
-}
-
-export type MobileWechatStatus =
-  | "paused"
-  | "not-bound"
-  | "connected"
-  | "awaiting-activation"
-  | "offline";
-
-/** What the Bot app bar shows for WeChat: nothing, a pairing entry, or the connection state. */
-export type MobileWechatHeader =
-  | { readonly kind: "hidden" }
-  | { readonly kind: "connect" }
-  | { readonly kind: "status"; readonly status: MobileWechatStatus };
-
-export function mobileWechatHeader(input: {
-  readonly wechatEnabled: boolean;
-  readonly canMutateWechat: boolean;
-  readonly boundToBot: boolean;
-  readonly state:
-    | Pick<WechatState, "botId" | "enabled" | "activated" | "status">
-    | null
-    | undefined;
-}): MobileWechatHeader {
-  if (!input.wechatEnabled || !input.canMutateWechat) return { kind: "hidden" };
-  const state = input.state;
-  if (!state?.botId) return { kind: "connect" };
-  if (!state.enabled) return { kind: "status", status: "paused" };
-  if (!input.boundToBot) return { kind: "status", status: "not-bound" };
-  if (state.status === "connected" && state.activated) {
-    return { kind: "status", status: "connected" };
-  }
-  if (!state.activated) return { kind: "status", status: "awaiting-activation" };
-  return { kind: "status", status: "offline" };
-}
-
-// oxlint-disable-next-line t3code/no-em-dash-copy -- A dash is the conventional empty-value placeholder, not prose.
-const EMPTY_VALUE = "—";
-
-/** Compact token counts for the mobile Router summary: `18.4k / 200k`, or the empty placeholder. */
-export function formatMobileTokenUsage(
-  used: number | null | undefined,
-  total: number | null | undefined,
-): string {
-  const format = (value: number | null | undefined): string => {
-    if (value === null || value === undefined || !Number.isFinite(value) || value < 0)
-      return EMPTY_VALUE;
-    if (value < 1_000) return String(Math.round(value));
-    if (value < 1_000_000) {
-      const scaled = value / 1_000;
-      const text = scaled.toFixed(scaled >= 100 ? 0 : 1);
-      return `${text.endsWith(".0") ? text.slice(0, -2) : text}k`;
-    }
-    const scaled = value / 1_000_000;
-    const text = scaled.toFixed(scaled >= 100 ? 0 : 1);
-    return `${text.endsWith(".0") ? text.slice(0, -2) : text}M`;
-  };
-  if (total === null || total === undefined || total <= 0) {
-    return used === null || used === undefined ? EMPTY_VALUE : format(used);
-  }
-  return `${format(used ?? 0)} / ${format(total)}`;
-}
-
-export function mobileContextUsagePercent(
-  used: number | null | undefined,
-  total: number | null | undefined,
-): number {
-  if (used === null || used === undefined || total === null || total === undefined || total <= 0) {
-    return 0;
-  }
-  const percent = (used / total) * 100;
-  if (!Number.isFinite(percent)) return 0;
-  return Math.min(100, Math.max(0, Math.round(percent)));
 }
 
 /** Compact age for cards and health checks: `45s`, `2m`, `3h`, `4d`. */

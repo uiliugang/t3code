@@ -301,6 +301,9 @@ export function getChangedUnifiedSettingLabels(
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [resolve(msg("Working section"))]
       : []),
+    ...(settings.sidebarHoverCardTimeline !== DEFAULT_UNIFIED_SETTINGS.sidebarHoverCardTimeline
+      ? [resolve(msg("Session agent timeline"))]
+      : []),
     ...(!isDefaultSidebarRowLayout(resolveSidebarRowLayout(settings.sidebarRowLayout))
       ? [resolve(msg("Sidebar thread rows"))]
       : []),

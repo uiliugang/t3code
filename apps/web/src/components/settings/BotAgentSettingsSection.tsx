@@ -91,6 +91,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { BotDetailsItemsRow } from "./BotDetailsItemsRow";
+import { BotMemoryPanel } from "../bot/BotMemoryPanel";
 import { BotPetCreatorDialog } from "./BotPetCreatorDialog";
 import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -1567,6 +1568,14 @@ function BotAgentSettingsSection({
               </div>
             ) : null}
           </div>
+        </SettingsRow>
+
+        <SettingsRow
+          {...searchableSetting("bot-memory")}
+          title={gt({ context: "bot details item: persistent MEMORY.md notes" })`Memory`}
+          description={gt`Manage persistent notes, repository lessons, and preferences remembered by ${{ name: botDisplayName }}.`}
+        >
+          <BotMemoryPanel environmentId={environmentId} />
         </SettingsRow>
 
         <AdvancedSettings

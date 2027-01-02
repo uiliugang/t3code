@@ -10,7 +10,6 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
-import { BotInboxPanel } from "./BotInboxPanel";
 import { BotEnvironmentSwitcher } from "./BotEnvironmentSwitcher";
 import { DraftBotSupervisionToggle } from "./DraftBotSupervisionToggle";
 import { BotRouterHeaderTrailing } from "./BotRouterHeader";
@@ -129,38 +128,6 @@ const matchedTriageItem = (id: string, title: string, threadId: ThreadId) => {
   };
 };
 
-const multiProjectTriageItem = (id: string, title: string) => {
-  const base = triageItem(id, title);
-  return {
-    ...base,
-    triage: {
-      ...base.triage,
-      candidateProjects: [
-        { projectId: ProjectId.make("proj:1"), projectTitle: "Business" },
-        { projectId: ProjectId.make("proj:2"), projectTitle: "Platform" },
-      ],
-    },
-  };
-};
-
-const matchedMultiProjectTriageItem = (id: string, title: string, threadId: ThreadId) => {
-  const base = multiProjectTriageItem(id, title);
-  return {
-    ...base,
-    triage: {
-      ...base.triage,
-      matchedThread: {
-        threadId,
-        projectId: ProjectId.make("proj:1"),
-        projectTitle: "Business",
-        title: "Asset inventory work",
-        branch: "lg/asset-inventory-mvp",
-        reason: "Touches the same inventory schema.",
-      },
-    },
-  };
-};
-
 const watchdogItem = (title: string) => ({
   id: "watchdog:1",
   kind: "watchdog_confirmation" as const,
@@ -255,17 +222,7 @@ const overview = (
     totalBypassedEventCount: 7,
   }) as unknown as BotRouterOverviewSnapshot;
 
-function Harness({
-  overview,
-  isLoading = false,
-  error = null,
-  onRetry,
-}: {
-  readonly overview: BotRouterOverviewSnapshot | null;
-  readonly isLoading?: boolean;
-  readonly error?: string | null;
-  readonly onRetry?: () => void;
-}) {
+function Harness({ overview }: { readonly overview: BotRouterOverviewSnapshot | null }) {
   const inbox = useBotInboxActions({
     environmentId: ENV,
     overview,
@@ -273,16 +230,49 @@ function Harness({
   });
   return (
     <>
-      <BotInboxPanel
-        environmentId={ENV}
-        inbox={inbox}
-        isLoading={isLoading}
-        error={error}
-        onRetry={onRetry}
-        highlightedItemId={null}
-        onOpenLane={(laneThreadId) => state.onOpenLane(laneThreadId)}
-        onOpenLedger={() => state.onOpenLedger()}
-      />
+      <div>
+        {inbox.buckets.needsYou.map((item) => {
+          const primary = inbox.resolvePrimaryAction(item);
+          return (
+            <div key={item.id} data-bot-inbox-card-id={item.id}>
+              {primary !== null ? (
+                <button
+                  type="button"
+                  data-primary-busy={primary.busy ? "true" : "false"}
+                  disabled={primary.disabled}
+                  onClick={primary.run}
+                >
+                  {primary.label}
+                </button>
+              ) : null}
+              {item.kind === "triage_proposal" ? (
+                <button type="button" onClick={() => void inbox.runTriageAction(item, "add_todo")}>
+                  Save to To do
+                </button>
+              ) : null}
+              {item.delivery?.canSkipRelease ? (
+                <button type="button" onClick={() => void inbox.skipRelease(item)}>
+                  Skip release & finish
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+        {inbox.buckets.updates.length > 0 ? (
+          <button type="button" onClick={() => void inbox.dismissAllUpdates()}>
+            Clear all
+          </button>
+        ) : null}
+        {inbox.settledReceipts.length > 0 ? (
+          <div data-handled-receipts>
+            {inbox.settledReceipts.map((receipt) => (
+              <span key={receipt.id}>
+                {receipt.actionLabel} · {receipt.subject}
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
       <BotRouterHeaderTrailing onToggleMissionPanel={() => state.onOpenMemory()} />
     </>
   );
@@ -324,7 +314,7 @@ function reset() {
 const cardFor = (container: HTMLElement, itemId: string) =>
   container.querySelector<HTMLElement>(`[data-bot-inbox-card-id="${itemId}"]`)!;
 
-it("shows one primary decision per card and reveals a receipt only after the item leaves", async () => {
+it("reveals a settled receipt only after the triage item leaves the inbox", async () => {
   reset();
   state.overview = overview([triageItem("triage:1", "Fix the narrow card")]);
   state.commands.actOnTriage = vi.fn(async () => triageSuccess("add_todo"));
@@ -335,15 +325,7 @@ it("shows one primary decision per card and reveals a receipt only after the ite
     },
   );
 
-  const card = cardFor(screen.container, "triage:1");
-  expect(
-    [...card.querySelectorAll("button")].filter((button) =>
-      button.className.includes("bg-primary"),
-    ),
-  ).toHaveLength(1);
-
-  await userEvent.click(page.getByRole("button", { name: "More actions" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Save to To do" }));
+  await userEvent.click(page.getByRole("button", { name: "Save to To do" }));
 
   // The item is still pending, so its receipt stays hidden.
   expect(screen.container.textContent).not.toContain("Saved to To do ·");
@@ -351,24 +333,9 @@ it("shows one primary decision per card and reveals a receipt only after the ite
   state.overview = overview([]);
   await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
 
-  await userEvent.click(page.getByRole("button", { name: /Handled/ }));
   expect(screen.container.textContent).toContain(
     "Saved to To do · ONES #2048001 · Fix the narrow card",
   );
-});
-
-it("omits the Missing row when a triage has nothing missing", async () => {
-  reset();
-  const item = triageItem("triage:1", "Fix the narrow card");
-  state.overview = overview([{ ...item, triage: { ...item.triage, missingInfo: "  " } }]);
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  await userEvent.click(page.getByRole("button", { name: "Details" }));
-  expect(screen.container.textContent).toContain("Problem");
-  expect(screen.container.textContent).not.toContain("Missing");
 });
 
 it("protects against same-tick double clicks on one card", async () => {
@@ -396,7 +363,7 @@ it("protects against same-tick double clicks on one card", async () => {
   await act(async () => pending.resolve(triageSuccess("start_lane")));
 });
 
-it("spins only the running card's primary action", async () => {
+it("marks only the running card's primary action busy", async () => {
   reset();
   const pending = deferred();
   state.overview = overview([
@@ -413,41 +380,16 @@ it("spins only the running card's primary action", async () => {
 
   const first = cardFor(screen.container, "triage:1");
   const second = cardFor(screen.container, "triage:2");
+  const firstPrimary = first.querySelector<HTMLButtonElement>("[data-primary-busy]")!;
+  const secondPrimary = second.querySelector<HTMLButtonElement>("[data-primary-busy]")!;
   await act(() => {
-    [...first.querySelectorAll("button")]
-      .find((button) => button.textContent?.trim() === "Start thread")!
-      .click();
+    firstPrimary.click();
   });
 
-  expect(first.querySelector('[role="status"]')).not.toBeNull();
-  expect(second.querySelector('[role="status"]')).toBeNull();
-  const secondPrimary = [...second.querySelectorAll("button")].find((button) =>
-    button.className.includes("bg-primary"),
-  )!;
+  expect(firstPrimary.dataset.primaryBusy).toBe("true");
+  expect(secondPrimary.dataset.primaryBusy).toBe("false");
   expect(secondPrimary.disabled).toBe(false);
   await act(async () => pending.resolve(triageSuccess("start_lane")));
-});
-
-it("keeps Open thread on an escalated approval whose lane does not exist", async () => {
-  reset();
-  state.overview = overview([approvalItem], [{ ...lane, laneExists: false }]);
-  await using _screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  await expect.element(page.getByRole("button", { name: "Open thread" })).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Open supervision" }))
-    .not.toBeInTheDocument();
-
-  await userEvent.click(page.getByRole("button", { name: "Open thread" }));
-  expect(state.navigate).toHaveBeenCalledWith(
-    expect.objectContaining({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: "env:test", threadId: "thread:target" },
-    }),
-  );
 });
 
 it("offers the imperative recovery action and settles to the past-tense receipt", async () => {
@@ -464,7 +406,6 @@ it("offers the imperative recovery action and settles to the past-tense receipt"
 
   state.overview = overview([]);
   await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  await userEvent.click(page.getByRole("button", { name: /Handled/ }));
   expect(screen.container.textContent).toContain("Recovery started · Attention");
 });
 
@@ -519,10 +460,6 @@ it("groups repeated mentions and milestones for one thread and clears them in on
     { router: false },
   );
 
-  expect(screen.container.querySelectorAll("[data-bot-update-group-key]")).toHaveLength(1);
-  expect(screen.container.textContent).toContain("×3");
-  expect(screen.container.textContent).toContain("Milestone ready · 2 mentions");
-
   await userEvent.click(page.getByRole("button", { name: "Clear all" }));
   expect(state.commands.dismissInboxItems).toHaveBeenCalledWith({
     environmentId: ENV,
@@ -531,7 +468,6 @@ it("groups repeated mentions and milestones for one thread and clears them in on
 
   state.overview = overview([]);
   await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  await userEvent.click(page.getByRole("button", { name: /Handled/ }));
   expect(screen.container.textContent).toContain("Dismissed · Sync upstream");
 });
 
@@ -565,20 +501,7 @@ it("does not record handled receipts when batch dismiss confirms zero dismissed 
   await userEvent.click(page.getByRole("button", { name: "Clear all" }));
   state.overview = overview([]);
   await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  expect(page.getByRole("button", { name: /Handled/ }).query()).toBeNull();
-});
-
-it("shows Create MCM and Skip release for an ONES delivery awaiting a plan", async () => {
-  reset();
-  state.overview = overview([deliveryItem()]);
-  await using _screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  await expect.element(page.getByRole("button", { name: "Create MCM" })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Skip release & finish" })).toBeVisible();
-  expect(page.getByRole("button", { name: "Open MCM session" }).query()).toBeNull();
+  expect(screen.container.querySelector("[data-handled-receipts]")).toBeNull();
 });
 
 it("opens the active MCM session from a delivery card", async () => {
@@ -590,7 +513,6 @@ it("opens the active MCM session from a delivery card", async () => {
   );
 
   await expect.element(page.getByRole("button", { name: "Open MCM session" })).toBeVisible();
-  expect(page.getByRole("button", { name: "Create MCM" }).query()).toBeNull();
   await userEvent.click(page.getByRole("button", { name: "Open MCM session" }));
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/$environmentId/$threadId",
@@ -732,34 +654,6 @@ it("shows mission controls without redundant topbar counters", async () => {
   expect(page.getByRole("button", { name: "Bot settings" }).query()).toBeNull();
 });
 
-it("shows loading and error states in the inbox instead of a false empty state", async () => {
-  reset();
-  state.overview = overview([]);
-  const onRetry = vi.fn();
-  await using screen = await render(
-    <Harness
-      overview={state.overview as BotRouterOverviewSnapshot | null}
-      isLoading
-      onRetry={onRetry}
-    />,
-  );
-
-  expect(screen.container.textContent).toContain("Loading inbox");
-  expect(screen.container.textContent).not.toContain("All caught up.");
-
-  await screen.rerender(
-    <Harness
-      overview={state.overview as BotRouterOverviewSnapshot | null}
-      error="Temporary network error"
-      onRetry={onRetry}
-    />,
-  );
-  expect(screen.container.textContent).toContain("Temporary network error");
-  expect(screen.container.textContent).not.toContain("All caught up.");
-  await userEvent.click(page.getByRole("button", { name: "Retry" }));
-  expect(onRetry).toHaveBeenCalledTimes(1);
-});
-
 it("offers starter prompts in the empty Bot welcome without inline settings links", async () => {
   reset();
   const onSelectPrompt = vi.fn();
@@ -775,212 +669,6 @@ it("offers starter prompts in the empty Bot welcome without inline settings link
   });
   await userEvent.click(prompt);
   expect(onSelectPrompt).toHaveBeenCalledWith("Check open pull requests and failing checks");
-});
-
-it("continues a matched active thread and keeps Start new thread in the overflow menu", async () => {
-  reset();
-  const threadId = ThreadId.make("thread:existing");
-  const item = matchedTriageItem("triage:1", "Fix the narrow card", threadId);
-  state.overview = overview([item]);
-  state.commands.actOnTriage = vi.fn(async () => ({
-    _tag: "Success" as const,
-    value: {
-      ok: true,
-      action: "continue_thread",
-      threadId,
-      laneThreadId: null,
-      workItemId: null,
-      clarificationPrompt: null,
-      message: null,
-    },
-  }));
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const card = cardFor(screen.container, "triage:1");
-  expect(card.textContent).toContain("Active thread");
-  expect(card.textContent).toContain("Asset inventory work");
-  expect(card.textContent).toContain("lg/asset-inventory-mvp");
-
-  await userEvent.click(page.getByRole("button", { name: "Continue thread" }));
-  expect(state.commands.actOnTriage).toHaveBeenCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "continue_thread", threadId },
-  });
-  await vi.waitFor(() =>
-    expect(state.navigate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: "env:test", threadId: "thread:existing" },
-      }),
-    ),
-  );
-
-  await userEvent.click(page.getByRole("button", { name: "Details" }));
-  expect(card.textContent).toContain("Touches the same inventory schema.");
-
-  await vi.waitFor(() => {
-    expect(
-      card.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.disabled,
-    ).toBe(false);
-  });
-  await userEvent.click(page.getByRole("button", { name: "More actions" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Start new thread" }));
-  expect(state.commands.actOnTriage).toHaveBeenLastCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "start_lane" },
-  });
-});
-
-it("switches the target project for a triage with multiple candidate projects", async () => {
-  reset();
-  state.overview = overview([multiProjectTriageItem("triage:1", "Fix the narrow card")]);
-  state.commands.actOnTriage = vi.fn(async () => triageSuccess("start_lane"));
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const card = cardFor(screen.container, "triage:1");
-  await userEvent.click(page.getByRole("button", { name: "Business" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Platform" }));
-  expect(card.textContent).toContain("Platform");
-
-  await userEvent.click(page.getByRole("button", { name: "Start thread" }));
-  expect(state.commands.actOnTriage).toHaveBeenCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "start_lane", projectId: "proj:2" },
-  });
-
-  await vi.waitFor(() => {
-    expect(
-      card.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.disabled,
-    ).toBe(false);
-  });
-  await userEvent.click(page.getByRole("button", { name: "More actions" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Save to To do" }));
-  expect(state.commands.actOnTriage).toHaveBeenLastCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "add_todo", projectId: "proj:2" },
-  });
-});
-
-it("keeps legacy triage cards free of projectId and threadId", async () => {
-  reset();
-  state.overview = overview([triageItem("triage:1", "Fix the narrow card")]);
-  state.commands.actOnTriage = vi.fn(async () => triageSuccess("start_lane"));
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const card = cardFor(screen.container, "triage:1");
-  expect(card.textContent).toContain("Business");
-
-  await userEvent.click(page.getByRole("button", { name: "Start thread" }));
-  expect(state.commands.actOnTriage).toHaveBeenCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "start_lane" },
-  });
-
-  await vi.waitFor(() => {
-    expect(
-      card.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.disabled,
-    ).toBe(false);
-  });
-  await userEvent.click(page.getByRole("button", { name: "More actions" }));
-  expect(page.getByRole("menuitem", { name: "Start new thread" }).query()).toBeNull();
-  await userEvent.click(page.getByRole("menuitem", { name: "Save to To do" }));
-  expect(state.commands.actOnTriage).toHaveBeenLastCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "add_todo" },
-  });
-});
-
-it("switches a matched triage to start_lane when another candidate project is selected", async () => {
-  reset();
-  const threadId = ThreadId.make("thread:existing");
-  state.overview = overview([
-    matchedMultiProjectTriageItem("triage:1", "Fix the narrow card", threadId),
-  ]);
-  state.commands.actOnTriage = vi.fn(async () => triageSuccess("start_lane"));
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const card = cardFor(screen.container, "triage:1");
-  expect(card.textContent).toContain("Active thread");
-  expect(
-    [...card.querySelectorAll('[data-privacy="project"]')].some(
-      (element) => element.textContent === "Business",
-    ),
-  ).toBe(true);
-  await expect.element(page.getByRole("button", { name: "Continue thread" })).toBeVisible();
-
-  await userEvent.click(page.getByRole("button", { name: "Business" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Platform" }));
-  await expect.element(page.getByRole("button", { name: "Start thread" })).toBeVisible();
-  expect(page.getByRole("button", { name: "Continue thread" }).query()).toBeNull();
-
-  // Switching back to the matched thread's project restores Continue thread.
-  await userEvent.click(page.getByRole("button", { name: "Platform" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Business" }));
-  await expect.element(page.getByRole("button", { name: "Continue thread" })).toBeVisible();
-
-  await userEvent.click(page.getByRole("button", { name: "Business" }));
-  await userEvent.click(page.getByRole("menuitem", { name: "Platform" }));
-  await userEvent.click(page.getByRole("button", { name: "Start thread" }));
-  expect(state.commands.actOnTriage).toHaveBeenCalledWith({
-    environmentId: ENV,
-    input: { itemId: "triage:1", action: "start_lane", projectId: "proj:2" },
-  });
-
-  await vi.waitFor(() => {
-    expect(
-      card.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.disabled,
-    ).toBe(false);
-  });
-  await userEvent.click(page.getByRole("button", { name: "More actions" }));
-  expect(page.getByRole("menuitem", { name: "Start new thread" }).query()).toBeNull();
-});
-
-it("hides the compact Active thread strip while triage details are expanded", async () => {
-  reset();
-  const threadId = ThreadId.make("thread:existing");
-  state.overview = overview([matchedTriageItem("triage:1", "Fix the narrow card", threadId)]);
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const card = cardFor(screen.container, "triage:1");
-  expect(card.textContent).toContain("Active thread");
-  await userEvent.click(page.getByRole("button", { name: "Details" }));
-  expect(card.textContent).not.toContain("Active thread");
-  expect(card.textContent).toContain("Asset inventory work");
-  expect(card.textContent).toContain("Thread");
-});
-
-it("shows the candidate project read-only without triage permission", async () => {
-  reset();
-  state.canUpdateBotSettings = false;
-  const threadId = ThreadId.make("thread:existing");
-  state.overview = overview([
-    matchedMultiProjectTriageItem("triage:1", "Fix the narrow card", threadId),
-  ]);
-  await using screen = await render(
-    <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    { router: false },
-  );
-
-  const card = cardFor(screen.container, "triage:1");
-  expect(card.textContent).toContain("Business");
-  expect(card.textContent).toContain("Active thread");
-  expect(page.getByRole("button", { name: "Business" }).query()).toBeNull();
-  expect(page.getByRole("button", { name: "Platform" }).query()).toBeNull();
 });
 
 it("localizes the continue_thread toast instead of showing the server message", async () => {

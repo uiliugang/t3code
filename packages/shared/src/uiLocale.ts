@@ -2193,7 +2193,6 @@ const zhCN: Readonly<Record<string, string>> = {
   "Current branch not linked": "当前分支未关联",
   "{name} not linked": "{name} 未关联",
   "Current thread": "当前会话",
-  "Group issues across repositories": "跨仓库合并展示需求",
   "No changes": "无变更",
   "Unlinked branches": "未关联分支",
   "Collapse unlinked branches": "收起未关联分支",
@@ -2230,7 +2229,6 @@ const zhCN: Readonly<Record<string, string>> = {
     "请输入当前仓库平台的有效需求链接。",
   "One MEP ONES work item link per line": "每行一个 MEP ONES 工作项链接",
   "One GitHub Issue link per line": "每行一个 GitHub Issue 链接",
-  "Separate card": "独立卡片",
   "Expand issue descriptions by default": "默认展开需求正文",
   "Show when no issues are linked": "无关联时显示入口",
   "Filter files": "过滤文件",
@@ -6966,6 +6964,18 @@ const zhCN: Readonly<Record<string, string>> = {
   "Could not read pull request from host": "无法从托管平台读取 PR",
   "Auto-merge stopped": "自动合并已停止",
   "Open thread": "打开会话",
+  "Session agent timeline": "会话时间线",
+  "Show session run timeline and executed model in sidebar hover cards. Hides the duplicate model line from basic info when shown.":
+    "在侧栏悬浮卡中展示运行时间线与实际执行模型；展示时自动隐藏基础信息中的重复模型行。",
+  "Run completed": "运行完成",
+  "Rolled back": "已回滚",
+  "Session ended": "会话已结束",
+  "Latest run": "最近一轮",
+  Run: "运行",
+  "Show fewer runs": "收起更早轮次",
+  "Session created": "会话创建",
+  Queued: "排队中",
+  Interrupted: "已中断",
 };
 
 export function hasUiTranslation(message: string): boolean {

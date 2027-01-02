@@ -10,6 +10,7 @@ import {
   type BotMissionFleetRowStatus,
   type WatchdogTone,
 } from "@t3tools/client-runtime/bot";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   workItemBlockedByVerification,
@@ -31,11 +32,16 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { createContext, use, useState, type ReactNode } from "react";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { filterNonBotProjects } from "../../lib/bot";
-import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
+import {
+  buildBotWorkItemPrompt,
+  mergeBotHandoffPrompt,
+  queueBotHandoff,
+} from "../../lib/botHandoff";
 import { updateBotSupervision } from "../../lib/botSupervisionUpdates";
 import { cn, randomUUID } from "../../lib/utils";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
@@ -43,6 +49,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
+import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -132,14 +139,53 @@ function WatchingLaneGoal({
   );
 }
 
-export interface BotWatchingPanelProps extends BotWatchingRuntime {
+interface BotWatchingContextValue {
   readonly environmentId: EnvironmentId;
+  readonly botName: string;
+  readonly inbox: BotInboxActions;
+  readonly onOpenLane: (laneThreadId: ThreadId) => void;
   readonly onOpenWatchdog: () => void;
-  readonly onHandoffStarted?: (() => void) | undefined;
+  readonly fleet: BotMissionFleetModel;
+  readonly workItemsSupported: boolean;
+  readonly healthTone: WatchdogTone;
+  readonly healthLabel: string;
+  readonly busyKey: string | null;
+  readonly canActWatchdog: boolean;
+  readonly canManageSupervision: boolean;
+  readonly canMutateWorkItem: boolean;
+  readonly todoProjects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
+  readonly effectiveTodoProject: { readonly id: ProjectId; readonly title: string } | null;
+  readonly setSelectedTodoProjectId: (projectId: ProjectId) => void;
+  readonly runRowWatchdogAction: (
+    row: BotMissionFleetRow,
+    action: "reset_circuit" | "mute" | "unmute",
+  ) => Promise<void>;
+  readonly setSupervision: (
+    threadId: ThreadId,
+    action: "pause" | "resume",
+    key: string,
+  ) => Promise<void>;
+  readonly createTodo: (title: string) => Promise<boolean>;
+  readonly archiveTodo: (item: WorkItemSummary) => Promise<void>;
+  readonly handOffTodoToBot: (item: WorkItemSummary) => void;
+  readonly openWorkItem: (item: WorkItemSummary) => void;
 }
 
-export function BotWatchingPanel({
+const BotWatchingContext = createContext<BotWatchingContextValue | null>(null);
+
+export interface BotWatchingProviderProps extends BotWatchingRuntime {
+  readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null | undefined;
+  readonly onOpenWatchdog: () => void;
+  readonly onHandoffStarted?: (() => void) | undefined;
+  readonly loadWatchdog?: boolean | undefined;
+  readonly loadWorkItems?: boolean | undefined;
+  readonly children: ReactNode;
+}
+
+export function BotWatchingProvider({
   environmentId,
+  threadId = null,
   botName,
   inbox,
   lanes,
@@ -147,16 +193,15 @@ export function BotWatchingPanel({
   onOpenWatchdog,
   onRetryOverview,
   onHandoffStarted,
-}: BotWatchingPanelProps) {
+  loadWatchdog = true,
+  loadWorkItems = true,
+  children,
+}: BotWatchingProviderProps) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
 
-  const nowMs = Date.parse(useNowMinute());
-  const [expandedRowId, setExpandedRowId] = useState<ThreadId | null>(null);
-  const [pausedOpen, setPausedOpen] = useState(false);
-  const [todoFormOpen, setTodoFormOpen] = useState(false);
-  const [todoTitle, setTodoTitle] = useState("");
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
   const [selectedTodoProjectId, setSelectedTodoProjectId] = useState<ProjectId | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -167,11 +212,11 @@ export function BotWatchingPanel({
   const projects = useProjects();
 
   const watchdogQuery = useEnvironmentQuery(
-    serverEnvironment.botWatchdogSnapshot({ environmentId, input: {} }),
+    loadWatchdog ? serverEnvironment.botWatchdogSnapshot({ environmentId, input: {} }) : null,
   );
   const workItemsSupported = serverConfig?.workItems === true;
   const workItemsQuery = useEnvironmentQuery(
-    workItemsSupported
+    loadWorkItems && workItemsSupported
       ? serverEnvironment.workItemsLive({ environmentId, input: { limit: 100 } })
       : null,
   );
@@ -291,9 +336,11 @@ export function BotWatchingPanel({
     }
   };
 
-  const createTodo = async () => {
-    const title = todoTitle.trim();
-    if (!title || effectiveTodoProject === null || !canMutateWorkItem || busyKey !== null) return;
+  const createTodo = async (rawTitle: string): Promise<boolean> => {
+    const title = rawTitle.trim();
+    if (!title || effectiveTodoProject === null || !canMutateWorkItem || busyKey !== null) {
+      return false;
+    }
     setBusyKey("create-todo");
     const result = await mutateWorkItem({
       environmentId,
@@ -311,10 +358,8 @@ export function BotWatchingPanel({
     });
     setBusyKey(null);
     if (result._tag === "Success") {
-      setTodoTitle("");
-      setTodoFormOpen(false);
       workItemsQuery.refresh();
-      return;
+      return true;
     }
     if (!isAtomCommandInterrupted(result)) {
       toastManager.add(
@@ -325,6 +370,7 @@ export function BotWatchingPanel({
         }),
       );
     }
+    return false;
   };
 
   const archiveTodo = async (item: WorkItemSummary) => {
@@ -370,7 +416,16 @@ export function BotWatchingPanel({
       },
       m,
     );
-    queueBotHandoff(environmentId, prompt);
+    if (threadId !== null) {
+      const store = useComposerDraftStore.getState();
+      const target = scopeThreadRef(environmentId, threadId);
+      store.setPrompt(
+        target,
+        mergeBotHandoffPrompt(store.getComposerDraft(target)?.prompt, prompt),
+      );
+    } else {
+      queueBotHandoff(environmentId, prompt);
+    }
     onHandoffStarted?.();
   };
 
@@ -397,16 +452,71 @@ export function BotWatchingPanel({
   };
 
   return (
-    <section aria-label={gt`Watching`} data-bot-watching-panel className="flex min-w-0 flex-col">
-      <div className="flex min-h-10 items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <h2 className="text-xs font-semibold text-foreground">{gt`Watching`}</h2>
-          {fleet.activeRows.length > 0 ? (
-            <span className="text-2xs tabular-nums text-muted-foreground">
-              {fleet.activeRows.length}
-            </span>
-          ) : null}
-        </div>
+    <BotWatchingContext
+      value={{
+        environmentId,
+        botName,
+        inbox,
+        onOpenLane,
+        onOpenWatchdog,
+        fleet,
+        workItemsSupported,
+        healthTone,
+        healthLabel,
+        busyKey,
+        canActWatchdog,
+        canManageSupervision,
+        canMutateWorkItem,
+        todoProjects,
+        effectiveTodoProject,
+        setSelectedTodoProjectId,
+        runRowWatchdogAction,
+        setSupervision,
+        createTodo,
+        archiveTodo,
+        handOffTodoToBot,
+        openWorkItem,
+      }}
+    >
+      {children}
+    </BotWatchingContext>
+  );
+}
+
+export function BotSupervisedThreadsBlock() {
+  const gt = useGT();
+  const m = useMessages();
+  const ctx = use(BotWatchingContext);
+  const [expandedRowId, setExpandedRowId] = useState<ThreadId | null>(null);
+  const [pausedOpen, setPausedOpen] = useState(false);
+
+  if (ctx === null) return null;
+  const {
+    environmentId,
+    inbox,
+    onOpenLane,
+    onOpenWatchdog,
+    fleet,
+    healthTone,
+    healthLabel,
+    busyKey,
+    canActWatchdog,
+    canManageSupervision,
+    runRowWatchdogAction,
+    setSupervision,
+  } = ctx;
+
+  const title =
+    fleet.activeRows.length > 0
+      ? gt`Supervised threads · ${{ count: fleet.activeRows.length }}`
+      : gt({ context: "bot details item: threads supervised by Bot" })`Supervised threads`;
+
+  return (
+    <ThreadDetailsSection
+      headingId="bot-details-supervised-heading"
+      title={title}
+      data-bot-watching-panel
+      actions={
         <ThreadDetailsControl part="meta" onClick={onOpenWatchdog} className="shrink-0">
           <span
             aria-hidden
@@ -414,404 +524,210 @@ export function BotWatchingPanel({
           />
           <span>{healthLabel}</span>
         </ThreadDetailsControl>
-      </div>
+      }
+    >
+      <div className="flex flex-col gap-1">
+        {fleet.activeRows.length === 0 ? (
+          <p className="px-2.5 py-2 text-xs text-muted-foreground">
+            {gt`No active supervised threads.`}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {fleet.activeRows.map((row) => {
+              const expanded = expandedRowId === row.threadId;
+              const firstPr = row.pullRequests[0] ?? null;
+              const prLabel = firstPr === null ? null : pullRequestChipLabel(firstPr, m);
+              const deliveryLabel =
+                row.delivery === null ? null : deliveryChipLabel(row.delivery, m);
+              const lane = row.lane;
 
-      <div className="flex flex-col gap-3 px-2 py-2.5">
-        {/* Group 1: Active */}
-        <section className="flex flex-col gap-1">
-          {fleet.activeRows.length === 0 ? (
-            <p className="px-2.5 py-3 text-center text-xs text-muted-foreground">
-              {gt`No active supervised threads.`}
-            </p>
-          ) : (
-            <ul className="flex flex-col divide-y divide-border/50">
-              {fleet.activeRows.map((row) => {
-                const expanded = expandedRowId === row.threadId;
-                const firstPr = row.pullRequests[0] ?? null;
-                const prLabel = firstPr === null ? null : pullRequestChipLabel(firstPr, m);
-                const deliveryLabel =
-                  row.delivery === null ? null : deliveryChipLabel(row.delivery, m);
-                const lane = row.lane;
-
-                return (
-                  <li
-                    key={row.threadId}
-                    data-bot-watching-row-id={row.threadId}
-                    className="flex min-w-0 flex-col gap-1 py-2 first:pt-0.5 last:pb-0.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-1.5 px-2">
-                      <span
+              return (
+                <li
+                  key={row.threadId}
+                  data-bot-watching-row-id={row.threadId}
+                  className={cn(
+                    "flex min-w-0 flex-col gap-1 rounded-lg px-2 py-1.5 transition-colors",
+                    expanded ? "bg-muted/50" : "hover:bg-muted/40",
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden
+                      className={cn("size-1.5 shrink-0 rounded-full", FLEET_STATUS_DOT[row.status])}
+                    />
+                    <button
+                      type="button"
+                      data-privacy="title"
+                      onClick={() => inbox.openThread(row.threadId)}
+                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs font-medium text-foreground outline-none transition-colors hover:text-foreground/75 focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      {row.title}
+                    </button>
+                    <ThreadDetailsControl
+                      part="icon"
+                      aria-label={expanded ? gt`Hide details` : gt`Show details`}
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedRowId(expanded ? null : row.threadId)}
+                    >
+                      <ChevronDownIcon
                         aria-hidden
+                        strokeWidth={1.5}
                         className={cn(
-                          "size-1.5 shrink-0 rounded-full",
-                          FLEET_STATUS_DOT[row.status],
+                          "size-3.5 shrink-0 transition-transform",
+                          !expanded && "-rotate-90",
                         )}
                       />
-                      <button
-                        type="button"
-                        data-privacy="title"
-                        onClick={() => inbox.openThread(row.threadId)}
-                        className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs font-medium text-foreground outline-none transition-colors hover:text-foreground/75 focus-visible:rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      >
-                        {row.title}
-                      </button>
-                      <ThreadDetailsControl
-                        part="icon"
-                        aria-label={expanded ? gt`Hide details` : gt`Show details`}
-                        aria-expanded={expanded}
-                        onClick={() => setExpandedRowId(expanded ? null : row.threadId)}
-                      >
-                        <ChevronDownIcon
-                          aria-hidden
-                          strokeWidth={1.5}
-                          className={cn(
-                            "size-3.5 shrink-0 transition-transform",
-                            !expanded && "-rotate-90",
-                          )}
-                        />
-                      </ThreadDetailsControl>
-                    </div>
+                    </ThreadDetailsControl>
+                  </div>
 
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 ps-5 pe-2 text-2xs text-muted-foreground">
-                      {row.projectTitle !== null ? (
-                        <span data-privacy="project" className="max-w-32 truncate">
-                          {row.projectIsScratch === true ? gt`No project` : row.projectTitle}
-                        </span>
-                      ) : null}
-                      {prLabel !== null ? (
-                        <Badge variant="secondary" size="sm" data-privacy="title">
-                          {prLabel}
-                        </Badge>
-                      ) : null}
-                      {deliveryLabel !== null ? (
-                        <Badge variant="secondary" size="sm" data-privacy="title">
-                          {deliveryLabel}
-                        </Badge>
-                      ) : null}
-                      {row.circuitOpen ? (
-                        <Badge variant="destructive" size="sm">
-                          {gt`Auto-retry paused`}
-                        </Badge>
-                      ) : null}
-                      {row.muted ? (
-                        <Badge variant="secondary" size="sm">
-                          {gt`Muted`}
-                        </Badge>
-                      ) : null}
-                    </div>
-
-                    {expanded ? (
-                      <div className="mx-1 mt-1 flex flex-col gap-2 rounded-lg bg-muted/45 p-2.5">
-                        {row.faultSummary !== null ? (
-                          <div className="flex flex-col gap-0.5">
-                            <span className="text-2xs font-medium text-destructive-foreground">
-                              {gt`Fault diagnosis`}
-                            </span>
-                            <p
-                              data-privacy="message"
-                              className="text-xs leading-relaxed break-words text-destructive-foreground"
-                            >
-                              {row.faultSummary}
-                            </p>
-                          </div>
-                        ) : null}
-                        {row.laneExists ? (
-                          <WatchingLaneGoal environmentId={environmentId} threadId={row.threadId} />
-                        ) : null}
-                        {row.lastEventSummary !== null ? (
-                          <div className="flex flex-col gap-0.5">
-                            <span className="text-2xs font-medium text-muted-foreground">
-                              {gt`Latest update`}
-                            </span>
-                            <p
-                              data-privacy="message"
-                              className="text-xs leading-relaxed break-words text-foreground/90"
-                            >
-                              {row.lastEventSummary}
-                            </p>
-                          </div>
-                        ) : null}
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {row.circuitOpen ? (
-                            <>
-                              <Button
-                                size="xs"
-                                variant="default"
-                                disabled={busyKey !== null || !canActWatchdog}
-                                onClick={() => void runRowWatchdogAction(row, "reset_circuit")}
-                              >
-                                {busyKey === `${row.threadId}:reset_circuit` ? (
-                                  <Spinner size="xs" />
-                                ) : null}
-                                {gt`Resume & retry`}
-                              </Button>
-                              {row.muted ? (
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={busyKey !== null || !canActWatchdog}
-                                  onClick={() => void runRowWatchdogAction(row, "unmute")}
-                                >
-                                  {gt`Unmute`}
-                                </Button>
-                              ) : (
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={busyKey !== null || !canActWatchdog}
-                                  onClick={() => void runRowWatchdogAction(row, "mute")}
-                                >
-                                  {gt`Mute 1h`}
-                                </Button>
-                              )}
-                            </>
-                          ) : (
-                            <>
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                disabled={busyKey !== null || !canManageSupervision}
-                                onClick={() =>
-                                  void setSupervision(
-                                    row.threadId,
-                                    "pause",
-                                    `${row.threadId}:pause`,
-                                  )
-                                }
-                              >
-                                {busyKey === `${row.threadId}:pause` ? <Spinner size="xs" /> : null}
-                                {gt`Pause supervision`}
-                              </Button>
-                              {row.muted ? (
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={busyKey !== null || !canActWatchdog}
-                                  onClick={() => void runRowWatchdogAction(row, "unmute")}
-                                >
-                                  {gt`Unmute`}
-                                </Button>
-                              ) : null}
-                              {row.laneExists && lane !== null ? (
-                                <Button
-                                  size="xs"
-                                  variant="outline"
-                                  onClick={() => onOpenLane(lane.laneThreadId)}
-                                >
-                                  {gt`Supervision`}
-                                </Button>
-                              ) : null}
-                            </>
-                          )}
-                          <span className="ml-auto flex shrink-0">
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => inbox.openThread(row.threadId)}
-                            >
-                              {gt`Open`}
-                              <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
-                            </Button>
-                          </span>
-                        </div>
-                      </div>
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 ps-3.5 text-2xs text-muted-foreground">
+                    {row.projectTitle !== null ? (
+                      <span data-privacy="project" className="max-w-32 truncate">
+                        {row.projectIsScratch === true ? gt`No project` : row.projectTitle}
+                      </span>
                     ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
-        {/* Group 2: Other deliveries */}
-        {fleet.unlinkedDeliveries.length > 0 ? (
-          <section className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
-            <h3 className="px-2 text-2xs font-medium text-muted-foreground">
-              {gt`Other deliveries`}
-            </h3>
-            <div className="flex flex-col gap-0.5">
-              {fleet.unlinkedDeliveries.map((item) => {
-                const deliveryLabel = deliveryChipLabel(item, m);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => openWorkItem(item)}
-                    className="flex min-w-0 cursor-pointer flex-col items-start gap-1 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    <span
-                      data-privacy="title"
-                      className="w-full min-w-0 truncate text-xs font-medium text-foreground"
-                    >
-                      {item.title}
-                    </span>
+                    {prLabel !== null ? (
+                      <Badge variant="secondary" size="sm" data-privacy="title">
+                        {prLabel}
+                      </Badge>
+                    ) : null}
                     {deliveryLabel !== null ? (
                       <Badge variant="secondary" size="sm" data-privacy="title">
                         {deliveryLabel}
                       </Badge>
                     ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
+                    {row.circuitOpen ? (
+                      <Badge variant="destructive" size="sm">
+                        {gt`Auto-retry paused`}
+                      </Badge>
+                    ) : null}
+                    {row.muted ? (
+                      <Badge variant="secondary" size="sm">
+                        {gt`Muted`}
+                      </Badge>
+                    ) : null}
+                  </div>
 
-        {/* Group 3: To do */}
-        {workItemsSupported ? (
-          <section className="flex flex-col gap-1.5 border-t border-border/60 pt-2.5">
-            <div className="flex items-center justify-between gap-2 px-2">
-              <span className="flex items-center gap-1.5">
-                <h3 className="text-2xs font-medium text-muted-foreground">
-                  {gt({ context: "bot watching panel todo list" })`To do`}
-                </h3>
-                <span className="text-2xs tabular-nums text-muted-foreground/80">
-                  {fleet.todos.length}
-                </span>
-              </span>
-              {canMutateWorkItem && effectiveTodoProject !== null ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  aria-expanded={todoFormOpen}
-                  onClick={() => setTodoFormOpen((value) => !value)}
-                >
-                  <PlusIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
-                  {gt({ context: "bot watching panel todo list" })`To do`}
-                </Button>
-              ) : null}
-            </div>
-
-            {todoFormOpen ? (
-              <div className="mx-1 flex flex-col gap-2 rounded-lg bg-muted/45 p-2.5">
-                <Input
-                  size="sm"
-                  value={todoTitle}
-                  disabled={busyKey !== null}
-                  maxLength={300}
-                  placeholder={gt`What should ${{ name: botName }} track?`}
-                  aria-label={gt`New todo`}
-                  onChange={(event) => setTodoTitle(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                    event.preventDefault();
-                    void createTodo();
-                  }}
-                />
-                <div className="flex items-center justify-between gap-2">
-                  {todoProjects.length > 1 && effectiveTodoProject !== null ? (
-                    <Select
-                      value={effectiveTodoProject.id}
-                      onValueChange={(nextValue) => {
-                        if (nextValue !== null) {
-                          setSelectedTodoProjectId(nextValue as ProjectId);
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="xs" aria-label={gt`Target project`}>
-                        <SelectValue>
-                          <span data-privacy="project" className="truncate">
-                            {effectiveTodoProject.title}
+                  {expanded ? (
+                    <div className="mt-1 flex flex-col gap-2 border-t border-border/60 pt-2 ps-3.5">
+                      {row.faultSummary !== null ? (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-2xs font-medium text-destructive-foreground">
+                            {gt`Fault diagnosis`}
                           </span>
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="start">
-                        {todoProjects.map((project) => (
-                          <SelectItem key={project.id} value={project.id}>
-                            <span data-privacy="project">{project.title}</span>
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  ) : effectiveTodoProject !== null ? (
-                    <span
-                      data-privacy="project"
-                      className="min-w-0 truncate text-2xs text-muted-foreground"
-                    >
-                      {effectiveTodoProject.title}
-                    </span>
+                          <p
+                            data-privacy="message"
+                            className="text-xs leading-relaxed break-words text-destructive-foreground"
+                          >
+                            {row.faultSummary}
+                          </p>
+                        </div>
+                      ) : null}
+                      {row.laneExists ? (
+                        <WatchingLaneGoal environmentId={environmentId} threadId={row.threadId} />
+                      ) : null}
+                      {row.lastEventSummary !== null ? (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-2xs font-medium text-muted-foreground">
+                            {gt`Latest update`}
+                          </span>
+                          <p
+                            data-privacy="message"
+                            className="text-xs leading-relaxed break-words text-foreground/90"
+                          >
+                            {row.lastEventSummary}
+                          </p>
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {row.circuitOpen ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              disabled={busyKey !== null || !canActWatchdog}
+                              onClick={() => void runRowWatchdogAction(row, "reset_circuit")}
+                            >
+                              {busyKey === `${row.threadId}:reset_circuit` ? (
+                                <Spinner size="xs" />
+                              ) : null}
+                              {gt`Resume & retry`}
+                            </Button>
+                            {row.muted ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={busyKey !== null || !canActWatchdog}
+                                onClick={() => void runRowWatchdogAction(row, "unmute")}
+                              >
+                                {gt`Unmute`}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={busyKey !== null || !canActWatchdog}
+                                onClick={() => void runRowWatchdogAction(row, "mute")}
+                              >
+                                {gt`Mute 1h`}
+                              </Button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={busyKey !== null || !canManageSupervision}
+                              onClick={() =>
+                                void setSupervision(row.threadId, "pause", `${row.threadId}:pause`)
+                              }
+                            >
+                              {busyKey === `${row.threadId}:pause` ? <Spinner size="xs" /> : null}
+                              {gt`Pause supervision`}
+                            </Button>
+                            {row.muted ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={busyKey !== null || !canActWatchdog}
+                                onClick={() => void runRowWatchdogAction(row, "unmute")}
+                              >
+                                {gt`Unmute`}
+                              </Button>
+                            ) : null}
+                            {row.laneExists && lane !== null ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => onOpenLane(lane.laneThreadId)}
+                              >
+                                {gt`Supervision`}
+                              </Button>
+                            ) : null}
+                          </>
+                        )}
+                        <span className="ml-auto flex shrink-0">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => inbox.openThread(row.threadId)}
+                          >
+                            {gt`Open`}
+                            <ArrowUpRightIcon aria-hidden strokeWidth={1.5} />
+                          </Button>
+                        </span>
+                      </div>
+                    </div>
                   ) : null}
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={busyKey !== null}
-                      onClick={() => {
-                        setTodoFormOpen(false);
-                        setTodoTitle("");
-                      }}
-                    >
-                      {gt`Cancel`}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="default"
-                      disabled={busyKey !== null || todoTitle.trim() === ""}
-                      onClick={() => void createTodo()}
-                    >
-                      {busyKey === "create-todo" ? <Spinner size="xs" /> : null}
-                      {gt`Add`}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
-            {fleet.todos.length === 0 ? (
-              <p className="px-2 py-0.5 text-2xs text-muted-foreground">{gt`No open todos.`}</p>
-            ) : (
-              <div className="flex flex-col gap-0.5">
-                {fleet.todos.map((todo) => (
-                  <div
-                    key={todo.id}
-                    className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 transition-colors hover:bg-muted/60"
-                  >
-                    <span
-                      aria-hidden
-                      className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50"
-                    />
-                    <button
-                      type="button"
-                      data-privacy="title"
-                      onClick={() => openWorkItem(todo)}
-                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      {todo.title}
-                    </button>
-                    <ThreadDetailsControl
-                      part="meta"
-                      disabled={workItemBlockedByVerification(todo)}
-                      onClick={() => handOffTodoToBot(todo)}
-                    >
-                      {gt`Hand off`}
-                    </ThreadDetailsControl>
-                    <ThreadDetailsControl
-                      part="icon"
-                      aria-label={gt`Archive`}
-                      disabled={
-                        !canMutateWorkItem || busyKey !== null || workItemVerificationActive(todo)
-                      }
-                      onClick={() => void archiveTodo(todo)}
-                    >
-                      {busyKey === `${todo.id}:archive` ? (
-                        <Spinner size="xs" />
-                      ) : (
-                        <CheckIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                      )}
-                    </ThreadDetailsControl>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        ) : null}
-
-        {/* Group 4: Paused */}
         {fleet.pausedRows.length > 0 ? (
-          <section className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
+          <div className="flex flex-col gap-1 pt-1">
             <ThreadDetailsControl
               part="row"
               tone="muted"
@@ -868,9 +784,232 @@ export function BotWatchingPanel({
                 ))}
               </ul>
             ) : null}
-          </section>
+          </div>
         ) : null}
       </div>
-    </section>
+    </ThreadDetailsSection>
+  );
+}
+
+export function BotTodosDeliveriesBlock() {
+  const gt = useGT();
+  const m = useMessages();
+  const ctx = use(BotWatchingContext);
+  const [todoFormOpen, setTodoFormOpen] = useState(false);
+  const [todoTitle, setTodoTitle] = useState("");
+
+  if (ctx === null) return null;
+  const {
+    botName,
+    fleet,
+    workItemsSupported,
+    busyKey,
+    canMutateWorkItem,
+    todoProjects,
+    effectiveTodoProject,
+    setSelectedTodoProjectId,
+    createTodo,
+    archiveTodo,
+    handOffTodoToBot,
+    openWorkItem,
+  } = ctx;
+
+  if (!workItemsSupported && fleet.unlinkedDeliveries.length === 0) {
+    return null;
+  }
+
+  const totalCount = fleet.todos.length + fleet.unlinkedDeliveries.length;
+  const title =
+    totalCount > 0
+      ? gt`Todos & deliveries · ${{ count: totalCount }}`
+      : gt({ context: "bot details item: todos and active deliveries" })`Todos & deliveries`;
+
+  const submitTodo = async () => {
+    const ok = await createTodo(todoTitle);
+    if (ok) {
+      setTodoTitle("");
+      setTodoFormOpen(false);
+    }
+  };
+
+  return (
+    <ThreadDetailsSection
+      headingId="bot-details-todos-heading"
+      title={title}
+      data-bot-todos-panel
+      actions={
+        workItemsSupported && canMutateWorkItem && effectiveTodoProject !== null ? (
+          <ThreadDetailsControl
+            part="meta"
+            aria-expanded={todoFormOpen}
+            onClick={() => setTodoFormOpen((value) => !value)}
+          >
+            <PlusIcon aria-hidden strokeWidth={1.5} className="size-3.5" />
+            <span>{gt({ context: "bot watching panel todo list" })`To do`}</span>
+          </ThreadDetailsControl>
+        ) : null
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        {workItemsSupported && todoFormOpen ? (
+          <div className="mx-1 flex flex-col gap-2 rounded-lg bg-muted/45 p-2">
+            <Input
+              size="sm"
+              value={todoTitle}
+              disabled={busyKey !== null}
+              maxLength={300}
+              placeholder={gt`What should ${{ name: botName }} track?`}
+              aria-label={gt`New todo`}
+              onChange={(event) => setTodoTitle(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                void submitTodo();
+              }}
+            />
+            <div className="flex items-center justify-between gap-2">
+              {todoProjects.length > 1 && effectiveTodoProject !== null ? (
+                <Select
+                  value={effectiveTodoProject.id}
+                  onValueChange={(nextValue) => {
+                    if (nextValue !== null) {
+                      setSelectedTodoProjectId(nextValue as ProjectId);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="xs" aria-label={gt`Target project`}>
+                    <SelectValue>
+                      <span data-privacy="project" className="truncate">
+                        {effectiveTodoProject.title}
+                      </span>
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="start">
+                    {todoProjects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        <span data-privacy="project">{project.title}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : effectiveTodoProject !== null ? (
+                <span
+                  data-privacy="project"
+                  className="min-w-0 truncate text-2xs text-muted-foreground"
+                >
+                  {effectiveTodoProject.title}
+                </span>
+              ) : null}
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={busyKey !== null}
+                  onClick={() => {
+                    setTodoFormOpen(false);
+                    setTodoTitle("");
+                  }}
+                >
+                  {gt`Cancel`}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  disabled={busyKey !== null || todoTitle.trim() === ""}
+                  onClick={() => void submitTodo()}
+                >
+                  {busyKey === "create-todo" ? <Spinner size="xs" /> : null}
+                  {gt`Add`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {workItemsSupported ? (
+          fleet.todos.length === 0 ? (
+            <p className="px-2.5 py-1 text-xs text-muted-foreground">{gt`No open todos.`}</p>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              {fleet.todos.map((todo) => (
+                <div
+                  key={todo.id}
+                  className="group/todo flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-muted/60"
+                >
+                  <span
+                    aria-hidden
+                    className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50"
+                  />
+                  <button
+                    type="button"
+                    data-privacy="title"
+                    onClick={() => openWorkItem(todo)}
+                    className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    {todo.title}
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1 transition-opacity sm:opacity-0 sm:group-hover/todo:opacity-100 sm:group-focus-within/todo:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100">
+                    <ThreadDetailsControl
+                      part="meta"
+                      disabled={workItemBlockedByVerification(todo)}
+                      onClick={() => handOffTodoToBot(todo)}
+                    >
+                      {gt`Hand off`}
+                    </ThreadDetailsControl>
+                    <ThreadDetailsControl
+                      part="icon"
+                      aria-label={gt`Archive`}
+                      disabled={
+                        !canMutateWorkItem || busyKey !== null || workItemVerificationActive(todo)
+                      }
+                      onClick={() => void archiveTodo(todo)}
+                    >
+                      {busyKey === `${todo.id}:archive` ? (
+                        <Spinner size="xs" />
+                      ) : (
+                        <CheckIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                      )}
+                    </ThreadDetailsControl>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        ) : null}
+
+        {fleet.unlinkedDeliveries.length > 0 ? (
+          <div className="flex flex-col gap-0.5 pt-1">
+            <h4 className="px-2.5 py-0.5 text-2xs font-medium text-muted-foreground">
+              {gt`Other deliveries`}
+            </h4>
+            {fleet.unlinkedDeliveries.map((item) => {
+              const deliveryLabel = deliveryChipLabel(item, m);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openWorkItem(item)}
+                  className="flex min-w-0 cursor-pointer flex-col items-start gap-1 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <span
+                    data-privacy="title"
+                    className="w-full min-w-0 truncate text-xs font-medium text-foreground"
+                  >
+                    {item.title}
+                  </span>
+                  {deliveryLabel !== null ? (
+                    <Badge variant="secondary" size="sm" data-privacy="title">
+                      {deliveryLabel}
+                    </Badge>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    </ThreadDetailsSection>
   );
 }

@@ -10,6 +10,7 @@ import { use } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { ListSection } from "../../components/ui/ListSection";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -20,10 +21,12 @@ export function ThreadIssueCreationButton({
   environmentId,
   projectId,
   threadId,
+  asSection = false,
 }: {
   environmentId: EnvironmentId;
   projectId: ProjectId;
   threadId: ThreadId;
+  asSection?: boolean;
 }) {
   const t = useUiTranslation();
   const navigation = useNavigation();
@@ -40,8 +43,8 @@ export function ThreadIssueCreationButton({
     ) ?? [];
   if (!sources.isPending && options.length === 0) return null;
   const defaultSource = options[0];
-  return (
-    <View className="gap-2">
+  const content = (
+    <View className={asSection ? "gap-2 px-4 py-2" : "gap-2"}>
       <Button
         label={t("Create issue")}
         icon="plus"
@@ -70,4 +73,5 @@ export function ThreadIssueCreationButton({
       {sources.error ? <Text className="text-danger">{sources.error}</Text> : null}
     </View>
   );
+  return asSection ? <ListSection>{content}</ListSection> : content;
 }

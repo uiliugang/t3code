@@ -21,7 +21,6 @@ const MobileTransferPreferences = Schema.Struct({
   branchIssuesVisible: Schema.optionalKey(Schema.Boolean),
   branchIssuesExpanded: Schema.optionalKey(Schema.Boolean),
   branchIssuesShowEmpty: Schema.optionalKey(Schema.Boolean),
-  branchIssuesSeparate: Schema.optionalKey(Schema.Boolean),
   showRepositoryIcons: Schema.optionalKey(Schema.Boolean),
   capitalizeProjectNames: Schema.optionalKey(Schema.Boolean),
   uiLanguage: Schema.optionalKey(Schema.Literals(["en", "zh-CN", "system"])),
@@ -99,9 +98,6 @@ export function mobileClientSettingsForExport(preferences: Preferences): Partial
       ? { uiLanguage: preferences.uiLanguage }
       : {}),
     favorites: preferences.modelFavorites ?? [],
-    ...(preferences.branchIssuesSeparate === undefined
-      ? {}
-      : { branchIssuesPlacement: preferences.branchIssuesSeparate ? "separate" : "inline" }),
     ...(preferences.workingShelfEnabled === undefined
       ? {}
       : { sidebarWorkingShelfEnabled: preferences.workingShelfEnabled }),
@@ -121,9 +117,6 @@ export function mobilePreferencesFromClientSettings(
   return {
     ...Struct.pick(settings, [...COMMON_CLIENT_PREFERENCES, "uiLanguage"]),
     ...(settings.favorites === undefined ? {} : { modelFavorites: settings.favorites }),
-    ...(settings.branchIssuesPlacement === undefined
-      ? {}
-      : { branchIssuesSeparate: settings.branchIssuesPlacement === "separate" }),
     ...(settings.threadDetailsItems === undefined
       ? {}
       : { branchIssuesVisible: settings.threadDetailsItems.issues ?? true }),
