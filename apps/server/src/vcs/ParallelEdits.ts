@@ -57,6 +57,8 @@ const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all"];
 const MAX_SCOPED_PATHSPECS = 128;
 const MAX_SCOPED_PATHSPEC_BYTES = 8_000;
+const NON_REPO_PEER_TTL_MS = 30_000;
+const MAX_NON_REPO_PEERS = 512;
 
 function canScopePathspecs(paths: readonly string[]) {
   if (paths.length === 0 || paths.length > MAX_SCOPED_PATHSPECS) return false;
@@ -174,6 +176,34 @@ const make = Effect.gen(function* () {
   const secrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
   const random = yield* SecureRandom.SecureRandom;
   const slots = yield* Semaphore.make(6);
+  const nonRepoPeers = new Map<string, number>();
+  const recordNonRepoPeer = (cwd: string, expiresAt: number) => {
+    nonRepoPeers.delete(cwd);
+    if (nonRepoPeers.size >= MAX_NON_REPO_PEERS) {
+      const oldest = nonRepoPeers.keys().next().value;
+      if (oldest !== undefined) nonRepoPeers.delete(oldest);
+    }
+    nonRepoPeers.set(cwd, expiresAt);
+  };
+  // Shares the enclosing ParallelEdits.scan span; invalidates cached non-repo peers immediately if .git appears.
+  const hasCachedNonRepoPeer = Effect.fnUntraced(function* (cwd: string, now: number) {
+    const expiresAt = nonRepoPeers.get(cwd);
+    if (expiresAt === undefined) return false;
+    if (now >= expiresAt) {
+      nonRepoPeers.delete(cwd);
+      return false;
+    }
+    const stillWithoutDotGit = yield* fs.lstat(path.join(cwd, ".git")).pipe(
+      Effect.as(false),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!stillWithoutDotGit) {
+      nonRepoPeers.delete(cwd);
+      return false;
+    }
+    return true;
+  });
 
   const viewer = Effect.fn("ParallelEdits.viewer")(function* (session: AuthenticatedSession) {
     // Pairing labels and subjects aren't people. Only Connect ties different sessions
@@ -258,35 +288,51 @@ const make = Effect.gen(function* () {
       if (!own.length || candidates.length === own.length) return { limited: false, findings: [] };
       const inspectedByCwd = new Map<string, WorkspaceCheckoutIdentity | null | "failed">();
       // Shares the enclosing ParallelEdits.scan span while deduplicating shared checkout paths.
-      const inspectCwds = Effect.fnUntraced(function* (cwds: readonly string[]) {
+      const inspectCwds = Effect.fnUntraced(function* (
+        cwds: readonly string[],
+        useNonRepoCache: boolean,
+      ) {
+        const now = yield* Clock.currentTimeMillis;
         yield* Effect.forEach(
           cwds,
           (cwd) =>
-            repositories.inspectIfRepository(cwd).pipe(
-              slots.withPermits(1),
-              Effect.tap((identity) =>
-                Effect.sync(() => {
-                  inspectedByCwd.set(cwd, identity);
-                }),
-              ),
-              Effect.catch(() =>
-                Effect.sync(() => {
-                  inspectedByCwd.set(cwd, "failed");
-                }),
-              ),
-            ),
+            Effect.gen(function* () {
+              if (useNonRepoCache && (yield* hasCachedNonRepoPeer(cwd, now))) {
+                inspectedByCwd.set(cwd, null);
+                return;
+              }
+              yield* repositories.inspectIfRepository(cwd).pipe(
+                slots.withPermits(1),
+                Effect.tap((identity) =>
+                  Effect.sync(() => {
+                    inspectedByCwd.set(cwd, identity);
+                    if (identity === null) {
+                      recordNonRepoPeer(cwd, now + NON_REPO_PEER_TTL_MS);
+                    } else {
+                      nonRepoPeers.delete(cwd);
+                    }
+                  }),
+                ),
+                Effect.catch(() =>
+                  Effect.sync(() => {
+                    nonRepoPeers.delete(cwd);
+                    inspectedByCwd.set(cwd, "failed");
+                  }),
+                ),
+              );
+            }),
           { concurrency: 6, discard: true },
         );
       });
       const ownCwds = [...new Set(own.map((item) => item.cwd))];
-      yield* inspectCwds(ownCwds);
+      yield* inspectCwds(ownCwds, false);
       if (ownCwds.every((cwd) => inspectedByCwd.get(cwd) === null)) {
         return { limited: false, findings: [] };
       }
       const peerCwds = [...new Set(candidates.map((item) => item.cwd))].filter(
         (cwd) => !inspectedByCwd.has(cwd),
       );
-      yield* inspectCwds(peerCwds);
+      yield* inspectCwds(peerCwds, true);
       const checkouts: Checkout[] = [];
       for (const item of candidates) {
         const identity = inspectedByCwd.get(item.cwd);
@@ -692,6 +738,7 @@ const make = Effect.gen(function* () {
           Stream.switchMap((on) => {
             if (!on) {
               states.clear();
+              nonRepoPeers.clear();
               return Stream.succeed(empty);
             }
             return Stream.unwrap(

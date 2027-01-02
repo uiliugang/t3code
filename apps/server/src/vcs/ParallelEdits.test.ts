@@ -118,12 +118,14 @@ const makeHarness = Effect.gen(function* () {
   return {
     fs,
     path,
+    repo,
     wtA: realWtA,
     wtB: realWtB,
     recorded,
     runGit,
     insertThread,
     scanOnce,
+    parallelEditsLayer,
   };
 });
 
@@ -372,5 +374,56 @@ it.live(
         recorded.filter((call) => call.args.includes("--all")),
         0,
       );
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "caches non-repository peer directories across scans and invalidates immediately once .git appears",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, repo, wtA, recorded, runGit, insertThread, parallelEditsLayer } =
+        yield* makeHarness;
+      const scratchDir = yield* fs.makeTempDirectoryScoped({ prefix: "parallel-edits-scratch-" });
+      const realScratchDir = yield* fs.realPath(scratchDir);
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-scratch", "Scratch", "main", realScratchDir);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ParallelEdits.ParallelEdits;
+        const watchOnce = () =>
+          service
+            .watch({ threadId: ThreadId.make("thread-a") }, session)
+            .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+
+        recorded.length = 0;
+        const first = yield* watchOnce();
+        assert.deepEqual(first.edits, []);
+        assert.isAbove(recorded.filter((call) => call.cwd === realScratchDir).length, 0);
+
+        recorded.length = 0;
+        const second = yield* watchOnce();
+        assert.deepEqual(second.edits, []);
+        assert.lengthOf(
+          recorded.filter((call) => call.cwd === realScratchDir),
+          0,
+        );
+
+        // Replacing the scratch directory with a real linked worktree creates `.git`, which must
+        // invalidate the negative cache on the next scan without waiting for TTL expiry.
+        yield* fs.remove(realScratchDir, { recursive: true });
+        yield* runGit(repo, ["worktree", "add", "-b", "branch-c", realScratchDir, "HEAD"]);
+        yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-edit\nline3\nline4\n");
+        yield* fs.writeFileString(
+          path.join(realScratchDir, "a.txt"),
+          "line1\nscratch-edit\nline3\nline4\n",
+        );
+
+        const third = yield* watchOnce();
+        assert.isFalse(third.limited);
+        const overlap = third.edits.find((edit) => edit.peer === ThreadId.make("thread-scratch"));
+        assert.isDefined(overlap);
+        assert.equal(overlap?.original, "a.txt");
+        assert.isNotNull(overlap?.overlap);
+      }).pipe(Effect.provide(parallelEditsLayer));
     }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
 );
