@@ -11,6 +11,9 @@ import {
 } from "@t3tools/client-runtime/bot";
 import {
   BOT_SUPERVISION_LANE_ERROR_LABEL,
+  formatBotBriefPlainText,
+  formatBotInboxKindLabel,
+  formatBotInboxSummary,
   hasBotSupervisionLaneError,
   reconcileBotRouterOverviewWithShells,
   type ScopedBotRouterUpdateGroup,
@@ -348,6 +351,7 @@ function UpdateDigestGroup(props: {
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { scopedGroup, inbox } = props;
   const { group, environmentId, environmentLabel } = scopedGroup;
   const existingLaneIds = inbox.existingLaneIdsByEnv.get(environmentId);
@@ -356,7 +360,15 @@ function UpdateDigestGroup(props: {
   const openId = group.targetThreadId ?? (laneExists ? group.laneThreadId : null);
   const busy = inbox.busyGroupKeys.has(scopedGroup.key) || inbox.clearingAllUpdates;
   const canDismiss = inbox.permissionsFor(environmentId).canDismiss;
-  const subtitle = [
+  const firstItem = group.items[0];
+  const briefingSummary =
+    firstItem?.kind === "briefing"
+      ? formatBotBriefPlainText(formatBotInboxSummary(firstItem, m))
+      : "";
+  const parts = [
+    group.briefingCount > 0 && firstItem?.kind === "briefing"
+      ? formatBotInboxKindLabel(firstItem, m)
+      : null,
     group.milestoneCount > 0
       ? gt`${plural(
           { count: group.milestoneCount },
@@ -375,9 +387,8 @@ function UpdateDigestGroup(props: {
           },
         )}`
       : null,
-  ]
-    .filter((entry): entry is string => entry !== null)
-    .join(" · ");
+  ].filter((entry): entry is string => entry !== null);
+  const subtitle = briefingSummary !== "" ? briefingSummary : parts.join(" · ");
 
   return (
     <View className="min-h-11 flex-row items-center gap-2 border-b border-border/50 py-1">

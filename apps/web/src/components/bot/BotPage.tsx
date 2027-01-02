@@ -776,6 +776,7 @@ function BotRouterView({
   };
   const renderHeaderTrailing = (controls: BotDetailsPanelControls) => (
     <BotRouterOverflowMenu
+      environmentId={environmentId}
       onOpenMemory={() => openMemoryPanel(controls)}
       onOpenWatchdog={onOpenWatchdog}
     />
@@ -788,6 +789,7 @@ function BotRouterView({
   const fallbackTrailing = (
     <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
       <BotRouterOverflowMenu
+        environmentId={environmentId}
         onOpenMemory={() => openMemoryPanel(fallbackControls)}
         onOpenWatchdog={onOpenWatchdog}
       />

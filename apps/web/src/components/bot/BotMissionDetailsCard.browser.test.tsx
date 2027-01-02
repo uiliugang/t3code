@@ -317,7 +317,11 @@ function reset(overrides: { readonly settings?: Record<string, unknown> } = {}) 
   state.onOpenLane.mockClear();
 }
 
-function FallbackPopoverHarness() {
+function FallbackPopoverHarness({
+  environmentId,
+}: {
+  readonly environmentId?: EnvironmentId | undefined;
+}) {
   const headerRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<BotMissionDetailsView>("mission");
@@ -332,6 +336,7 @@ function FallbackPopoverHarness() {
       <div ref={headerRef} className="flex items-center justify-between gap-2 p-2">
         <div className="flex items-center gap-1">
           <BotRouterOverflowMenu
+            environmentId={environmentId}
             onOpenMemory={() => {
               setView("memory");
               setOpen(true);
@@ -541,4 +546,15 @@ it("re-enables BotReviewView actions after the 300ms post-resolution guard even 
 
   await act(() => vi.advanceTimersByTime(250));
   await expect.element(stagingButton).toBeEnabled();
+});
+
+it("passes machine environmentId when navigating to Bot settings from BotRouterOverflowMenu", async () => {
+  reset();
+  await using screen = await render(<FallbackPopoverHarness environmentId={ENV} />);
+  await userEvent.click(screen.getByRole("button", { name: "More Bot options" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Bot settings" }));
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/settings/bot",
+    search: { machine: ENV },
+  });
 });

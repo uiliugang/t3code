@@ -12516,6 +12516,161 @@ describe("BotSupervisionLaneService", () => {
   );
 
   it.effect(
+    "persists, dedupes, preserves custom title/multiline/non-supervised briefing cards, and gates latestRouterMessage",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-briefing-" });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:briefing-router");
+        const projectId = ProjectId.make("project:briefing");
+        const delegatedId = ThreadId.make("thread:briefing-delegated");
+        const settledId = ThreadId.make("thread:briefing-settled");
+        const createdAt = DateTime.makeUnsafe(WATCHDOG_NOW_MS);
+        const makeMsg = (input: {
+          readonly id: MessageId;
+          readonly threadId: ThreadId;
+          readonly role: "user" | "assistant";
+          readonly text: string;
+          readonly streaming?: boolean;
+        }): OrchestrationV2ConversationMessage => ({
+          id: input.id,
+          threadId: input.threadId,
+          runId: null,
+          nodeId: null,
+          role: input.role,
+          text: input.text,
+          attachments: [],
+          streaming: input.streaming ?? false,
+          createdAt,
+          updatedAt: createdAt,
+          createdBy: input.role === "user" ? "user" : "agent",
+          creationSource: "web",
+        });
+        const recordsByThread = new Map<ThreadId, Partial<Omit<WatchdogThreadRecords, "thread">>>([
+          [
+            delegatedId,
+            {
+              messages: [
+                makeMsg({
+                  id: MessageId.make("msg:delegated-reply"),
+                  threadId: delegatedId,
+                  role: "assistant",
+                  text: "A very long raw reply from the delegated thread that should never attach to briefings.",
+                }),
+              ],
+            },
+          ],
+          [
+            botThreadId,
+            {
+              messages: [
+                makeMsg({
+                  id: MessageId.make("msg:bot-final"),
+                  threadId: botThreadId,
+                  role: "assistant",
+                  text: "Settled router answer",
+                  streaming: false,
+                }),
+                makeMsg({
+                  id: MessageId.make("msg:bot-streaming"),
+                  threadId: botThreadId,
+                  role: "assistant",
+                  text: "In-flight partial token",
+                  streaming: true,
+                }),
+              ],
+            },
+          ],
+        ]);
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+          },
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            makeThreadShell({
+              id: delegatedId,
+              projectId,
+              title: "Live Delegated Title",
+              delegatedFrom: {
+                environmentId: ENV_ID,
+                threadId: ThreadId.make("thread:parent"),
+                title: "Parent",
+              },
+            }),
+            makeThreadShell({
+              id: settledId,
+              projectId,
+              title: "Settled Thread Title",
+              settledOverride: "settled",
+            }),
+          ],
+          recordsByThread,
+        });
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const settings = yield* ServerSettings.ServerSettingsService;
+
+          const first = yield* lane.reportBriefing({
+            title: "Audit summary",
+            summary: "Line one\r\n\r\n\r\nLine two",
+            detail: "Detail one\n\n\n\nDetail two",
+            targetThreadId: botLaneThreadIdFor(delegatedId),
+            dedupeKey: "audit-1",
+          });
+          assert.equal(first.targetThreadId, delegatedId);
+          assert.equal(first.targetTitle, "Audit summary");
+          assert.equal(first.summary, "Line one\n\nLine two");
+          assert.equal(first.detail, "Detail one\n\nDetail two");
+
+          const updated = yield* lane.reportBriefing({
+            title: "Audit summary updated",
+            summary: `${"a".repeat(599)}😀tail`,
+            detail: "Updated detail",
+            targetThreadId: delegatedId,
+            dedupeKey: "audit-1",
+          });
+          assert.equal(updated.id, first.id);
+          assert.equal(updated.targetTitle, "Audit summary updated");
+          assert.isFalse(updated.summary.slice(-2, -1) === "\uD83D");
+
+          yield* lane.reportBriefing({
+            title: "Settled report",
+            summary: "Still visible",
+            targetThreadId: settledId,
+            dedupeKey: "settled-1",
+          });
+
+          const readOnly = yield* lane.getRouterOverviewReadOnly();
+          assert.equal(readOnly.latestRouterMessage, undefined);
+          assert.equal(readOnly.inboxItems.filter((entry) => entry.kind === "briefing").length, 2);
+
+          const overview = yield* lane.getRouterOverview();
+          assert.equal(overview.latestRouterMessage?.text, "Settled router answer");
+          const delegatedCard = overview.inboxItems.find((entry) => entry.id === first.id);
+          assert.isDefined(delegatedCard);
+          assert.equal(delegatedCard?.targetTitle, "Audit summary updated");
+          assert.equal(delegatedCard?.recentMessages, undefined);
+          assert.isTrue(
+            overview.inboxItems.some(
+              (entry) => entry.kind === "briefing" && entry.targetThreadId === settledId,
+            ),
+          );
+
+          yield* settings.updateSettings({ botEnabled: false });
+          const disabledOverview = yield* lane.getRouterOverview();
+          assert.equal(disabledOverview.latestRouterMessage, undefined);
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "keeps an active thread's stale milestone card when the shell snapshot transiently fails",
     () =>
       Effect.gen(function* () {
@@ -14537,6 +14692,26 @@ describe("BotWatchReactor supervision routing", () => {
               `${type}:${status}`,
             );
           }
+
+          // Completing a run on the Bot Router thread publishes an overview refresh notification.
+          const refreshFiber = yield* lane.subscribeOverviewRefreshes.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeRunEvent({
+              type: "run.updated",
+              threadId: botThreadId,
+              runId: RunId.make("run:bot-reply-1"),
+              status: "completed",
+              suffix: "bot-reply-complete",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal((yield* Fiber.join(refreshFiber)).length, 1);
 
           // Archiving or deleting a supervised thread resolves all of its supervision inbox cards.
           for (const eventType of ["thread.archived", "thread.deleted"] as const) {
@@ -23320,6 +23495,11 @@ describe("Bot delivery blockers and zero-form Todos", () => {
           { projectId: codeProjectId, title: "Sneak" },
           codingScope,
         ),
+        yield* denial(
+          "t3_bot_report",
+          { title: "Sneak", summary: "Should be denied" },
+          codingScope,
+        ),
       ]) {
         assert.isTrue(denied.denied, denied.text);
       }
@@ -23340,16 +23520,32 @@ describe("Bot delivery blockers and zero-form Todos", () => {
           { projectId: codeProjectId, title: "Sneak" },
           noBotScope,
         ),
+        yield* denial("t3_bot_report", { title: "Sneak", summary: "No bot" }, noBotScope),
       ]) {
         assert.isTrue(denied.denied, denied.text);
         assert.match(denied.text, /Only the Bot or its supervision lanes/u);
       }
+
+      // A fenced linked caller gets a briefing-specific refusal message, not scheduled-task copy.
+      const linkedScope: McpInvocationScope = {
+        ...scope,
+        requestNamespace: "bot-report-linked",
+        client: { sessionId: "peer", label: "peer", access: "auto", linked: true },
+      };
+      const linkedDenied = yield* denial(
+        "t3_bot_report",
+        { title: "Cross-env", summary: "Should be refused" },
+        linkedScope,
+      );
+      assert.isTrue(linkedDenied.denied, linkedDenied.text);
+      assert.match(linkedDenied.text, /post a Bot overview briefing/u);
 
       // With the Bot off, the tools are refused too.
       const offScope: McpInvocationScope = { ...scope, botThreadId: null };
       for (const denied of [
         yield* denial("t3_bot_todo", { action: "list" }, offScope),
         yield* denial("t3_bot_propose_issue", { projectId: botProjectId, title: "Off" }, offScope),
+        yield* denial("t3_bot_report", { title: "Off", summary: "Bot disabled" }, offScope),
       ]) {
         assert.isTrue(denied.denied, denied.text);
       }
