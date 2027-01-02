@@ -954,9 +954,9 @@ const SETTINGS_ROWS = [
     botOnly: true,
     searchTerms: [
       msg(
-        "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks context machine load",
+        "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks machine load",
       ),
-      "详情 卡片 右侧 待办 交付 监督会话 子智能体 派生关系 定时任务 当前计划 上下文 机器负载",
+      "详情 卡片 右侧 待办 交付 监督会话 子智能体 派生关系 定时任务 当前计划 机器负载",
     ],
   },
   {

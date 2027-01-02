@@ -1144,6 +1144,22 @@ describe("sidebar actionable triage", () => {
     expect(planned!.assignments[0]!.id).toBe("env:c");
     expect(planned!.assignments[0]!.orderKey < "0bbbbbbbbbn").toBe(true);
 
+    // Dropping onto the last visible preview row keeps the moved row before hidden tail entries.
+    const truncated = planGroupedSidebarReorder({
+      sectionKeys: ["env:a", "env:b", "env:c"],
+      allSectionKeys: ["env:a", "env:x", "env:b", "env:c"],
+      activeKey: "env:a",
+      overKey: "env:b",
+      keysById,
+      reorderableKeys,
+      section: "active",
+    });
+    expect(truncated).not.toBeNull();
+    expect(truncated!.order).toEqual(["env:x", "env:b", "env:a", "env:c"]);
+    expect(truncated!.assignments).toHaveLength(1);
+    expect(truncated!.assignments[0]!.orderKey > "0dddddddddn").toBe(true);
+    expect(truncated!.assignments[0]!.orderKey < "0fffffffffn").toBe(true);
+
     // Cross-group target (not in sectionKeys) is rejected.
     expect(
       planGroupedSidebarReorder({

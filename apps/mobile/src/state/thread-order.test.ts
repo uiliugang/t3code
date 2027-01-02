@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -88,5 +88,73 @@ describe("shared mobile pending move", () => {
     move.cancel();
     expect(next.isPending()).toBe(true);
     next.cancel();
+  });
+
+  it("keeps an actionableOnly pending move alive when non-actionable rows exist", () => {
+    const actionable = ["a", "b"].map((id, index) =>
+      makeThreadShellFixture({
+        id: ThreadId.make(id),
+        environmentId: EnvironmentId.make("env"),
+        createdAt: `2026-06-01T0${2 - index}:00:00.000Z`,
+        latestRun: {
+          runId: RunId.make(`run-${id}`),
+          status: "completed",
+          assistantMessageId: null,
+          requestedAt: `2026-06-01T0${2 - index}:00:00.000Z`,
+          startedAt: `2026-06-01T0${2 - index}:00:01.000Z`,
+          completedAt: `2026-06-01T0${2 - index}:05:00.000Z`,
+        },
+        runtime: null,
+        lastVisitedAt: `2026-06-01T0${2 - index}:00:00.000Z`,
+      }),
+    );
+    const working = makeThreadShellFixture({
+      id: ThreadId.make("working"),
+      environmentId: EnvironmentId.make("env"),
+      createdAt: "2026-06-01T03:00:00.000Z",
+      runtime: {
+        status: "running",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        updatedAt: "2026-06-01T03:00:00.000Z",
+        lastError: null,
+        activeRunId: RunId.make("run-working"),
+      },
+      latestRun: {
+        runId: RunId.make("run-working"),
+        status: "running",
+        assistantMessageId: null,
+        requestedAt: "2026-06-01T03:00:00.000Z",
+        startedAt: "2026-06-01T03:00:01.000Z",
+        completedAt: null,
+      },
+    });
+    const blank = makeThreadShellFixture({
+      id: ThreadId.make("blank"),
+      environmentId: EnvironmentId.make("env"),
+      createdAt: "2026-06-01T00:30:00.000Z",
+      latestRun: null,
+    });
+    appAtomRegistry.set(shellsAtom, [working, ...actionable, blank]);
+    const pending = createPendingThreadOrder({
+      section: "active",
+      actionableOnly: true,
+      ordered: actionable,
+      movedId: "env:b",
+      direction: "up",
+      assignments: [{ id: "env:b", orderKey: "aa" }],
+    });
+    const move = beginPendingThreadOrder(pending);
+    expect(move.isPending()).toBe(true);
+    move.complete();
+    expect(getPendingThreadOrder()).not.toBeNull();
+    appAtomRegistry.set(
+      shellsAtom,
+      appAtomRegistry
+        .get(shellsAtom)
+        .map((row) => (row.id === "b" ? { ...row, activeOrderKey: "aa" } : row)),
+    );
+    expect(getPendingThreadOrder()).toBeNull();
+    expect(move.isPending()).toBe(false);
   });
 });

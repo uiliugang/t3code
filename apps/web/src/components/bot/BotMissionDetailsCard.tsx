@@ -1,4 +1,3 @@
-import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useState, type ComponentProps, type RefObject } from "react";
@@ -31,7 +30,6 @@ interface BotMissionDetailsCardProps extends Pick<
   readonly details: BotMissionDetailsState;
   readonly taskList?: TaskListPlan | null | undefined;
   readonly backgroundWork?: BotPanelBackgroundWork | null | undefined;
-  readonly contextWindow?: ContextWindowSnapshot | null | undefined;
   readonly onHandoffStarted?: (() => void) | undefined;
 }
 
@@ -44,7 +42,6 @@ export function BotMissionDetailsCard({
   details,
   taskList = null,
   backgroundWork = null,
-  contextWindow = null,
   onHandoffStarted,
 }: BotMissionDetailsCardProps) {
   return (
@@ -55,7 +52,6 @@ export function BotMissionDetailsCard({
       handle={handle}
       taskList={taskList}
       backgroundWork={backgroundWork}
-      contextWindow={contextWindow}
       runtime={details.runtime}
       onOpenWatchdog={details.onOpenWatchdog}
       onHandoffStarted={onHandoffStarted}

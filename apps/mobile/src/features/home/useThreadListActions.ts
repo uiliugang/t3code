@@ -901,6 +901,7 @@ export function useThreadListActions(): {
       : beginPendingThreadOrder(
           createPendingThreadOrder({
             section,
+            ...(actionableOnly ? { actionableOnly: true } : {}),
             ordered,
             movedId: scopedThreadKey(thread.environmentId, thread.id),
             direction,

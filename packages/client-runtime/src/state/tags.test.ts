@@ -595,6 +595,189 @@ describe("createTagFanoutWriter", () => {
       }),
   );
 
+  it.effect(
+    "replicates primary updates via syncApply so older higher-id peers never clobber rememberLastSelection on reconcile",
+    () =>
+      Effect.gen(function* () {
+        const primaryEnv = EnvironmentId.make("179e4ba0-c59b-4aa2-b5a4-c0e95396389d");
+        const olderPeerEnv = EnvironmentId.make("7f43513c-b379-4ec9-bfd5-d5cee7d5eb1e");
+        const repoKey = TrimmedNonEmptyString.make("github.com/uiliugang/t3code");
+        const tagId = TagId.make("a29121c7-dd5b-4f48-bb63-a4a8479db81e");
+        const updateTime = IsoDateTime.make("2027-01-02T14:12:23.257Z");
+        const baseTag = makeTag({
+          id: tagId,
+          name: "T3code",
+          updatedAt: IsoDateTime.make("2026-12-25T02:34:57.781Z"),
+          updatedByEnvironmentId: olderPeerEnv,
+          draftScopeDefault: {
+            mode: "auto",
+            preferredEnvironmentId: primaryEnv,
+            repositoryKeys: [repoKey],
+          },
+        });
+
+        let primarySnap: TagRegistrySnapshot = { tags: [baseTag], repositoryTags: [] };
+        let olderPeerSnap: TagRegistrySnapshot = { tags: [baseTag], repositoryTags: [] };
+        const secondaryUpdateCalls: Array<EnvironmentId> = [];
+        const secondarySyncSources: Array<EnvironmentId | undefined> = [];
+        const fanoutApplied = yield* Deferred.make<void>();
+
+        const stripUnsupportedPeerFields = (tag: TagEntity): TagEntity => {
+          const d = tag.draftScopeDefault;
+          if (!d) return tag;
+          const { rememberLastSelection: _r, lastSelection: _l, ...rest } = d;
+          return {
+            ...tag,
+            draftScopeDefault: rest,
+          };
+        };
+
+        const transport: TagFanoutTransport<TagError> = {
+          create: () => Effect.succeed(baseTag),
+          update: (env, payload) =>
+            Effect.sync(() => {
+              if (env !== primaryEnv) {
+                secondaryUpdateCalls.push(env);
+              }
+              const updated: TagEntity = {
+                ...baseTag,
+                draftScopeDefault: payload.draftScopeDefault ?? baseTag.draftScopeDefault ?? null,
+                updatedAt: payload.updatedAt ?? updateTime,
+                updatedByEnvironmentId: env,
+              };
+              if (env === primaryEnv) {
+                primarySnap = { tags: [updated], repositoryTags: [] };
+              }
+              return updated;
+            }),
+          delete: () => Effect.succeed(baseTag),
+          setRepositoryTags: () => Effect.succeed(primarySnap),
+          reorder: () => Effect.succeed(primarySnap),
+          syncApply: (env, input) =>
+            Effect.suspend(() => {
+              secondarySyncSources.push(input.sourceEnvironmentId);
+              if (env === olderPeerEnv) {
+                const strippedPayload: TagRegistrySnapshot = {
+                  tags: input.payload.tags.map(stripUnsupportedPeerFields),
+                  repositoryTags: input.payload.repositoryTags,
+                };
+                const merged = mergeTagRegistries(olderPeerSnap, strippedPayload);
+                olderPeerSnap = merged.merged;
+                return Deferred.succeed(fanoutApplied, undefined).pipe(
+                  Effect.as({ changed: merged.changed, snapshot: olderPeerSnap }),
+                );
+              }
+              const merged = mergeTagRegistries(primarySnap, input.payload);
+              primarySnap = merged.merged;
+              return Effect.succeed({ changed: merged.changed, snapshot: primarySnap });
+            }),
+          setScratchThreadTags: () => Effect.void,
+        };
+
+        const writer = createTagFanoutWriter({
+          transport,
+          getConnectedEnvironmentIds: () => [olderPeerEnv, primaryEnv],
+          getPrimaryEnvironmentId: () => primaryEnv,
+          now: () => updateTime,
+        });
+
+        const nextDraftScopeDefault = {
+          mode: "auto" as const,
+          preferredEnvironmentId: primaryEnv,
+          repositoryKeys: [repoKey],
+          rememberLastSelection: true,
+          lastSelection: { environmentId: primaryEnv, repositoryKeys: [repoKey] },
+        };
+        yield* writer.updateTag({ id: tagId, draftScopeDefault: nextDraftScopeDefault });
+        yield* Deferred.await(fanoutApplied);
+
+        assert.deepEqual(secondaryUpdateCalls, []);
+        assert.deepEqual(secondarySyncSources, [primaryEnv]);
+        // Older peer preserved primaryEnv as updatedByEnvironmentId instead of stamping its higher UUID.
+        assert.equal(olderPeerSnap.tags[0]?.updatedByEnvironmentId, primaryEnv);
+
+        // Even when the older stripped snapshot is ordered first, reconciliation and merged registry preserve rememberLastSelection.
+        const reconciled = yield* reconcileConnectedTags({
+          environments: [
+            {
+              environmentId: olderPeerEnv,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: olderPeerSnap,
+            },
+            {
+              environmentId: primaryEnv,
+              capabilities: { repositoryTags: true },
+              hasWritePermission: true,
+              snapshot: primarySnap,
+            },
+          ],
+          syncApply: (env, input) => transport.syncApply!(env, input),
+        });
+        assert.deepEqual(primarySnap.tags[0]?.draftScopeDefault, nextDraftScopeDefault);
+        assert.deepEqual(
+          reconciled.mergedSnapshot.tags[0]?.draftScopeDefault,
+          nextDraftScopeDefault,
+        );
+        assert.deepEqual(
+          deriveMergedTagRegistry([olderPeerSnap, primarySnap]).activeTagsById.get(tagId)
+            ?.draftScopeDefault,
+          nextDraftScopeDefault,
+        );
+
+        // Renaming a tag with a merged duplicate alias also aligns the alias in syncApply so it does not resurrect under the old name.
+        const aliasId = TagId.make("b39121c7-dd5b-4f48-bb63-a4a8479db81e");
+        const mergedAlias = makeTag({
+          id: aliasId,
+          name: "T3code",
+          createdAt: IsoDateTime.make("2026-12-26T02:34:57.781Z"),
+          updatedAt: IsoDateTime.make("2026-12-26T02:34:57.781Z"),
+          updatedByEnvironmentId: olderPeerEnv,
+          deletedAt: IsoDateTime.make("2026-12-26T02:34:57.781Z"),
+          mergedIntoTagId: tagId,
+        });
+        let secondaryWithAlias: TagRegistrySnapshot = {
+          tags: [primarySnap.tags[0]!, mergedAlias],
+          repositoryTags: [],
+        };
+        const renameTime = IsoDateTime.make("2027-01-02T14:15:00.000Z");
+        const renameSynced = yield* Deferred.make<void>();
+        const renameWriter = createTagFanoutWriter({
+          transport: {
+            ...transport,
+            update: (env, payload) =>
+              Effect.succeed({
+                ...primarySnap.tags[0]!,
+                name: payload.name ?? primarySnap.tags[0]!.name,
+                normalizedName: (payload.name ?? primarySnap.tags[0]!.name).toLowerCase(),
+                updatedAt: payload.updatedAt ?? renameTime,
+                updatedByEnvironmentId: env,
+              }),
+            syncApply: (_env, input) =>
+              Effect.suspend(() => {
+                const merged = mergeTagRegistries(secondaryWithAlias, input.payload);
+                secondaryWithAlias = merged.merged;
+                return Deferred.succeed(renameSynced, undefined).pipe(
+                  Effect.as({ changed: merged.changed, snapshot: secondaryWithAlias }),
+                );
+              }),
+          },
+          getConnectedEnvironmentIds: () => [olderPeerEnv, primaryEnv],
+          getPrimaryEnvironmentId: () => primaryEnv,
+          getMergedRegistry: () => deriveMergedTagRegistry([primarySnap, secondaryWithAlias]),
+          getEnvironmentSnapshot: (env) =>
+            env === olderPeerEnv ? secondaryWithAlias : primarySnap,
+          now: () => renameTime,
+        });
+        yield* renameWriter.updateTag({ id: tagId, name: TagName.make("T3codeRenamed") });
+        yield* Deferred.await(renameSynced);
+        assert.deepEqual(
+          secondaryWithAlias.tags.filter((tag) => tag.deletedAt === null).map((tag) => tag.name),
+          ["T3codeRenamed"],
+        );
+      }),
+  );
+
   it("generates a valid v4 UUID even when globalThis.crypto is undefined (Hermes)", () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
     try {

@@ -78,6 +78,7 @@ function resolveStep(
 
 export interface PendingThreadOrder {
   readonly section: "pinned" | "active";
+  readonly actionableOnly?: boolean;
   readonly orderedIds: readonly string[];
   readonly before: ReadonlyMap<string, ReturnType<typeof savedOrder>>;
   readonly assignments: ReadonlyMap<string, string>;
@@ -274,6 +275,7 @@ export function computeThreadMoveAvailability<T extends OrderRow = OrderRow>(inp
 
 export function createPendingThreadOrder(input: {
   readonly section: PendingThreadOrder["section"];
+  readonly actionableOnly?: boolean;
   readonly ordered: readonly OrderRow[];
   readonly movedId: string;
   readonly direction: ThreadMoveDestination;
@@ -285,6 +287,7 @@ export function createPendingThreadOrder(input: {
   if (!orderedIds) throw new Error("Cannot begin an invalid thread move");
   return {
     section: input.section,
+    ...(input.actionableOnly ? { actionableOnly: true } : {}),
     orderedIds,
     // Grouped rows' sort keys move when another member saves, so the hold tracks saved keys.
     before: new Map(input.ordered.map((row) => [rowId(row), savedOrder(row, input.section)])),

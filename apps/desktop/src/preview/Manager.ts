@@ -3116,13 +3116,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
   });
 
-  const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (
-    tabId: string,
-    drawn: boolean,
-  ) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (serverTab) browserHost.setCaptureDrawn(serverTab, drawn);
-  });
+  const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn", { attributes: routineSpan })(
+    function* (tabId: string, drawn: boolean) {
+      const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
+      if (serverTab) browserHost.setCaptureDrawn(serverTab, drawn);
+    },
+  );
 
   // A window reload or guest crash destroys the guest without the renderer reporting it hidden.
   // The renderer reports again once a new guest registers.
@@ -4149,40 +4148,40 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
   // A hidden or locked window draws no frames, so a guest it hid stays unpainted until unthrottled.
   const serverCaptureLeases = new Map<string, { readonly tabId: string; readonly lease: symbol }>();
-  const updateServerTabCapturing = Effect.fn("PreviewManager.updateServerTabCapturing")(
-    function* (painting: {
-      readonly key: { readonly threadId: string; readonly tabId: string };
-      readonly active: boolean;
-    }) {
-      const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
-        (candidate) =>
-          candidate.serverTab?.threadId === painting.key.threadId &&
-          candidate.serverTab.tabId === painting.key.tabId,
+  const updateServerTabCapturing = Effect.fn("PreviewManager.updateServerTabCapturing", {
+    attributes: routineSpan,
+  })(function* (painting: {
+    readonly key: { readonly threadId: string; readonly tabId: string };
+    readonly active: boolean;
+  }) {
+    const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
+      (candidate) =>
+        candidate.serverTab?.threadId === painting.key.threadId &&
+        candidate.serverTab.tabId === painting.key.tabId,
+    );
+    const key = `${painting.key.threadId}\u0000${painting.key.tabId}`;
+    const held = serverCaptureLeases.get(key);
+    if (!painting.active && held) {
+      serverCaptureLeases.delete(key);
+      yield* stopFrameCapture(held.tabId, held.lease);
+    } else if (painting.active && !held && tab) {
+      const lease = Symbol("server-capture");
+      yield* startFrameCapture(tab.tabId, lease).pipe(
+        Effect.andThen(
+          Effect.sync(() => serverCaptureLeases.set(key, { tabId: tab.tabId, lease })),
+        ),
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to unthrottle a server tab for its capture.", {
+            tabId: tab.tabId,
+            error,
+          }),
+        ),
       );
-      const key = `${painting.key.threadId}\u0000${painting.key.tabId}`;
-      const held = serverCaptureLeases.get(key);
-      if (!painting.active && held) {
-        serverCaptureLeases.delete(key);
-        yield* stopFrameCapture(held.tabId, held.lease);
-      } else if (painting.active && !held && tab) {
-        const lease = Symbol("server-capture");
-        yield* startFrameCapture(tab.tabId, lease).pipe(
-          Effect.andThen(
-            Effect.sync(() => serverCaptureLeases.set(key, { tabId: tab.tabId, lease })),
-          ),
-          Effect.catch((error) =>
-            Effect.logWarning("Failed to unthrottle a server tab for its capture.", {
-              tabId: tab.tabId,
-              error,
-            }),
-          ),
-        );
-      }
-      if (tab && tab.capturing !== painting.active) {
-        yield* update(tab.tabId, { capturing: painting.active });
-      }
-    },
-  );
+    }
+    if (tab && tab.capturing !== painting.active) {
+      yield* update(tab.tabId, { capturing: painting.active });
+    }
+  });
   const updateServerTabViewerSize = Effect.fn("PreviewManager.updateServerTabViewerSize")(
     function* (viewer: {
       readonly key: { readonly threadId: string; readonly tabId: string };

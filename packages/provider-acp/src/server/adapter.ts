@@ -910,6 +910,11 @@ export interface AcpAdapterFlavor {
   ) => AcpAdapterSubagentUpdate | undefined;
   readonly isProvisionalSubagentTool?: (toolCall: AcpToolCallState) => boolean;
   readonly normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState;
+  /**
+   * Holds transient foreground tool regressions (`running -> pending`) for up to this duration
+   * before projecting `pending`, cancelling the bounce when `running` arrives within the window.
+   */
+  readonly coalesceTransientPendingRegression?: Duration.Input;
   readonly isCancelledToolCall?: (payload: unknown) => boolean;
   readonly extractProposedPlanMarkdown?: (toolCall: AcpToolCallState) => string | undefined;
   readonly extractBackgroundTaskId?: (toolCall: AcpToolCallState) => string | undefined;
@@ -2055,6 +2060,34 @@ function completedAtForStatus(status: ProjectedToolStatus, now: DateTime.Utc): D
   return status === "completed" || status === "failed" || status === "interrupted" ? now : null;
 }
 
+function samePlanArtifact(
+  previous: OrchestrationV2PlanArtifact,
+  next: OrchestrationV2PlanArtifact,
+): boolean {
+  if (previous.id !== next.id || previous.status !== next.status || previous.kind !== next.kind) {
+    return false;
+  }
+  if (previous.kind === "todo_list" && next.kind === "todo_list") {
+    return (
+      previous.explanation === next.explanation &&
+      previous.steps.length === next.steps.length &&
+      previous.steps.every((step, index) => {
+        const other = next.steps[index];
+        return (
+          other !== undefined &&
+          step.id === other.id &&
+          step.text === other.text &&
+          step.status === other.status
+        );
+      })
+    );
+  }
+  if (previous.kind === "proposed_plan" && next.kind === "proposed_plan") {
+    return previous.markdown === next.markdown;
+  }
+  return false;
+}
+
 // Copilot advertises URL ids such as `https://agentclientprotocol.com/protocol/session-modes#plan`.
 function isAcpPlanModeId(id: string): boolean {
   const name = id.slice(id.lastIndexOf("#") + 1);
@@ -2271,6 +2304,23 @@ interface ActiveAcpTurn {
   readonly stoppedToolCallIds: Set<string>;
   readonly toolUpdatesSkipped: Map<string, number>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
+  /** Last tool state projected to the orchestration store, for transient regression coalescing. */
+  readonly projectedTools: Map<
+    string,
+    { readonly toolCall: AcpToolCallState; readonly status: ProjectedToolStatus }
+  >;
+  /** Foreground `running -> pending` regressions held briefly before projecting `pending`. */
+  readonly heldPendingToolRegressions: Map<
+    string,
+    {
+      readonly dueAtMs: number;
+      readonly previous: AcpToolCallState | undefined;
+      readonly previousStatus: ProjectedToolStatus | undefined;
+      readonly toolCall: AcpToolCallState;
+    }
+  >;
+  heldPendingToolRegressionGeneration: number;
+  heldPendingToolRegressionFiber: Fiber.Fiber<void> | undefined;
   readonly startTokenCount: number | undefined;
   readonly compactionCounts: Map<
     string,
@@ -2315,6 +2365,7 @@ interface ActiveAcpTurn {
         readonly ordinal: number;
       };
       latest: OrchestrationV2PlanArtifact | null;
+      lastReportedRunId: ActiveAcpTurn["input"]["runId"] | null;
     }
   >;
   interrupted: boolean;
@@ -3032,6 +3083,43 @@ function holdsOutput(
 const toolOutputLength = (toolCall: AcpToolCallState): number =>
   textFromUnknown(toolCall.data.rawOutput ?? toolCall.data.content)?.length ?? 0;
 
+function sameToolValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, index) => sameToolValue(item, b[index]))
+    );
+  }
+  const recordA = a as Record<string, unknown>;
+  const recordB = b as Record<string, unknown>;
+  const keysA = Object.keys(recordA);
+  const keysB = Object.keys(recordB);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(recordB, key)) return false;
+    if (!sameToolValue(recordA[key], recordB[key])) return false;
+  }
+  return true;
+}
+
+function sameProjectedToolContent(a: AcpToolCallState, b: AcpToolCallState): boolean {
+  return (
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.command === b.command &&
+    a.detail === b.detail &&
+    a.approvalCommand === b.approvalCommand &&
+    sameToolValue(a.changedPaths, b.changedPaths) &&
+    sameToolValue(a.data, b.data)
+  );
+}
+
 // Agents can resend whole calls while streaming arguments.
 function shouldPersistToolUpdate(
   context: Pick<ActiveAcpTurn, "toolUpdatesSkipped">,
@@ -3590,6 +3678,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* Ref.update(compactionMarkers, (current) =>
             new Map(current).set(sessionId, Symbol()),
           );
+          yield* Ref.update(contextUsageBySessionId, (current) => {
+            if (!current.has(sessionId)) return current;
+            const updated = new Map(current);
+            updated.delete(sessionId);
+            return updated;
+          });
           yield* Ref.update(deliveredAppContext, (current) => {
             if (!current.has(sessionId)) return current;
             const updated = new Map(current);
@@ -4471,6 +4565,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context.backgroundFinalizeGeneration += 1;
           const fiber = context.backgroundFinalizeFiber;
           context.backgroundFinalizeFiber = undefined;
+          if (fiber !== undefined) {
+            yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid);
+          }
+        });
+        const cancelHeldPendingToolRegressions = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+        ) {
+          context.heldPendingToolRegressions.clear();
+          context.heldPendingToolRegressionGeneration += 1;
+          const fiber = context.heldPendingToolRegressionFiber;
+          context.heldPendingToolRegressionFiber = undefined;
           if (fiber !== undefined) {
             yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid);
           }
@@ -7909,6 +8014,140 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return next ?? current;
           });
 
+        let projectToolCall: (
+          context: ActiveAcpTurn,
+          previous: AcpToolCallState | undefined,
+          previousStatus: ProjectedToolStatus | undefined,
+          toolCall: AcpToolCallState,
+          status: ProjectedToolStatus,
+          projectedStatus: ProjectedToolStatus | undefined,
+        ) => Effect.Effect<void> = () => Effect.void;
+
+        let scheduleHeldPendingToolRegressionFlush: (
+          context: ActiveAcpTurn,
+        ) => Effect.Effect<void> = () => Effect.void;
+
+        const flushDueHeldPendingToolRegressions = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          generation: number,
+        ) {
+          if (
+            context.finalized ||
+            context.interrupted ||
+            context.heldPendingToolRegressionGeneration !== generation
+          ) {
+            return;
+          }
+          const nowMs = yield* Clock.currentTimeMillis;
+          const due: Array<
+            readonly [
+              string,
+              {
+                readonly dueAtMs: number;
+                readonly previous: AcpToolCallState | undefined;
+                readonly previousStatus: ProjectedToolStatus | undefined;
+                readonly toolCall: AcpToolCallState;
+              },
+            ]
+          > = [];
+          for (const [toolCallId, entry] of context.heldPendingToolRegressions) {
+            if (entry.dueAtMs <= nowMs) {
+              due.push([toolCallId, entry]);
+              context.heldPendingToolRegressions.delete(toolCallId);
+            }
+          }
+          for (const [toolCallId, entry] of due) {
+            if (context.finalized || context.interrupted) return;
+            if (context.tools.get(toolCallId) !== entry.toolCall) continue;
+            context.toolUpdatesSkipped.set(toolCallId, 0);
+            yield* projectToolCall(
+              context,
+              entry.previous,
+              entry.previousStatus,
+              entry.toolCall,
+              "pending",
+              undefined,
+            );
+          }
+          if (context.heldPendingToolRegressionGeneration === generation) {
+            // Clear before rescheduling so scheduleHeldPendingToolRegressionFlush never self-interrupts.
+            context.heldPendingToolRegressionFiber = undefined;
+            if (
+              !context.finalized &&
+              !context.interrupted &&
+              context.heldPendingToolRegressions.size > 0
+            ) {
+              yield* scheduleHeldPendingToolRegressionFlush(context);
+            }
+          }
+        });
+
+        scheduleHeldPendingToolRegressionFlush = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+        ) {
+          context.heldPendingToolRegressionGeneration += 1;
+          const existingFiber = context.heldPendingToolRegressionFiber;
+          context.heldPendingToolRegressionFiber = undefined;
+          if (existingFiber !== undefined) {
+            yield* Fiber.interrupt(existingFiber).pipe(Effect.forkDetach, Effect.asVoid);
+          }
+          if (
+            context.finalized ||
+            context.interrupted ||
+            context.heldPendingToolRegressions.size === 0
+          ) {
+            return;
+          }
+          let earliestDueAtMs = Number.POSITIVE_INFINITY;
+          for (const entry of context.heldPendingToolRegressions.values()) {
+            if (entry.dueAtMs < earliestDueAtMs) earliestDueAtMs = entry.dueAtMs;
+          }
+          const nowMs = yield* Clock.currentTimeMillis;
+          const delayMs = Math.max(0, earliestDueAtMs - nowMs);
+          const generation = context.heldPendingToolRegressionGeneration;
+          const callbackGeneration = yield* Ref.get(runtimeCallbackGeneration);
+          context.heldPendingToolRegressionFiber = yield* Effect.sleep(
+            Duration.millis(delayMs),
+          ).pipe(
+            Effect.andThen(
+              runRuntimeCallbackAtGeneration(
+                callbackGeneration,
+                flushDueHeldPendingToolRegressions(context, generation),
+              ),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (context.heldPendingToolRegressionGeneration === generation) {
+                  context.heldPendingToolRegressionFiber = undefined;
+                }
+              }),
+            ),
+            Effect.asVoid,
+            Effect.forkIn(sessionScope),
+          );
+        });
+
+        const flushHeldPendingToolRegression = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          toolCallId: string,
+        ) {
+          const entry = context.heldPendingToolRegressions.get(toolCallId);
+          if (entry === undefined) return;
+          context.heldPendingToolRegressions.delete(toolCallId);
+          yield* scheduleHeldPendingToolRegressionFlush(context);
+          if (context.finalized || context.interrupted) return;
+          if (context.tools.get(toolCallId) !== entry.toolCall) return;
+          context.toolUpdatesSkipped.set(toolCallId, 0);
+          yield* projectToolCall(
+            context,
+            entry.previous,
+            entry.previousStatus,
+            entry.toolCall,
+            "pending",
+            undefined,
+          );
+        });
+
         emitTool = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           incoming: AcpToolCallState,
@@ -8002,6 +8241,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             projectedStatus === undefined &&
             flavor.isProvisionalSubagentTool?.(toolCall)
           ) {
+            if (context.heldPendingToolRegressions.delete(toolCall.toolCallId)) {
+              yield* scheduleHeldPendingToolRegressionFlush(context);
+            }
             context.postSettleToolCallIds.delete(toolCall.toolCallId);
             yield* rearmDeferredFinalize(context);
             return;
@@ -8125,6 +8367,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             if (followsAgentWorkState) yield* syncNativeChildren(context);
             if (subagentUpdate.suppressNormalTool !== false) {
+              if (context.heldPendingToolRegressions.delete(toolCall.toolCallId)) {
+                yield* scheduleHeldPendingToolRegressionFlush(context);
+              }
               context.postSettleToolCallIds.delete(toolCall.toolCallId);
               yield* rearmDeferredFinalize(context);
               return;
@@ -8141,7 +8386,65 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ) {
             context.postSettleToolCallIds.add(toolCall.toolCallId);
           }
+          const status =
+            stoppedStatus ??
+            (flavor.isCancelledToolCall === undefined
+              ? stoppedToolStatus(context, toolCall)
+              : undefined) ??
+            toolStatus(toolCall.status);
+          const holdMs =
+            flavor.coalesceTransientPendingRegression === undefined
+              ? 0
+              : Duration.toMillis(flavor.coalesceTransientPendingRegression);
+          const isForegroundRegularTool =
+            holdMs > 0 &&
+            !context.finalized &&
+            !context.interrupted &&
+            projectedStatus === undefined &&
+            stoppedStatus === undefined &&
+            backgroundCommandTaskId === undefined &&
+            backgroundTaskId === undefined &&
+            flavor.isPersistentBackgroundTool?.(toolCall) !== true &&
+            flavor.extractSubagentUpdate?.(toolCall) === undefined &&
+            flavor.toolMayChangeOutlivingSubagents?.(toolCall) !== true;
+          const projected = context.projectedTools.get(toolCall.toolCallId);
           if (
+            isForegroundRegularTool &&
+            status === "pending" &&
+            projected !== undefined &&
+            projected.status === "running" &&
+            sameProjectedToolContent(projected.toolCall, toolCall)
+          ) {
+            const existingHeld = context.heldPendingToolRegressions.get(toolCall.toolCallId);
+            const dueAtMs = existingHeld?.dueAtMs ?? (yield* Clock.currentTimeMillis) + holdMs;
+            context.heldPendingToolRegressions.set(toolCall.toolCallId, {
+              dueAtMs,
+              previous: existingHeld?.previous ?? projected.toolCall,
+              previousStatus: existingHeld?.previousStatus ?? projected.status,
+              toolCall,
+            });
+            yield* scheduleHeldPendingToolRegressionFlush(context);
+            yield* rearmDeferredFinalize(context);
+            return;
+          }
+          const hadHeldPending = context.heldPendingToolRegressions.delete(toolCall.toolCallId);
+          if (hadHeldPending) {
+            yield* scheduleHeldPendingToolRegressionFlush(context);
+            if (
+              isForegroundRegularTool &&
+              status === "running" &&
+              projected !== undefined &&
+              projected.status === "running" &&
+              sameProjectedToolContent(projected.toolCall, toolCall)
+            ) {
+              context.toolUpdatesSkipped.set(toolCall.toolCallId, 0);
+              yield* rearmDeferredFinalize(context);
+              return;
+            }
+            context.toolUpdatesSkipped.set(toolCall.toolCallId, 0);
+          }
+          if (
+            !hadHeldPending &&
             stoppedStatus === undefined &&
             !shouldPersistToolUpdate(
               context,
@@ -8154,13 +8457,26 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* rearmDeferredFinalize(context);
             return;
           }
+          yield* projectToolCall(
+            context,
+            hadHeldPending ? (projected?.toolCall ?? previous) : previous,
+            hadHeldPending ? (projected?.status ?? previousStatus) : previousStatus,
+            toolCall,
+            status,
+            projectedStatus,
+          );
+        });
+
+        projectToolCall = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          previous: AcpToolCallState | undefined,
+          previousStatus: ProjectedToolStatus | undefined,
+          toolCall: AcpToolCallState,
+          status: ProjectedToolStatus,
+          projectedStatus: ProjectedToolStatus | undefined,
+        ) {
           context.heldOutput.delete(toolCall.toolCallId);
-          const status =
-            stoppedStatus ??
-            (flavor.isCancelledToolCall === undefined
-              ? stoppedToolStatus(context, toolCall)
-              : undefined) ??
-            toolStatus(toolCall.status);
+          context.projectedTools.set(toolCall.toolCallId, { toolCall, status });
           const now = yield* DateTime.now;
           // Agents can reuse tool call ids across turns, for example after their process restarts.
           const nativeItemId = `${context.nativeTurnId}:tool:${toolCall.toolCallId}`;
@@ -8289,14 +8605,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   : undefined;
             }
             if (status === "completed") {
-              if (firstCompletion && counts.after === undefined) {
-                context.contextUsage = null;
-                yield* Ref.update(contextUsageBySessionId, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(context.nativeThreadId);
-                  return updated;
-                });
-              }
               // A completion projected at turn end must not swallow the agent's later real one.
               yield* markSessionCompacted(
                 context.nativeThreadId,
@@ -8304,6 +8612,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? toolCall.toolCallId.slice("acp-compaction:".length)
                   : undefined,
               );
+              if (firstCompletion && counts.after !== undefined && context.contextUsage !== null) {
+                // Pre-completion usage already reflects the compacted context; restore it in the
+                // session cache after markSessionCompacted cleared the pre-compaction entry.
+                yield* Ref.update(contextUsageBySessionId, (current) =>
+                  new Map(current).set(context.nativeThreadId, context.contextUsage!),
+                );
+              } else {
+                context.contextUsage =
+                  (yield* Ref.get(contextUsageBySessionId)).get(context.nativeThreadId) ?? null;
+              }
             }
           } else if (mcpIdentity !== undefined) {
             const toolName = `${mcpIdentity.server}.${mcpIdentity.tool}`;
@@ -8642,7 +8960,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           update: AcpPlanUpdate,
           sessionScoped: boolean,
         ) {
-          yield* closeTextStreams(context);
           let plans = sessionScoped ? plansBySessionId.get(context.nativeThreadId) : context.plans;
           if (plans === undefined) {
             plans = new Map();
@@ -8670,6 +8987,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ordinal: yield* resolveItemOrdinal(context, nativeItemId),
               },
               latest: null,
+              lastReportedRunId: null,
             };
           }
           const { origin } = planState;
@@ -8734,7 +9052,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               markdown,
             };
           }
+          if (
+            planState.latest !== null &&
+            planState.lastReportedRunId === context.input.runId &&
+            samePlanArtifact(planState.latest, plan)
+          ) {
+            return;
+          }
+          yield* closeTextStreams(context);
           planState.latest = plan;
+          planState.lastReportedRunId = context.input.runId;
           plans.set(update.nativePlanId, planState);
           const completed = plan.status === "completed" || plan.status === "superseded";
           const nodeKind = plan.kind === "todo_list" ? "todo_list" : "plan";
@@ -9704,7 +10031,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               (event) => event._tag === "UsageUpdated" || event._tag === "SessionInfoUpdated",
             );
             if (stateEvent === undefined) return;
+            let shouldPublish = true;
             if (stateEvent._tag === "UsageUpdated") {
+              const previousUsage = (yield* Ref.get(contextUsageBySessionId)).get(
+                notification.sessionId,
+              );
               yield* Ref.update(contextUsageBySessionId, (current) =>
                 new Map(current).set(notification.sessionId, stateEvent.usage),
               );
@@ -9742,7 +10073,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   });
                 }
               }
+              const knownProviderThread = (yield* Ref.get(providerThreadByNativeSessionId)).get(
+                notification.sessionId,
+              );
+              // Keep the first usage after an empty cache (compaction or fresh session)
+              // and finalized-window updates so updatedAt stays fresh for contextWindow checks.
+              if (
+                context?.finalized !== true &&
+                previousUsage !== undefined &&
+                knownProviderThread !== undefined &&
+                Equal.equals(previousUsage, stateEvent.usage) &&
+                Equal.equals(knownProviderThread.contextUsage ?? null, stateEvent.usage)
+              ) {
+                shouldPublish = false;
+              }
             } else {
+              if (Object.keys(stateEvent.metadata).length === 0) return;
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
                 const merged = {
                   ...current.get(notification.sessionId),
@@ -9753,8 +10099,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (context?.nativeThreadId === notification.sessionId) {
                 context.nativeMetadata = metadata;
               }
+              const knownProviderThread = (yield* Ref.get(providerThreadByNativeSessionId)).get(
+                notification.sessionId,
+              );
+              if (
+                context?.finalized !== true &&
+                knownProviderThread !== undefined &&
+                Equal.equals(knownProviderThread.nativeMetadata ?? null, metadata)
+              ) {
+                shouldPublish = false;
+              }
             }
-            yield* publishProviderThreadState(notification.sessionId, context);
+            if (shouldPublish) {
+              yield* publishProviderThreadState(notification.sessionId, context);
+            }
             return;
           }
           if (yield* followNativeChild(notification, context)) return;
@@ -10287,6 +10645,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             params.sessionId === (yield* Ref.get(activeSessionId))
               ? context.tools.get(params.toolCall.toolCallId)
               : undefined;
+          if (tracked !== undefined) {
+            yield* flushHeldPendingToolRegression(context, params.toolCall.toolCallId);
+          }
           const presentation = flavor.approvalPresentation?.(params, parsed, tracked);
           const approvalOptions = flavor.approvalOptions?.(params);
           const nativeRequestId = params.toolCall.toolCallId;
@@ -12979,6 +13340,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (settledStatus === "completed") confirmInstructions(context.openingInstructions);
           const threadDisposition = options?.threadDisposition ?? "reusable";
           yield* cancelDeferredFinalize(context);
+          yield* cancelHeldPendingToolRegressions(context);
           settledAgentWork = agentWork;
           yield* cancelUnsettledReplyVerification(context);
           yield* cancelRunningOutputTokensRetry(context);
@@ -15187,6 +15549,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               stoppedToolCallIds: new Set(),
               toolUpdatesSkipped: new Map(),
               toolStartedAt: new Map(),
+              projectedTools: new Map(),
+              heldPendingToolRegressions: new Map(),
+              heldPendingToolRegressionGeneration: 0,
+              heldPendingToolRegressionFiber: undefined,
               startTokenCount: positiveTokenCount(initialContextUsage),
               compactionCounts: new Map(),
               pendingAfterCompaction: undefined,
@@ -16846,6 +17212,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     });
                     const runTransition = Effect.gen(function* () {
                       context.interrupted = true;
+                      yield* cancelHeldPendingToolRegressions(context);
                       const retryFiber = context.outcomeRetryFiber;
                       const awaitingOutcomeRetry = context.awaitingOutcomeRetry;
                       context.outcomeRetryFiber = undefined;

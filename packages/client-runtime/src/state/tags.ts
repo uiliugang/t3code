@@ -23,6 +23,7 @@ import {
   type TagRegistrySnapshot,
   type TagReorderInput,
   type TagSetRepositoryTagsInput,
+  type TagSyncPayload,
   type TagSyncResult,
   type TagUpdateInput,
   type ThreadId,
@@ -472,6 +473,10 @@ export interface TagFanoutTransport<ETag = TagError, EScratch = ETag> {
     environmentId: EnvironmentId,
     input: TagReorderInput,
   ) => Effect.Effect<TagRegistrySnapshot, ETag>;
+  readonly syncApply?: (
+    environmentId: EnvironmentId,
+    input: TagClientSyncApplyInput,
+  ) => Effect.Effect<TagSyncResult, ETag>;
   readonly setScratchThreadTags: (input: {
     readonly environmentId: EnvironmentId;
     readonly commandId: CommandId;
@@ -568,19 +573,26 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
     return options.getMergedTagById?.(tagId);
   };
 
-  const findLocalActiveAlias = (
+  const findLocalCanonicalActiveTag = (
     environmentId: EnvironmentId,
-    tag: Pick<TagEntity, "id" | "normalizedName">,
+    tagId: TagId,
   ): TagEntity | undefined => {
     const snap = options.getEnvironmentSnapshot?.(environmentId);
     if (snap === undefined) return undefined;
     const byId = new Map(snap.tags.map((entry) => [entry.id, entry]));
-    const canonical = resolveCanonicalTagId(tag.id, byId);
+    const canonical = resolveCanonicalTagId(tagId, byId);
     const direct = canonical === null ? undefined : byId.get(canonical);
-    if (direct !== undefined && direct.deletedAt === null) {
-      return direct;
-    }
-    return snap.tags.find(
+    return direct !== undefined && direct.deletedAt === null ? direct : undefined;
+  };
+
+  const findLocalActiveAlias = (
+    environmentId: EnvironmentId,
+    tag: Pick<TagEntity, "id" | "normalizedName">,
+  ): TagEntity | undefined => {
+    const direct = findLocalCanonicalActiveTag(environmentId, tag.id);
+    if (direct !== undefined) return direct;
+    const snap = options.getEnvironmentSnapshot?.(environmentId);
+    return snap?.tags.find(
       (entry) => entry.deletedAt === null && entry.normalizedName === tag.normalizedName,
     );
   };
@@ -644,37 +656,55 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
         idMap.set(requestedId, requestedId);
         continue;
       }
-      const localExisting = findLocalActiveAlias(environmentId, tag);
+      const localExisting =
+        options.transport.syncApply !== undefined
+          ? findLocalCanonicalActiveTag(environmentId, tag.id)
+          : findLocalActiveAlias(environmentId, tag);
       if (localExisting !== undefined) {
         idMap.set(requestedId, localExisting.id);
         confirmedIds.add(localExisting.id);
         continue;
       }
-      const created = yield* options.transport
-        .create(environmentId, {
-          id: tag.id,
-          name: tag.name,
-          color: tag.color,
-          ...(tag.icon === undefined ? {} : { icon: tag.icon }),
-          sortOrder: tag.sortOrder,
-          pinnedAt: tag.pinnedAt,
-          ...(tag.draftScopeDefault === undefined
-            ? {}
-            : { draftScopeDefault: tag.draftScopeDefault }),
-          updatedAt: tag.createdAt,
-        })
-        .pipe(Effect.orElseSucceed(() => undefined));
-      if (created !== undefined) {
-        idMap.set(requestedId, created.id);
-        confirmedIds.add(created.id);
-      } else {
-        const fallbackLocal = findLocalActiveAlias(environmentId, tag);
-        if (fallbackLocal !== undefined) {
-          idMap.set(requestedId, fallbackLocal.id);
-          confirmedIds.add(fallbackLocal.id);
-        } else {
-          idMap.set(requestedId, tag.id);
+      if (options.transport.syncApply !== undefined) {
+        const synced = yield* options.transport
+          .syncApply(environmentId, { payload: { tags: [tag], repositoryTags: [] } })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (synced !== undefined) {
+          const syncedById = new Map(synced.snapshot.tags.map((entry) => [entry.id, entry]));
+          const canonical = resolveCanonicalTagId(tag.id, syncedById);
+          idMap.set(requestedId, canonical ?? tag.id);
+          if (canonical !== null) {
+            confirmedIds.add(canonical);
+          }
+          continue;
         }
+      } else {
+        const created = yield* options.transport
+          .create(environmentId, {
+            id: tag.id,
+            name: tag.name,
+            color: tag.color,
+            ...(tag.icon === undefined ? {} : { icon: tag.icon }),
+            sortOrder: tag.sortOrder,
+            pinnedAt: tag.pinnedAt,
+            ...(tag.draftScopeDefault === undefined
+              ? {}
+              : { draftScopeDefault: tag.draftScopeDefault }),
+            updatedAt: tag.createdAt,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (created !== undefined) {
+          idMap.set(requestedId, created.id);
+          confirmedIds.add(created.id);
+          continue;
+        }
+      }
+      const fallbackLocal = findLocalActiveAlias(environmentId, tag);
+      if (fallbackLocal !== undefined) {
+        idMap.set(requestedId, fallbackLocal.id);
+        confirmedIds.add(fallbackLocal.id);
+      } else {
+        idMap.set(requestedId, tag.id);
       }
     }
     return { idMap, confirmedIds };
@@ -714,12 +744,49 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
       ),
     );
 
+  const collectRenamedAliases = (
+    updated: TagEntity,
+    preUpdateNormalizedName: string | undefined,
+    targetEnvironmentId: EnvironmentId,
+  ): ReadonlyArray<TagEntity> => {
+    const aliases = new Map<TagId, TagEntity>();
+    const visit = (tags: ReadonlyArray<TagEntity>) => {
+      const byId = new Map(tags.map((entry) => [entry.id, entry]));
+      for (const entry of tags) {
+        if (entry.id === updated.id || aliases.has(entry.id)) continue;
+        const pointsToUpdated =
+          entry.mergedIntoTagId === updated.id ||
+          resolveCanonicalTagId(entry.id, byId) === updated.id;
+        const samePreUpdateName =
+          preUpdateNormalizedName !== undefined &&
+          entry.deletedAt === null &&
+          entry.normalizedName === preUpdateNormalizedName;
+        if (!pointsToUpdated && !samePreUpdateName) continue;
+        aliases.set(entry.id, {
+          ...entry,
+          name: updated.name,
+          normalizedName: updated.normalizedName,
+          updatedAt: updated.updatedAt,
+          updatedByEnvironmentId: updated.updatedByEnvironmentId,
+          deletedAt: updated.updatedAt,
+          mergedIntoTagId: updated.id,
+        });
+      }
+    };
+    const merged = options.getMergedRegistry?.();
+    if (merged !== undefined) visit(merged.allTags);
+    const targetSnap = options.getEnvironmentSnapshot?.(targetEnvironmentId);
+    if (targetSnap !== undefined) visit(targetSnap.tags);
+    return Array.from(aliases.values());
+  };
+
   const runFanout = Effect.fn("tags.runFanout")(function* <TPayload, TResult>(
     operation: "create" | "update" | "delete" | "setRepositoryTags" | "reorder",
     payload: TPayload,
     invoke: (environmentId: EnvironmentId, payload: TPayload) => Effect.Effect<TResult, ETag>,
     backfillTagIds: ReadonlyArray<TagId> = [],
     remapPayload?: (payload: TPayload, idMap: ReadonlyMap<TagId, TagId>) => TPayload,
+    toSyncPayload?: (value: TResult, targetEnvironmentId: EnvironmentId) => TagSyncPayload | null,
   ): Effect.fn.Return<TagFanoutResult<TResult>, ETag | TagError> {
     const targets = orderTagWriteTargets(
       options.getConnectedEnvironmentIds(),
@@ -737,11 +804,33 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
       remapPayload,
     );
     const fanoutEnvironmentIds = targets.slice(1);
+    const syncApply = options.transport.syncApply;
     if (fanoutEnvironmentIds.length > 0) {
       yield* Effect.forEach(
         fanoutEnvironmentIds,
-        (environmentId) =>
-          invokeWithBackfill(environmentId, payload, backfillTagIds, invoke, remapPayload).pipe(
+        (environmentId) => {
+          // Replicate the primary's committed record so secondary environments preserve
+          // `updatedByEnvironmentId = primaryEnvironmentId` instead of stamping competing LWW
+          // versions with the same `updatedAt` (an older peer with a higher ID would strip newer
+          // fields and win tie-breaking back over primary).
+          const syncPayload =
+            syncApply !== undefined && toSyncPayload !== undefined
+              ? toSyncPayload(value, environmentId)
+              : null;
+          const replicate: Effect.Effect<void, ETag> =
+            syncApply !== undefined && syncPayload !== null
+              ? syncApply(environmentId, {
+                  payload: syncPayload,
+                  sourceEnvironmentId: primaryEnvironmentId,
+                }).pipe(Effect.asVoid)
+              : invokeWithBackfill(
+                  environmentId,
+                  payload,
+                  backfillTagIds,
+                  invoke,
+                  remapPayload,
+                ).pipe(Effect.asVoid);
+          return replicate.pipe(
             Effect.catch((error) =>
               options.onFanoutError === undefined
                 ? Effect.logWarning("Tag fan-out write failed.", {
@@ -751,8 +840,8 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
                   })
                 : options.onFanoutError({ environmentId, operation, error }),
             ),
-            Effect.asVoid,
-          ),
+          );
+        },
         { concurrency: "unbounded", discard: true },
       ).pipe(Effect.forkDetach({ startImmediately: true }));
     }
@@ -809,19 +898,36 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
         id: input.id ?? genId(),
         updatedAt: input.updatedAt ?? now(),
       };
-      return runFanout("create", payload, options.transport.create);
+      return runFanout("create", payload, options.transport.create, [], undefined, (created) => ({
+        tags: [created],
+        repositoryTags: [],
+      }));
     },
     updateTag: (input: TagUpdateInput) => {
       const payload: TagUpdateInput = {
         ...input,
         updatedAt: input.updatedAt ?? now(),
       };
+      const preUpdateNormalizedName = resolveMergedTag(payload.id)?.normalizedName;
       return runFanout(
         "update",
         payload,
         options.transport.update,
         [payload.id],
         (current, idMap) => ({ ...current, id: idMap.get(current.id) ?? current.id }),
+        (updated, targetEnvironmentId) => {
+          const renamed =
+            payload.name !== undefined && updated.normalizedName !== preUpdateNormalizedName;
+          return {
+            tags: renamed
+              ? [
+                  updated,
+                  ...collectRenamedAliases(updated, preUpdateNormalizedName, targetEnvironmentId),
+                ]
+              : [updated],
+            repositoryTags: [],
+          };
+        },
       );
     },
     deleteTag: Effect.fn("tags.deleteTag")(function* (input: TagDeleteInput) {
@@ -869,6 +975,8 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
         ...input,
         updatedAt: input.updatedAt ?? now(),
       };
+      // Binding updates never touch TagEntity metadata; fanning out `setRepositoryTags` directly
+      // ensures secondary-only bindings for this repository are also tombstoned.
       return runFanout(
         "setRepositoryTags",
         payload,
@@ -888,7 +996,19 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
       return runFanout(
         "reorder",
         payload,
-        options.transport.reorder,
+        (environmentId, current) =>
+          options.getMergedRegistry !== undefined || options.getMergedTagById !== undefined
+            ? ensureTagsOnEnvironment(environmentId, current.orderedTagIds).pipe(
+                Effect.flatMap((idMap) =>
+                  options.transport.reorder(environmentId, {
+                    ...current,
+                    orderedTagIds: Array.from(
+                      new Set(current.orderedTagIds.map((id) => idMap.get(id) ?? id)),
+                    ),
+                  }),
+                ),
+              )
+            : options.transport.reorder(environmentId, current),
         payload.orderedTagIds,
         (current, idMap) => ({
           ...current,
@@ -896,6 +1016,7 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
             new Set(current.orderedTagIds.map((id) => idMap.get(id) ?? id)),
           ),
         }),
+        (snapshot) => ({ tags: snapshot.tags, repositoryTags: [] }),
       );
     },
     setScratchThreadTags: Effect.fn("tags.setScratchThreadTags")(function* (
@@ -1607,7 +1728,8 @@ export function createTagAtoms<R, E>(
         | typeof WS_METHODS.tagsUpdate
         | typeof WS_METHODS.tagsDelete
         | typeof WS_METHODS.tagsSetRepositoryTags
-        | typeof WS_METHODS.tagsReorder,
+        | typeof WS_METHODS.tagsReorder
+        | typeof WS_METHODS.tagsSyncApply,
     >(
       environmentId: EnvironmentId,
       tag: TTag,
@@ -1625,6 +1747,7 @@ export function createTagAtoms<R, E>(
         setRepositoryTags: (environmentId, input) =>
           runEnv(environmentId, WS_METHODS.tagsSetRepositoryTags, input),
         reorder: (environmentId, input) => runEnv(environmentId, WS_METHODS.tagsReorder, input),
+        syncApply: (environmentId, input) => runEnv(environmentId, WS_METHODS.tagsSyncApply, input),
         setScratchThreadTags: (input) =>
           registry
             .run(

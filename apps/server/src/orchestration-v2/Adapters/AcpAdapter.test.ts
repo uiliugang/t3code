@@ -1882,6 +1882,7 @@ describe("AcpAdapter", () => {
                 ? [
                     u.plan("control", [item("First")]),
                     u.plan("control", [item("Replacement")]),
+                    u.plan("control", [item("Replacement")]),
                     {
                       sessionUpdate: "plan_removed",
                       planId: "control",
@@ -1931,6 +1932,362 @@ describe("AcpAdapter", () => {
       assert.equal(replacement?.nodeId, first[4]!.nodeId);
       assert.equal(replacement?.id, first[4]!.id);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("projects running -> pending -> running unchanged when coalescing is disabled", () =>
+    Effect.gen(function* () {
+      const acp = yield* openAcpHarness({
+        runtime: {
+          onPrompt: Effect.fn("defaultPendingRegression.onPrompt")(function* (_p, _o, ctrl) {
+            yield* emit(
+              ctrl,
+              u.state("running"),
+              u.tc("call_default", "git status", "execute", "in_progress", {
+                rawInput: { command: "git status" },
+              }),
+              u.tcu("call_default", { status: "pending" }),
+              u.tcu("call_default", { status: "in_progress" }),
+              u.tcu("call_default", { status: "completed" }),
+              u.state("idle", { stopReason: "end_turn" }),
+            );
+            return END_TURN;
+          }),
+        },
+      });
+      yield* acp.thread.turn("run");
+      const statuses = acp
+        .eventsOf("turn_item.updated")
+        .filter((e) => e.turnItem.nativeItemRef?.nativeId === "call_default")
+        .map((e) => e.turnItem.status);
+      assert.deepEqual(statuses, ["running", "pending", "running", "completed"]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "deduplicates unchanged usage_update and session_info_update snapshots while preserving compaction freshness, metadata clears, and late usage",
+    () =>
+      Effect.gen(function* () {
+        const promptOpen = yield* Deferred.make<void>();
+        const releasePrompt = yield* Deferred.make<void>();
+        const acp = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("dedupUsageInfo.onPrompt")(function* () {
+              yield* Deferred.succeed(promptOpen, undefined);
+              yield* Deferred.await(releasePrompt);
+              return END_TURN;
+            }),
+          },
+        });
+        const threadEvents = () => acp.eventsOf("provider_thread.updated");
+        const awaitThreadEvent = (
+          predicate: (event: ReturnType<typeof threadEvents>[number]) => boolean,
+        ) => acp.harness.awaitEventOf("provider_thread.updated", predicate);
+
+        const turn = yield* acp.thread.startTurn("inspect usage");
+        yield* Deferred.await(promptOpen);
+        const baselineCount = threadEvents().length;
+
+        // Duplicate usage_update suppresses extra publishes; size or cost changes still publish.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 10_000,
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 10_000,
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 20_000,
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 20_000,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 20_000,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+        // First identical usage_update after active-turn compaction must still publish with a fresher updatedAt.
+        yield* acp.controller().emitSessionUpdate(u.compact("c1", "completed"));
+        yield* acp.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "compaction" && e.turnItem.status === "completed",
+        );
+        const beforePostCompactUsageEvents = threadEvents();
+        // Expected: [used=1000/size=10000, size=20000, +cost, compaction reportSessionCompacted]
+        assert.equal(beforePostCompactUsageEvents.length, baselineCount + 4);
+        assert.deepEqual(
+          beforePostCompactUsageEvents
+            .slice(baselineCount, baselineCount + 3)
+            .map((e) => e.providerThread.contextUsage),
+          [
+            { usedTokens: 1_000, maxTokens: 10_000 },
+            { usedTokens: 1_000, maxTokens: 20_000 },
+            { usedTokens: 1_000, maxTokens: 20_000, cost: { amount: 0.01, currency: "USD" } },
+          ],
+        );
+        const afterActiveCompactUpdatedAt = DateTime.toEpochMillis(
+          beforePostCompactUsageEvents.at(-1)!.providerThread.updatedAt,
+        );
+
+        yield* TestClock.adjust("1 second");
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 20_000,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+        // A duplicate compaction completed patch must not clear the newly recorded post-compaction usage.
+        yield* acp.controller().emitSessionUpdate(u.compact("c1", "completed"));
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 20_000,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+
+        // Duplicate session_info_update and empty _meta updates do not publish; explicit null clears do.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          title: "Tracked title",
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          title: "Tracked title",
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          _meta: { injectedSteerId: "noop-steer" },
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          title: null,
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          title: null,
+        });
+
+        // Finalize the turn; awaiting terminal drains all in-turn provider_thread.updated events in FIFO order.
+        yield* Deferred.succeed(releasePrompt, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+
+        const postCompactInTurnEvents = threadEvents().slice(beforePostCompactUsageEvents.length);
+        // Expected: [post-compact usage, title="Tracked title", title=null, finalizeTurn]
+        assert.equal(postCompactInTurnEvents.length, 4);
+        assert.isAbove(
+          DateTime.toEpochMillis(postCompactInTurnEvents[0]!.providerThread.updatedAt),
+          afterActiveCompactUpdatedAt,
+        );
+        assert.equal(
+          postCompactInTurnEvents[1]!.providerThread.nativeMetadata?.title,
+          "Tracked title",
+        );
+        assert.isNull(postCompactInTurnEvents[2]!.providerThread.nativeMetadata?.title);
+        assert.deepEqual(postCompactInTurnEvents[3]!.providerThread.contextUsage, {
+          usedTokens: 1_000,
+          maxTokens: 20_000,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+
+        const settledCount = threadEvents().length;
+        const settledUpdatedAt = DateTime.toEpochMillis(
+          threadEvents().at(-1)!.providerThread.updatedAt,
+        );
+
+        // Post-turn duplicate usage is skipped, while changed late usage publishes with idle + sessionScoped.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_000,
+          size: 20_000,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_500,
+          size: 20_000,
+        });
+        const lateEvent = yield* awaitThreadEvent(
+          (event) => event.providerThread.contextUsage?.usedTokens === 1_500,
+        );
+        assert.equal(threadEvents().length, settledCount + 1);
+        assert.equal(lateEvent.sessionScoped, true);
+        assert.equal(lateEvent.providerThread.status, "idle");
+        assert.isAbove(
+          DateTime.toEpochMillis(lateEvent.providerThread.updatedAt),
+          settledUpdatedAt,
+        );
+
+        // Idle compaction clears the usage cache so the first identical post-compaction usage still refreshes updatedAt.
+        const beforeIdleCompactUpdatedAt = DateTime.toEpochMillis(
+          lateEvent.providerThread.updatedAt,
+        );
+        const beforeIdleCompactCount = threadEvents().length;
+        yield* acp.controller().emitSessionUpdate(u.compact("c2", "completed"));
+        yield* TestClock.adjust("1 second");
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_500,
+          size: 20_000,
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_500,
+          size: 20_000,
+        });
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_600,
+          size: 20_000,
+        });
+        yield* awaitThreadEvent((event) => event.providerThread.contextUsage?.usedTokens === 1_600);
+        const afterIdleCompactEvents = threadEvents().slice(beforeIdleCompactCount);
+        // Expected: [post-idle-compact same-value 1_500, changed 1_600] (duplicate 1_500 suppressed).
+        assert.deepEqual(
+          afterIdleCompactEvents.map((e) => e.providerThread.contextUsage?.usedTokens),
+          [1_500, 1_600],
+        );
+        assert.isAbove(
+          DateTime.toEpochMillis(afterIdleCompactEvents[0]!.providerThread.updatedAt),
+          beforeIdleCompactUpdatedAt,
+        );
+        assert.equal(afterIdleCompactEvents[0]!.sessionScoped, true);
+        assert.equal(afterIdleCompactEvents[0]!.providerThread.status, "idle");
+
+        // Cross-turn replay of an already-completed compaction id must not clear Turn 2's usage.
+        const turn2PromptOpen = yield* Deferred.make<void>();
+        const releaseTurn2Prompt = yield* Deferred.make<void>();
+        let crossTurnPromptCount = 0;
+        const acpCrossTurn = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("crossTurnCompact.onPrompt")(function* () {
+              crossTurnPromptCount += 1;
+              if (crossTurnPromptCount === 2) {
+                yield* Deferred.succeed(turn2PromptOpen, undefined);
+                yield* Deferred.await(releaseTurn2Prompt);
+                return END_TURN;
+              }
+              return END_TURN;
+            }),
+          },
+        });
+        yield* acpCrossTurn.thread.turn("turn 1");
+        yield* acpCrossTurn.controller().emitSessionUpdate(u.compact("c-cross", "completed"));
+        yield* acpCrossTurn.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_500,
+          size: 20_000,
+        });
+        yield* acpCrossTurn.harness.awaitEventOf(
+          "provider_thread.updated",
+          (e) => e.providerThread.contextUsage?.usedTokens === 1_500,
+        );
+        const turn2 = yield* acpCrossTurn.thread.startTurn("turn 2");
+        yield* Deferred.await(turn2PromptOpen);
+        yield* acpCrossTurn.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 1_500,
+          size: 20_000,
+        });
+        yield* acpCrossTurn.controller().emitSessionUpdate(u.compact("c-cross", "completed"));
+        yield* acpCrossTurn.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "compaction" && e.turnItem.status === "completed",
+        );
+        yield* Deferred.succeed(releaseTurn2Prompt, undefined);
+        assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+        assert.equal(
+          acpCrossTurn.eventsOf("provider_thread.updated").at(-1)?.providerThread.contextUsage
+            ?.usedTokens,
+          1_500,
+        );
+
+        // A turn that compacts and finishes without a subsequent usage_update must finalize with contextUsage: null.
+        const compactOnlyPromptOpen = yield* Deferred.make<void>();
+        const releaseCompactOnlyPrompt = yield* Deferred.make<void>();
+        const acpCompactOnly = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("compactOnly.onPrompt")(function* () {
+              yield* Deferred.succeed(compactOnlyPromptOpen, undefined);
+              yield* Deferred.await(releaseCompactOnlyPrompt);
+              return END_TURN;
+            }),
+          },
+        });
+        const compactTurn = yield* acpCompactOnly.thread.startTurn("compact only");
+        yield* Deferred.await(compactOnlyPromptOpen);
+        yield* acpCompactOnly.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 180_000,
+          size: 200_000,
+        });
+        yield* acpCompactOnly.controller().emitSessionUpdate(u.compact("c-only", "completed"));
+        const compactItem = yield* acpCompactOnly.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "compaction" && e.turnItem.status === "completed",
+        );
+        assert.equal(
+          compactItem.turnItem.type === "compaction" ? compactItem.turnItem.beforeTokenCount : null,
+          180_000,
+        );
+        yield* Deferred.succeed(releaseCompactOnlyPrompt, undefined);
+        assert.equal((yield* compactTurn.awaitTerminal()).status, "completed");
+        assert.isNull(
+          acpCompactOnly.eventsOf("provider_thread.updated").at(-1)?.providerThread.contextUsage,
+        );
+
+        // Pre-completion post-compaction usage (counts.after !== undefined) must survive completed -> finalizeTurn.
+        const preReportedOpen = yield* Deferred.make<void>();
+        const releasePreReported = yield* Deferred.make<void>();
+        const acpPreReported = yield* openAcpHarness({
+          runtime: {
+            onPrompt: Effect.fn("preReportedCompact.onPrompt")(function* () {
+              yield* Deferred.succeed(preReportedOpen, undefined);
+              yield* Deferred.await(releasePreReported);
+              return END_TURN;
+            }),
+          },
+        });
+        const preReportedTurn = yield* acpPreReported.thread.startTurn("pre-reported compact");
+        yield* Deferred.await(preReportedOpen);
+        yield* acpPreReported.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 150_000,
+          size: 200_000,
+        });
+        yield* acpPreReported.controller().emitSessionUpdate(u.compact("c-pre", "in_progress"));
+        yield* acpPreReported.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 18_000,
+          size: 200_000,
+        });
+        yield* acpPreReported.controller().emitSessionUpdate(u.compact("c-pre", "completed"));
+        const preReportedItem = yield* acpPreReported.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "compaction" && e.turnItem.status === "completed",
+        );
+        assert.equal(
+          preReportedItem.turnItem.type === "compaction"
+            ? preReportedItem.turnItem.afterTokenCount
+            : null,
+          18_000,
+        );
+        yield* Deferred.succeed(releasePreReported, undefined);
+        assert.equal((yield* preReportedTurn.awaitTerminal()).status, "completed");
+        assert.equal(
+          acpPreReported.eventsOf("provider_thread.updated").at(-1)?.providerThread.contextUsage
+            ?.usedTokens,
+          18_000,
+        );
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("replays history in order, with stable earlier snapshots", () =>
@@ -6564,6 +6921,7 @@ describe("AcpAdapter", () => {
           .steer("Injected steer", { appContext: ctx("Note D") })
           .pipe(Effect.forkScoped);
         yield* Deferred.await(injectedSent);
+        const threadUpdatesBeforeSteerAck = acp.eventsOf("provider_thread.updated").length;
         yield* acp.controller().emitSessionUpdate({
           sessionUpdate: "session_info_update",
           _meta: { injectedSteerId: "steer-injected-1" },
@@ -6572,6 +6930,11 @@ describe("AcpAdapter", () => {
         assert.include(steeredTexts.at(-1) ?? "", tag("Note D"));
         yield* Deferred.succeed(g3.gate, END_TURN);
         yield* t3.awaitTerminal();
+        // Awaiting terminal drains the harness queue; only finalizeTurn emits a provider_thread.updated.
+        assert.equal(
+          acp.eventsOf("provider_thread.updated").length,
+          threadUpdatesBeforeSteerAck + 1,
+        );
 
         yield* acp.thread.turn("Start native turn 4", { appContext: ctx("Note D") });
         assert.notInclude(prompts.at(-1) ?? "", "external_mcp_app_item-1");

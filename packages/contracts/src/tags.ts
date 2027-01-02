@@ -384,6 +384,95 @@ const compareDuplicateWinner = (left: TagEntity, right: TagEntity): number => {
   return byCreatedAt !== 0 ? byCreatedAt : compareStrings(left.id, right.id);
 };
 
+const DRAFT_SCOPE_MODE_RANK = {
+  auto: 0,
+  ask: 1,
+  repositories: 2,
+  scratch: 3,
+} as const;
+
+function pickStringMin<T extends string>(left: T | undefined, right: T | undefined): T | undefined {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  return compareStrings(left, right) <= 0 ? left : right;
+}
+
+function mergeEqualLwwLastSelection(
+  left: TagDraftScopeDefault["lastSelection"],
+  right: TagDraftScopeDefault["lastSelection"],
+): TagDraftScopeDefault["lastSelection"] {
+  if (left === undefined) return right;
+  if (right === undefined) return left;
+  const environmentId = pickStringMin(left.environmentId, right.environmentId)!;
+  const repositoryKeys = normalizeDraftScopeRepositoryKeys([
+    ...left.repositoryKeys,
+    ...right.repositoryKeys,
+  ]).slice(0, MAX_TAG_DRAFT_SCOPE_REPOSITORIES);
+  return { environmentId, repositoryKeys };
+}
+
+function mergeEqualLwwDraftScopeDefault(
+  left: TagDraftScopeDefault | null | undefined,
+  right: TagDraftScopeDefault | null | undefined,
+): TagDraftScopeDefault | null {
+  const a = normalizeTagDraftScopeDefault(left);
+  const b = normalizeTagDraftScopeDefault(right);
+  if (a === null) return b;
+  if (b === null) return a;
+  if (tagDraftScopeDefaultsEqual(a, b)) return a;
+  // Total order with `scratch` as the absorbing top mode so mode+repositoryKeys join is associative.
+  const mode = DRAFT_SCOPE_MODE_RANK[a.mode] >= DRAFT_SCOPE_MODE_RANK[b.mode] ? a.mode : b.mode;
+  const preferredEnvironmentId = pickStringMin(
+    a.preferredEnvironmentId ?? undefined,
+    b.preferredEnvironmentId ?? undefined,
+  );
+  const rememberLastSelection =
+    a.rememberLastSelection === true || b.rememberLastSelection === true;
+  const lastSelection = mergeEqualLwwLastSelection(a.lastSelection, b.lastSelection);
+  const preferences = {
+    ...(preferredEnvironmentId === undefined ? {} : { preferredEnvironmentId }),
+    ...(rememberLastSelection ? { rememberLastSelection: true } : {}),
+    ...(lastSelection === undefined ? {} : { lastSelection }),
+  };
+  if (mode === "scratch") {
+    return normalizeTagDraftScopeDefault({ mode: "scratch", ...preferences });
+  }
+  const repositoryKeys = normalizeDraftScopeRepositoryKeys([
+    ...(a.mode === "scratch" ? [] : (a.repositoryKeys ?? [])),
+    ...(b.mode === "scratch" ? [] : (b.repositoryKeys ?? [])),
+  ]).slice(0, MAX_TAG_DRAFT_SCOPE_REPOSITORIES);
+  return normalizeTagDraftScopeDefault(
+    mode === "repositories"
+      ? { mode: "repositories", ...preferences, repositoryKeys }
+      : { mode, ...preferences, ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}) },
+  );
+}
+
+/**
+ * Commutative join for two copies of the exact same `(id, updatedAt, updatedByEnvironmentId)` LWW
+ * write: an older server/client decoding the tag strips newer optional fields (`icon`,
+ * `draftScopeDefault` preference fields), so equal-LWW merges keep the richer fields regardless of
+ * snapshot order. Newer writes always have a strictly larger `updatedAt` and replace completely.
+ */
+function mergeEqualLwwTag(left: TagEntity, right: TagEntity): TagEntity {
+  const icon = pickStringMin(left.icon ?? undefined, right.icon ?? undefined) ?? null;
+  const draftScopeDefault = mergeEqualLwwDraftScopeDefault(
+    left.draftScopeDefault,
+    right.draftScopeDefault,
+  );
+  if (
+    (left.icon ?? null) === icon &&
+    tagDraftScopeDefaultsEqual(left.draftScopeDefault, draftScopeDefault)
+  ) {
+    return left;
+  }
+  return {
+    ...left,
+    icon,
+    draftScopeDefault,
+  };
+}
+
 const maxIso = (left: IsoDateTime, right: IsoDateTime): IsoDateTime =>
   left >= right ? left : right;
 
@@ -462,19 +551,25 @@ export function mergeTagRegistries(
 
   // Step 1 & 2: Pure LWW merge over raw tag records (order-independent semilattice join).
   const rawTagsById = new Map<TagId, TagEntity>();
-  for (const tag of local.tags) {
+  const mergeRawTag = (tag: TagEntity) => {
     const raw = toRawTag(tag);
     const existing = rawTagsById.get(raw.id);
-    if (existing === undefined || compareLww(raw, existing) > 0) {
+    if (existing === undefined) {
       rawTagsById.set(raw.id, raw);
+      return;
     }
+    const cmp = compareLww(raw, existing);
+    if (cmp > 0) {
+      rawTagsById.set(raw.id, raw);
+    } else if (cmp === 0) {
+      rawTagsById.set(raw.id, mergeEqualLwwTag(existing, raw));
+    }
+  };
+  for (const tag of local.tags) {
+    mergeRawTag(tag);
   }
   for (const remoteTag of remote.tags) {
-    const raw = toRawTag(remoteTag);
-    const existing = rawTagsById.get(raw.id);
-    if (existing === undefined || compareLww(raw, existing) > 0) {
-      rawTagsById.set(raw.id, raw);
-    }
+    mergeRawTag(remoteTag);
   }
 
   // Step 3: Deterministically derive duplicate-name auto-merges by (createdAt, id) without

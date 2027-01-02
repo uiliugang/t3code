@@ -606,4 +606,102 @@ describe("tag contracts", () => {
       repositoryKeys: [TrimmedNonEmptyString.make("repo:a")],
     });
   });
+
+  it("preserves rememberLastSelection and icon on equal-LWW merges against older stripped copies in either order", () => {
+    const repoKey = TrimmedNonEmptyString.make("github.com/uiliugang/t3code");
+    const fullTag = makeTag({
+      id: "tag-remember",
+      name: "T3code",
+      icon: TagIconName.make("code-2"),
+      updatedAt: IsoDateTime.make("2027-01-02T14:12:23.257Z"),
+      updatedByEnvironmentId: envA,
+      draftScopeDefault: {
+        mode: "auto",
+        preferredEnvironmentId: envA,
+        repositoryKeys: [repoKey],
+        rememberLastSelection: true,
+        lastSelection: {
+          environmentId: envA,
+          repositoryKeys: [repoKey],
+        },
+      },
+    });
+    const strippedOlderCopy = makeTag({
+      id: "tag-remember",
+      name: "T3code",
+      icon: null,
+      updatedAt: IsoDateTime.make("2027-01-02T14:12:23.257Z"),
+      updatedByEnvironmentId: envA,
+      draftScopeDefault: {
+        mode: "auto",
+        preferredEnvironmentId: envA,
+        repositoryKeys: [repoKey],
+      },
+    });
+
+    const fullThenStripped = mergeTagRegistries(
+      { tags: [fullTag], repositoryTags: [] },
+      { tags: [strippedOlderCopy], repositoryTags: [] },
+    );
+    const strippedThenFull = mergeTagRegistries(
+      { tags: [strippedOlderCopy], repositoryTags: [] },
+      { tags: [fullTag], repositoryTags: [] },
+    );
+
+    expect(fullThenStripped.changed.tags).toEqual([]);
+    expect(fullThenStripped.merged.tags[0]?.icon).toBe("code-2");
+    expect(fullThenStripped.merged.tags[0]?.draftScopeDefault).toEqual(fullTag.draftScopeDefault);
+    expect(strippedThenFull.merged.tags[0]?.icon).toBe("code-2");
+    expect(strippedThenFull.merged.tags[0]?.draftScopeDefault).toEqual(fullTag.draftScopeDefault);
+
+    // A strictly newer write still clears rememberLastSelection and icon normally.
+    const newerCleared = makeTag({
+      id: "tag-remember",
+      name: "T3code",
+      icon: null,
+      updatedAt: IsoDateTime.make("2027-01-02T14:12:24.000Z"),
+      updatedByEnvironmentId: envA,
+      draftScopeDefault: {
+        mode: "auto",
+        preferredEnvironmentId: envA,
+        repositoryKeys: [repoKey],
+      },
+    });
+    const afterClear = mergeTagRegistries(fullThenStripped.merged, {
+      tags: [newerCleared],
+      repositoryTags: [],
+    });
+    expect(afterClear.merged.tags[0]?.icon).toBeNull();
+    expect(afterClear.merged.tags[0]?.draftScopeDefault).toEqual({
+      mode: "auto",
+      preferredEnvironmentId: envA,
+      repositoryKeys: [repoKey],
+    });
+
+    // Equal-LWW mode join is associative (including `scratch`) and bounds repositoryKeys to MAX_TAG_DRAFT_SCOPE_REPOSITORIES.
+    const sameStamp = {
+      id: "tag-assoc",
+      name: "Assoc",
+      updatedAt: IsoDateTime.make("2027-01-02T14:15:00.000Z"),
+      updatedByEnvironmentId: envA,
+    };
+    const x = makeTag({
+      ...sameStamp,
+      draftScopeDefault: { mode: "auto", repositoryKeys: [repoKey] },
+    });
+    const y = makeTag({ ...sameStamp, draftScopeDefault: { mode: "scratch" } });
+    const z = makeTag({ ...sameStamp, draftScopeDefault: { mode: "ask" } });
+    const xyThenZ = mergeTagRegistries(
+      mergeTagRegistries({ tags: [x], repositoryTags: [] }, { tags: [y], repositoryTags: [] })
+        .merged,
+      { tags: [z], repositoryTags: [] },
+    ).merged.tags[0]?.draftScopeDefault;
+    const xThenYz = mergeTagRegistries(
+      { tags: [x], repositoryTags: [] },
+      mergeTagRegistries({ tags: [y], repositoryTags: [] }, { tags: [z], repositoryTags: [] })
+        .merged,
+    ).merged.tags[0]?.draftScopeDefault;
+    expect(xyThenZ).toEqual({ mode: "scratch" });
+    expect(xThenYz).toEqual(xyThenZ);
+  });
 });
