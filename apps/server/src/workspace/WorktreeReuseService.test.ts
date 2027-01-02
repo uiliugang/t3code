@@ -1752,7 +1752,8 @@ describe("WorktreeReuseService", () => {
             path.join(replacedConfirmPath, ".t3", "setup-done"),
             "replacement\n",
           );
-          yield* reuse.confirmTransfer(acquiredConfirm!.transferId);
+          const confirmedReplacement = yield* reuse.confirmTransfer(acquiredConfirm!.transferId);
+          assert.isFalse(confirmedReplacement);
           assert.equal(
             yield* fs.readFileString(path.join(replacedConfirmPath, ".t3", "setup-done")),
             "replacement\n",
@@ -1761,6 +1762,83 @@ describe("WorktreeReuseService", () => {
             (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredConfirm!.transferId}`)
               .length,
             1,
+          );
+
+          // Rollback must refuse to follow a symlink replacing a removed empty source container.
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          const rbRepo = path.join(harness.temp, "rollback-symlink-repo");
+          yield* fs.makeDirectory(rbRepo, { recursive: true });
+          yield* initGitRepo(rbRepo);
+          const rbBase = (yield* git.execute({
+            operation: "test",
+            cwd: rbRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const rbSourceContainer = path.join(
+            harness.worktreesDir,
+            "workspace-00000000-0000-4000-8000-000000000099",
+          );
+          const rbSourceWt = path.join(rbSourceContainer, "cand-rb");
+          yield* fs.makeDirectory(rbSourceContainer, { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: rbRepo,
+            args: ["worktree", "add", "-b", "t3/rb-old", rbSourceWt, rbBase],
+          });
+          const canonicalRbSourceWt = yield* fs.realPath(rbSourceWt);
+          const canonicalRbSourceContainer = path.dirname(canonicalRbSourceWt);
+          const rbProjectId = ProjectId.make("project-rb-symlink");
+          const rbOldThreadId = ThreadId.make("thread-rb-old");
+          yield* insertThreadProjection({
+            threadId: rbOldThreadId,
+            projectId: rbProjectId,
+            worktreePath: canonicalRbSourceWt,
+            branch: "t3/rb-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: rbOldThreadId,
+            origin: "bot-launch",
+            projectId: rbProjectId,
+          });
+          const acquiredRb = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-rb-new"),
+            projectId: rbProjectId,
+            repositoryCwd: rbRepo,
+            targetBaseRef: "main",
+            newBranch: "t3/rb-new",
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredRb);
+          // Empty source container was cleaned up by tryAcquire; replace it with an external symlink.
+          assert.isFalse(yield* fs.exists(canonicalRbSourceContainer));
+          const rbExternalDir = path.join(harness.temp, "rollback-external-dir");
+          yield* fs.makeDirectory(rbExternalDir, { recursive: true });
+          yield* fs.symlink(rbExternalDir, canonicalRbSourceContainer);
+          yield* reuse.abortTransfer(acquiredRb!.transferId);
+          assert.isFalse(
+            yield* fs.exists(path.join(rbExternalDir, path.basename(canonicalRbSourceWt))),
+          );
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: acquiredRb!.worktreePath,
+              args: ["symbolic-ref", "--short", "HEAD"],
+            })).stdout.trim(),
+            "t3/rb-new",
+          );
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredRb!.transferId}`)
+              .length,
+            1,
+          );
+          yield* fs.remove(canonicalRbSourceContainer);
+          yield* reuse.abortTransfer(acquiredRb!.transferId);
+          assert.isTrue(yield* fs.exists(canonicalRbSourceWt));
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredRb!.transferId}`)
+              .length,
+            0,
           );
 
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.

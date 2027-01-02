@@ -263,8 +263,8 @@ export class WorktreeReuseService extends Context.Service<
     readonly tryAcquire: (
       input: AcquireReusableWorktreeInput,
     ) => Effect.Effect<ReusedWorktreeAcquisition | null>;
-    /** Marks a transfer durably bound by its caller and clears the active transfer reservation. */
-    readonly confirmTransfer: (transferId: string) => Effect.Effect<void>;
+    /** Marks a transfer durably bound by its caller and clears the active transfer reservation; returns false if identity verification or journal deletion failed. */
+    readonly confirmTransfer: (transferId: string) => Effect.Effect<boolean>;
     /** Reverses an unbound transfer if the caller failed or was cancelled before durable binding. */
     readonly abortTransfer: (transferId: string) => Effect.Effect<void>;
     /** Reconciles any incomplete transfer rows persisted before a crash or interruption. */
@@ -357,6 +357,38 @@ const make = Effect.gen(function* () {
 
   const pathMissing = (target: string) =>
     statPathPresence(target).pipe(Effect.map((state) => state === "missing"));
+
+  const validateSafeDestinationPath = Effect.fnUntraced(function* (
+    destPath: string,
+    managedRoots: ReadonlyArray<string>,
+  ) {
+    const containingRoot = managedRoots.find(
+      (root) => contains(root, destPath) && root !== destPath,
+    );
+    if (containingRoot === undefined) return false;
+    if ((yield* statPathPresence(destPath)) !== "missing") return false;
+    if ((yield* canonical(destPath)) !== destPath) return false;
+    let current = path.dirname(destPath);
+    while (true) {
+      const statResult = yield* fs.lstat(current).pipe(
+        Effect.map((info) => ({ kind: "found" as const, info })),
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.succeed({ kind: "missing" as const }),
+        ),
+        Effect.orElseSucceed(() => ({ kind: "error" as const })),
+      );
+      if (statResult.kind === "error") return false;
+      if (statResult.kind === "found") {
+        if (statResult.info.type !== "Directory") return false;
+        const realCurrent = yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => null));
+        return realCurrent === current;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+  });
 
   const allocateLegacyTargetPath = Effect.fn("WorktreeReuseService.allocateLegacyTargetPath")(
     function* (repositoryCwd: string, commonDir: string, branch: string, worktreesSetting: string) {
@@ -1200,6 +1232,27 @@ const make = Effect.gen(function* () {
         }
       }
 
+      const settingsOpt = yield* settingsService.getSettings.pipe(Effect.option);
+      if (Option.isNone(settingsOpt)) {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_unreadable_settings",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
+      const managedRoots = yield* managedRootsFor(settingsOpt.value);
+      if (!(yield* validateSafeDestinationPath(sourcePath, managedRoots))) {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_invalid_rollback_source_path",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
+
       const head = yield* readHeadState(targetPath);
       if (head === null) {
         yield* Effect.logWarning("worktree_reuse_recovered", {
@@ -1327,7 +1380,33 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      if (!(yield* validateSafeDestinationPath(sourcePath, managedRoots))) {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_invalid_rollback_source_path",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
+
       yield* fs.makeDirectory(path.dirname(sourcePath), { recursive: true }).pipe(Effect.ignore);
+      const realSourceParent = yield* fs
+        .realPath(path.dirname(sourcePath))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (
+        realSourceParent !== path.dirname(sourcePath) ||
+        !managedRoots.some((root) => contains(root, realSourceParent)) ||
+        (yield* statPathPresence(sourcePath)) !== "missing"
+      ) {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_invalid_rollback_source_path",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
       yield* git.stopWorktreeIndexRefresh(targetPath).pipe(Effect.ignore);
       const movedBack = yield* withWorkspaceLease(
         row.expected_common_dir,
@@ -1430,7 +1509,7 @@ const make = Effect.gen(function* () {
   const confirmTransfer: WorktreeReuseService["Service"]["confirmTransfer"] = Effect.fn(
     "WorktreeReuseService.confirmTransfer",
   )(function* (transferId) {
-    yield* Effect.uninterruptible(
+    return yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const rows = yield* sql<TransferRow>`
           SELECT
@@ -1449,11 +1528,11 @@ const make = Effect.gen(function* () {
         const row = rows[0];
         if (row === undefined) {
           pendingSetupMarkerCleanups.delete(transferId);
-          return;
+          return false;
         }
         const leasePaths = [...new Set([row.source_path, row.target_path])];
         const checkoutLeaseKeys = leasePaths.map((entry) => `checkout:${entry}`);
-        yield* withCheckpointRestoreReservation(
+        return yield* withCheckpointRestoreReservation(
           fs,
           path,
           row.source_path,
@@ -1471,7 +1550,7 @@ const make = Effect.gen(function* () {
                 );
                 if (!stillPresent) {
                   pendingSetupMarkerCleanups.delete(transferId);
-                  return;
+                  return false;
                 }
                 if (!(yield* matchesTransferIdentity(row.target_path, row))) {
                   pendingSetupMarkerCleanups.delete(transferId);
@@ -1481,7 +1560,7 @@ const make = Effect.gen(function* () {
                     sourcePath: row.source_path,
                     targetPath: row.target_path,
                   });
-                  return;
+                  return false;
                 }
                 const pendingCleanup = pendingSetupMarkerCleanups.get(transferId);
                 if (pendingCleanup !== undefined) {
@@ -1491,14 +1570,19 @@ const make = Effect.gen(function* () {
                     pendingCleanup.markers,
                   );
                 }
-                yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
-                  Effect.ignore({ log: true }),
+                return yield* sql<{ readonly transfer_id: string }>`
+                  DELETE FROM worktree_reuse_transfers
+                  WHERE transfer_id = ${transferId}
+                  RETURNING transfer_id
+                `.pipe(
+                  Effect.map((deleted) => deleted.length === 1),
+                  Effect.orElseSucceed(() => false),
                 );
               }),
             ),
           ),
         );
-      }).pipe(Effect.ignore({ log: true })),
+      }).pipe(Effect.orElseSucceed(() => false)),
     );
   });
 
@@ -2784,11 +2868,8 @@ const make = Effect.gen(function* () {
                 }
                 if (
                   !(yield* pathMissing(rawTargetPath)) ||
-                  !(yield* pathMissing(allocatedTargetPath)) ||
                   (yield* canonical(rawTargetPath)) !== allocatedTargetPath ||
-                  !managedRoots.some(
-                    (root) => contains(root, allocatedTargetPath) && allocatedTargetPath !== root,
-                  )
+                  !(yield* validateSafeDestinationPath(allocatedTargetPath, managedRoots))
                 ) {
                   return { ok: false as const, reason: "lease_conflict" as const };
                 }
@@ -2898,7 +2979,17 @@ const make = Effect.gen(function* () {
                           Effect.as(true),
                           Effect.orElseSucceed(() => false),
                         );
-                      if (!parentReady) {
+                      const realTargetParent = parentReady
+                        ? yield* fs
+                            .realPath(path.dirname(allocatedTargetPath))
+                            .pipe(Effect.orElseSucceed(() => null))
+                        : null;
+                      if (
+                        !parentReady ||
+                        realTargetParent !== path.dirname(allocatedTargetPath) ||
+                        !managedRoots.some((root) => contains(root, realTargetParent)) ||
+                        (yield* statPathPresence(allocatedTargetPath)) !== "missing"
+                      ) {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }

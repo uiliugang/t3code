@@ -1756,7 +1756,7 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
-        yield* threads
+        const transferConfirmed = yield* threads
           .dispatch({
             type: "thread.metadata.update",
             commandId: CommandId.make(`${input.commandId}:workspace`),
@@ -1766,18 +1766,41 @@ const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.mapError(mapError(input, "update-thread", threadId)),
-            Effect.tap(() =>
+            Effect.flatMap(() =>
               Effect.gen(function* () {
                 workspaceRecorded = true;
                 if (reusedTransferId !== null && Option.isSome(worktreeReuse)) {
                   const id = reusedTransferId;
                   reusedTransferId = null;
-                  yield* worktreeReuse.value.confirmTransfer(id);
+                  const confirmed = yield* worktreeReuse.value.confirmTransfer(id);
+                  if (!confirmed) {
+                    yield* threads
+                      .dispatch({
+                        type: "thread.metadata.update",
+                        commandId: CommandId.make(`${input.commandId}:unconfirmed-reuse`),
+                        threadId,
+                        expectedWorktreePath: worktreePath,
+                        worktreePath: null,
+                        branch: null,
+                      })
+                      .pipe(Effect.ignore);
+                  }
+                  return confirmed;
                 }
+                return true;
               }),
             ),
             Effect.uninterruptible,
           );
+        if (!transferConfirmed) {
+          return yield* mapError(
+            input,
+            "provision-worktree",
+            threadId,
+          )(
+            `Cannot confirm the reused worktree at ${worktreePath ?? "(unknown)"}; its checkout identity changed.`,
+          );
+        }
       } else {
         workspaceRecorded = true;
       }

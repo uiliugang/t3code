@@ -1004,6 +1004,7 @@ export const layer = Layer.effect(
                       },
                     ],
                   });
+                  let transferConfirmed = true;
                   item = yield* update(index, {
                     resource: {
                       ...resolved.resources[0]!,
@@ -1018,12 +1019,36 @@ export const layer = Layer.effect(
                         ? Effect.suspend(() => {
                             const transferId = activeReusedTransferId!;
                             activeReusedTransferId = null;
-                            return worktreeReuse.value.confirmTransfer(transferId);
+                            return worktreeReuse.value.confirmTransfer(transferId).pipe(
+                              Effect.tap((confirmed) =>
+                                Effect.sync(() => {
+                                  transferConfirmed = confirmed;
+                                }),
+                              ),
+                            );
                           })
                         : Effect.void,
                     ),
+                    Effect.flatMap((updatedItem) => {
+                      if (transferConfirmed) return Effect.succeed(updatedItem);
+                      // Clear `resource` so retries do not adopt an unconfirmed or replaced checkout.
+                      const { resource: _resource, ...withoutResource } = updatedItem;
+                      state = {
+                        ...state,
+                        resources: state.resources.map((entry, entryIndex) =>
+                          entryIndex === index ? withoutResource : entry,
+                        ),
+                      };
+                      return save(state).pipe(Effect.ignore, Effect.as(withoutResource));
+                    }),
                     Effect.uninterruptible,
                   );
+                  if (!transferConfirmed) {
+                    return yield* new WorkspacePreparationError({
+                      threadId: input.threadId,
+                      detail: `Cannot confirm the reused checkout at ${item.path}; its identity changed.`,
+                    });
+                  }
                 }
                 yield* resolver.verify(item.resource!.identity);
               }
