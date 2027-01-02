@@ -16960,24 +16960,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
     }, Effect.mapError(shellSnapshotReadError));
 
-    const getThreadRunTimeline = Effect.fn("ProjectionStore.getThreadRunTimeline")(function* (
-      threadId: ThreadId,
-      limit?: number,
-    ) {
-      const boundedLimit = Math.min(Math.max(Math.trunc(limit ?? 50), 1), 100);
-      const rows = yield* sql<{
-        readonly run_id: RunId;
-        readonly ordinal: number;
-        readonly status: OrchestrationV2RunStatus;
-        readonly requested_at: string;
-        readonly completed_at: string | null;
-        readonly provider_instance_id: string;
-        readonly model: string | null;
-        readonly started_at: string | null;
-        readonly executed_model: string | null;
-        readonly stop_requested: number;
-        readonly total_count: number;
-      }>`
+    const getThreadRunTimeline = Effect.fn("ProjectionStore.getThreadRunTimeline")(
+      function* (threadId: ThreadId, limit?: number) {
+        const boundedLimit = Math.min(Math.max(Math.trunc(limit ?? 50), 1), 100);
+        const rows = yield* sql<{
+          readonly run_id: RunId;
+          readonly ordinal: number;
+          readonly status: OrchestrationV2RunStatus;
+          readonly requested_at: string;
+          readonly completed_at: string | null;
+          readonly provider_instance_id: string;
+          readonly model: string | null;
+          readonly started_at: string | null;
+          readonly executed_model: string | null;
+          readonly stop_requested: number;
+          readonly total_count: number;
+        }>`
         SELECT
           r.run_id,
           r.ordinal,
@@ -17029,40 +17027,82 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           r.ordinal DESC
         LIMIT ${boundedLimit}
       `;
-      const runs: Array<OrchestrationV2ThreadRunTimelineEntry> = [];
-      for (const row of rows) {
-        const requestedAt = Option.getOrNull(DateTime.make(row.requested_at));
-        if (requestedAt === null) continue;
-        const startedAt =
-          typeof row.started_at === "string"
-            ? Option.getOrNull(DateTime.make(row.started_at))
-            : null;
-        const completedAt =
-          typeof row.completed_at === "string"
-            ? Option.getOrNull(DateTime.make(row.completed_at))
-            : null;
-        const executedModel =
-          typeof row.executed_model === "string" && row.executed_model.trim().length > 0
-            ? row.executed_model.trim()
-            : undefined;
-        runs.push({
-          id: row.run_id,
-          ordinal: row.ordinal,
-          status: row.status,
-          providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
-          model: typeof row.model === "string" ? row.model : "",
-          ...(executedModel === undefined ? {} : { executedModel }),
-          requestedAt,
-          startedAt,
-          completedAt,
-          ...(row.stop_requested === 1 ? { stopRequested: true } : {}),
-        });
-      }
-      return {
-        runs,
-        totalCount: Number(rows[0]?.total_count ?? 0),
-      };
-    }, Effect.mapError(shellSnapshotReadError));
+        const runs: Array<OrchestrationV2ThreadRunTimelineEntry> = [];
+        for (const row of rows) {
+          const requestedAt = Option.getOrNull(DateTime.make(row.requested_at));
+          if (requestedAt === null) continue;
+          const startedAt =
+            typeof row.started_at === "string"
+              ? Option.getOrNull(DateTime.make(row.started_at))
+              : null;
+          const completedAt =
+            typeof row.completed_at === "string"
+              ? Option.getOrNull(DateTime.make(row.completed_at))
+              : null;
+          const executedModel =
+            typeof row.executed_model === "string" && row.executed_model.trim().length > 0
+              ? row.executed_model.trim()
+              : undefined;
+          runs.push({
+            id: row.run_id,
+            ordinal: row.ordinal,
+            status: row.status,
+            providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
+            model: typeof row.model === "string" ? row.model : "",
+            ...(executedModel === undefined ? {} : { executedModel }),
+            requestedAt,
+            startedAt,
+            completedAt,
+            ...(row.stop_requested === 1 ? { stopRequested: true } : {}),
+          });
+        }
+        const totalCount = Number(rows[0]?.total_count ?? 0);
+        let omittedDurationMs = 0;
+        if (totalCount > runs.length) {
+          const returnedRunIds = new Set<string>(runs.map((run) => run.id));
+          const durationRows = yield* sql<{
+            readonly run_id: RunId;
+            readonly status: OrchestrationV2RunStatus;
+            readonly started_at: string | null;
+            readonly completed_at: string | null;
+          }>`
+          SELECT
+            r.run_id,
+            r.status,
+            CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') END AS started_at,
+            r.completed_at
+          FROM orchestration_v2_projection_runs AS r
+            INNER JOIN orchestration_v2_projection_threads AS t
+              ON t.thread_id = r.thread_id AND t.deleted_at IS NULL
+          WHERE r.thread_id = ${threadId}
+            AND r.completed_at IS NOT NULL
+        `;
+          for (const row of durationRows) {
+            if (returnedRunIds.has(row.run_id) || row.status === "queued") continue;
+            const startedAt =
+              typeof row.started_at === "string"
+                ? Option.getOrNull(DateTime.make(row.started_at))
+                : null;
+            const completedAt =
+              typeof row.completed_at === "string"
+                ? Option.getOrNull(DateTime.make(row.completed_at))
+                : null;
+            if (startedAt === null || completedAt === null) continue;
+            const durationMs =
+              DateTime.toEpochMillis(completedAt) - DateTime.toEpochMillis(startedAt);
+            if (Number.isFinite(durationMs) && durationMs > 0) {
+              omittedDurationMs += Math.trunc(durationMs);
+            }
+          }
+        }
+        return {
+          runs,
+          totalCount,
+          ...(omittedDurationMs > 0 ? { omittedDurationMs } : {}),
+        };
+      },
+      (effect) => sql.withTransaction(effect).pipe(Effect.mapError(shellSnapshotReadError)),
+    );
 
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,

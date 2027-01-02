@@ -1101,10 +1101,13 @@ const SETTINGS_ROWS = [
     id: "bot-custom-instructions",
     title: msg("Custom instructions"),
     to: "/settings/bot",
-    targetId: "bot",
+    targetId: "bot-custom-instructions",
     scope: "environment",
     botOnly: true,
-    searchTerms: [msg("bot custom instructions persona agents.md prompt"), "自定义指令 人设 规范"],
+    searchTerms: [
+      msg("bot custom instructions persona agents.md prompt"),
+      "自定义指令 人设 规范 记忆与指令",
+    ],
   },
   {
     id: "bot-memory",
@@ -1113,7 +1116,10 @@ const SETTINGS_ROWS = [
     targetId: "bot-memory",
     scope: "environment",
     botOnly: true,
-    searchTerms: [msg("bot memory notes memory.md preferences lessons dream"), "记忆 偏好 经验"],
+    searchTerms: [
+      msg("bot memory notes memory.md preferences lessons dream"),
+      "记忆 偏好 经验 记忆与指令",
+    ],
   },
   {
     id: "workflow-skipped-runs",
@@ -2437,6 +2443,17 @@ const SETTINGS_SUBSECTIONS = {
     ],
   },
   "diagnostics-section": { title: msg("Diagnostics"), rows: ["diagnostics"] },
+  "bot-memory-instructions": {
+    title: msg("Memory & instructions"),
+    rows: [
+      "bot-custom-instructions",
+      "bot-memory",
+      "bot-thread-memory-handoff",
+      "bot-auto-memory-capture",
+      "bot-memory-sync-enabled",
+      "bot-memory-embedding",
+    ],
+  },
   browser: {
     title: msg("Browsing"),
     rows: [

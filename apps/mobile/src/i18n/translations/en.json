@@ -14374,6 +14374,11 @@
   "fb7f161a96a63695": "Loading diff…",
   "fb89eaa5ea230183": ["Remove ", ["name"], " from ", ["environment"], "?"],
   "fb8c3a783f77dace": "Wake coding threads to fix failing checks or review feedback before reporting back.",
+  "f5049d8b743ab606": [
+    "Manage persistent notes, repository lessons, and preferences remembered by ",
+    ["name"],
+    "."
+  ],
   "fb8cee9666e6d0f8": "Group by repository path",
   "fb8d1b27c581abb5": [
     [

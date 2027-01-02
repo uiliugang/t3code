@@ -89,6 +89,24 @@ export function computeTimelineRunDurationMs(
   return null;
 }
 
+export function computeTimelineTotalDurationMs(
+  runs: ReadonlyArray<Pick<ThreadTimelineRun, "startedAt" | "completedAt" | "category">>,
+  nowMs: number,
+  omittedDurationMs = 0,
+): number | null {
+  const safeOmittedMs =
+    Number.isFinite(omittedDurationMs) && omittedDurationMs > 0 ? omittedDurationMs : 0;
+  let totalMs = safeOmittedMs;
+  let measured = safeOmittedMs > 0;
+  for (const run of runs) {
+    const durationMs = computeTimelineRunDurationMs(run, nowMs);
+    if (durationMs === null) continue;
+    totalMs += durationMs;
+    measured = true;
+  }
+  return measured ? totalMs : null;
+}
+
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }

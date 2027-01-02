@@ -16,6 +16,7 @@ import type { SidebarProviderEntry } from "./SidebarThreadRow";
 import {
   buildLatestTimelineRunFromShell,
   computeTimelineRunDurationMs,
+  computeTimelineTotalDurationMs,
   formatTimelineDuration,
   formatTimelineTimeRange,
   formatTimelineTimestamp,
@@ -151,14 +152,19 @@ export function SidebarThreadTimeline(props: {
   const visibleRuns = expanded ? runs : runs.slice(0, TIMELINE_DEFAULT_VISIBLE_RUNS);
   const hiddenCount = Math.max(0, runs.length - visibleRuns.length);
 
-  const latestMeasuredRun =
-    runs.find((run) => computeTimelineRunDurationMs(run, nowMs) !== null) ?? null;
-  const latestDurationMs = latestMeasuredRun
-    ? computeTimelineRunDurationMs(latestMeasuredRun, nowMs)
+  const totalDurationReady =
+    !supportsRunTimeline || timelineQuery.data !== null || timelineQuery.error !== null;
+  const totalDurationMs = totalDurationReady
+    ? computeTimelineTotalDurationMs(runs, nowMs, timelineQuery.data?.omittedDurationMs)
     : null;
-  const latestIsRunning =
-    latestMeasuredRun !== null &&
-    (latestMeasuredRun.category === "running" || latestMeasuredRun.category === "waiting");
+  const totalDurationText =
+    totalDurationMs !== null ? formatTimelineDuration(totalDurationMs, messages) : null;
+  const totalDurationLabel =
+    totalDurationText !== null
+      ? hasActiveRun
+        ? messages(msg`Total runtime: ${{ duration: totalDurationText }} (running)`)
+        : messages(msg`Total runtime: ${{ duration: totalDurationText }}`)
+      : undefined;
 
   const footerModel = resolveTimelineFooterModel(runs, thread);
   const footerProvider = providerEntryByInstanceId.get(footerModel.providerInstanceId) ?? null;
@@ -197,19 +203,16 @@ export function SidebarThreadTimeline(props: {
     >
       <div className="flex min-w-0 items-center justify-between gap-2 text-2xs">
         <span className="font-medium text-muted-foreground">{t("Timeline")}</span>
-        {latestDurationMs !== null ? (
+        {totalDurationText !== null ? (
           <span
-            data-testid="sidebar-hover-timeline-latest-duration"
+            data-testid="sidebar-hover-timeline-total-duration"
+            aria-label={totalDurationLabel}
             className={cn(
               "shrink-0 tabular-nums font-medium",
-              latestIsRunning ? "text-info-foreground" : "text-foreground/85",
+              hasActiveRun ? "text-info-foreground" : "text-foreground/85",
             )}
           >
-            {latestIsRunning
-              ? messages(
-                  msg`Running ${{ duration: formatTimelineDuration(latestDurationMs, messages) }}`,
-                )
-              : formatTimelineDuration(latestDurationMs, messages)}
+            {totalDurationText}
           </span>
         ) : runs.length === 0 && (footerProvider || footerModelLabel) ? (
           <span

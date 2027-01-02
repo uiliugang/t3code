@@ -365,6 +365,22 @@ vi.mock("./settings-environment-filter", () => ({
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => mocks.writeSettings }));
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- WechatSettingsSection pulls react-native-svg and is tested directly in WechatSettingsSection.test.tsx.
 vi.mock("./WechatSettingsSection", () => ({ WechatSettingsSection: () => null }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- BotMemorySheet has its own coverage and pulls tag/project stores not mounted in this harness.
+vi.mock("../bot/BotMemorySheet", () => ({
+  BotMemorySheet: ({
+    environmentId,
+    botCustomInstructions,
+  }: {
+    readonly environmentId: EnvironmentId;
+    readonly botCustomInstructions: string;
+  }) => (
+    <div
+      data-sheet-title="Memory & instructions"
+      data-memory-sheet-env={environmentId}
+      data-memory-sheet-instructions={botCustomInstructions}
+    />
+  ),
+}));
 
 import { resolveBotSettingsTarget, SettingsBotRouteScreen } from "./SettingsBotRouteScreen";
 
@@ -845,6 +861,27 @@ describe("SettingsBotRouteScreen", () => {
     expect(writes()).toEqual([
       [{ environmentId: id("a"), patch: { botCustomInstructions: "Keep answers short" } }],
     ]);
+  });
+
+  it("opens BotMemorySheet from the Memory & instructions section and closes it on disconnect", async () => {
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    mocks.writableEnvironmentIds = new Set();
+    renderScreen("a");
+
+    // Memory stays browsable even when settings:write is absent.
+    act(() => listRowButton("Memory")!.click());
+    expect(sheetTitles()).toContain("Memory & instructions");
+    expect(
+      container.querySelector("[data-memory-sheet-env]")?.getAttribute("data-memory-sheet-env"),
+    ).toBe("a");
+
+    // Disconnecting Machine A closes the sheet so it does not silently retarget Machine B.
+    mocks.availableTargets = [machineB];
+    mocks.selectedTargets = [machineB];
+    renderScreen("a");
+    expect(text("settings-title")).toBe("Beta");
+    expect(sheetTitles()).toEqual([]);
   });
 
   it("keeps the name field editable and rolls an unapplied toggle back to the server value", async () => {

@@ -381,7 +381,7 @@ it("renders the configurable Bot details inside the fallback popover, expands ro
   await userEvent.click(page.getByRole("menuitem", { name: "Memory & instructions" }));
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/settings/bot",
-    hash: "bot-memory",
+    hash: "bot-memory-instructions",
     search: { machine: ENV },
   });
 });

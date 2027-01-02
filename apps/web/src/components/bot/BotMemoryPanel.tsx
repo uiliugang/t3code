@@ -1220,7 +1220,7 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
 
   return (
     <>
-      <div data-bot-memory-panel className="mt-2 flex flex-col gap-2.5">
+      <div data-bot-memory-panel className="mt-2 flex flex-col gap-2.5 pb-2">
         {canUpdate ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <Button size="xs" variant="outline" onClick={() => setAdding((value) => !value)}>

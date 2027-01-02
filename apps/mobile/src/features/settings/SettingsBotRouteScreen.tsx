@@ -74,6 +74,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { BotMemorySheet } from "../bot/BotMemorySheet";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import {
   DEFAULT_BOT_NAME_MSG,
@@ -780,6 +781,7 @@ export function SettingsBotRouteScreen({
   >(null);
   const [handoffPickerEnvId, setHandoffPickerEnvId] = useState<EnvironmentId | null>(null);
   const [embeddingPickerEnvId, setEmbeddingPickerEnvId] = useState<EnvironmentId | null>(null);
+  const [memorySheetEnvId, setMemorySheetEnvId] = useState<EnvironmentId | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [instructionsDraft, setInstructionsDraft] = useState<{
     readonly environmentId: EnvironmentId;
@@ -802,6 +804,9 @@ export function SettingsBotRouteScreen({
   }
   if (embeddingPickerEnvId !== null && embeddingPickerEnvId !== activeEnvironmentId) {
     setEmbeddingPickerEnvId(null);
+  }
+  if (memorySheetEnvId !== null && memorySheetEnvId !== activeEnvironmentId) {
+    setMemorySheetEnvId(null);
   }
   const inFlightEnvironments = useRef<Set<EnvironmentId>>(new Set());
   const queuedPatches = useRef<Map<EnvironmentId, ServerSettingsPatch>>(new Map());
@@ -898,6 +903,7 @@ export function SettingsBotRouteScreen({
     setPetCreatorSheet(null);
     setHandoffPickerEnvId(null);
     setEmbeddingPickerEnvId(null);
+    setMemorySheetEnvId(null);
   };
 
   const canWriteSettings =
@@ -1565,21 +1571,28 @@ export function SettingsBotRouteScreen({
                   />
                 </SettingsSection>
 
-                <SettingsSection
-                  title={gt`Custom instructions`}
-                  footer={managed("botCustomInstructions")}
-                >
+                <SettingsSection title={gt`Memory & instructions`} separated>
                   <View className="gap-3 p-4">
-                    <BotCustomInstructionsField
-                      value={instructionsValue}
-                      disabled={disabledFor("botCustomInstructions")}
-                      onChange={(text) =>
-                        setInstructionsDraft({
-                          environmentId: scopedTarget.environment.environmentId,
-                          text,
-                        })
-                      }
-                    />
+                    <View className="gap-1.5">
+                      <Text className="text-sm font-t3-medium text-foreground-muted">
+                        {gt`Custom instructions`}
+                      </Text>
+                      <BotCustomInstructionsField
+                        value={instructionsValue}
+                        disabled={disabledFor("botCustomInstructions")}
+                        onChange={(text) =>
+                          setInstructionsDraft({
+                            environmentId: scopedTarget.environment.environmentId,
+                            text,
+                          })
+                        }
+                      />
+                    </View>
+                    {managed("botCustomInstructions") ? (
+                      <Text className="text-xs text-foreground-muted">
+                        {managed("botCustomInstructions")}
+                      </Text>
+                    ) : null}
                     {instructionsDirty ? (
                       <View className="flex-row justify-end gap-2">
                         <Button
@@ -1599,6 +1612,17 @@ export function SettingsBotRouteScreen({
                       </View>
                     ) : null}
                   </View>
+                  <ListRow
+                    icon="brain"
+                    label={gt({ context: "bot details item: persistent MEMORY.md notes" })`Memory`}
+                    description={gt`Manage persistent notes, repository lessons, and preferences remembered by ${{ name: displayBotName }}.`}
+                    onPress={() => {
+                      if (instructionsDirty && !disabledFor("botCustomInstructions")) {
+                        saveInstructions();
+                      }
+                      setMemorySheetEnvId(scopedTarget.environment.environmentId);
+                    }}
+                  />
                 </SettingsSection>
 
                 <BotWechatBindingSection
@@ -1878,6 +1902,15 @@ export function SettingsBotRouteScreen({
             ))}
           </View>
         </Sheet>
+      ) : null}
+      {memorySheetEnvId !== null &&
+      memorySheetEnvId === activeEnvironmentId &&
+      scopedTarget !== null ? (
+        <BotMemorySheet
+          environmentId={memorySheetEnvId}
+          botCustomInstructions={savedInstructions}
+          onClose={() => setMemorySheetEnvId(null)}
+        />
       ) : null}
     </SettingsScreen>
   );
