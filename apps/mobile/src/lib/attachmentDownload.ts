@@ -9,7 +9,6 @@ import type { Directory, File as ExpoFile } from "expo-file-system";
 import type { SharingOptions } from "expo-sharing";
 import { msg, getMessages, type M } from "gt-react-native";
 import { MarkedText, translatableMessage } from "@t3tools/client-runtime/errors";
-import { Platform } from "react-native";
 
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
@@ -423,8 +422,9 @@ export async function downloadAttachmentForPreview(input: {
  * user-initiated job keeps it, with a notification, until the returned function ends it.
  */
 async function beginBackgroundDownload(name: string): Promise<() => void> {
-  if (Platform.OS !== "android") return () => {};
   try {
+    const { Platform } = await import("react-native");
+    if (Platform.OS !== "android") return () => {};
     const { requireNativeModule } = await import("expo");
     const downloads = requireNativeModule<{
       begin(name: string): Promise<number>;
