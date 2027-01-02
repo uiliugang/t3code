@@ -66,6 +66,7 @@ import { followUpOwnerRun } from "../CommandPolicy.ts";
 import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import * as EventSinkV2 from "../EventSink.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
+import { needsRemoteStop } from "../remoteDelegatedTask.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as Guardrails from "./CoordinationBoardGuardrails.ts";
 
@@ -2780,6 +2781,9 @@ const make = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => true)))
           ) {
             return { status: "failed", reason: "owner_stopped" };
+          }
+          if (tracked.some(needsRemoteStop)) {
+            return { status: "skipped_already_working", reason: "remote_stop_pending" };
           }
         }
       }
