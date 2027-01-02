@@ -86,6 +86,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "preview.find",
   "sidebar.toggle",
+  "sidebar.toggleActionableFilter",
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
   "rightPanel.nextAttention",
@@ -96,6 +97,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "navigation.forward",
   "thread.previous",
   "thread.next",
+  "thread.nextActionable",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 ]);

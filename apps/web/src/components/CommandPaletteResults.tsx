@@ -331,15 +331,20 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
           active={props.isActive}
         />
       ) : null}
-      {props.item.timestamp ? (
-        <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
-          {props.item.timestamp}
+      <span className="ms-auto flex shrink-0 items-center gap-1.5">
+        {props.item.timestamp ? (
+          <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
+            {props.item.timestamp}
+          </span>
+        ) : null}
+        {shortcutLabel ? <CommandShortcut className="ms-0">{shortcutLabel}</CommandShortcut> : null}
+        <span
+          aria-hidden="true"
+          className="flex w-4 shrink-0 items-center justify-center text-muted-foreground/70"
+        >
+          {props.item.kind === "submenu" ? <ChevronRightIcon className="size-4" /> : null}
         </span>
-      ) : null}
-      {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}
-      {props.item.kind === "submenu" ? (
-        <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground/70" />
-      ) : null}
+      </span>
     </CommandItem>
   );
 });

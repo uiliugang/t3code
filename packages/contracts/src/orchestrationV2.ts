@@ -1880,6 +1880,12 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       completedRuns: Schema.optional(Schema.Array(MonitorCompletedRunStamp)),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
+    Schema.Struct({
+      kind: Schema.Literal("coordination_board"),
+      boardId: TrimmedNonEmptyString,
+      fromHandle: Schema.String,
+      seq: PositiveInt,
+    }),
     Schema.Struct({ kind: Schema.Literal("system") }),
   ],
   (kind) => Schema.Struct({ kind }),
@@ -4805,6 +4811,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
+  getThreadRunTimeline: "orchestration.getThreadRunTimeline",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getThreadProjection: "orchestration.getThreadProjection",
@@ -5043,6 +5050,34 @@ export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
 });
 export type OrchestrationV2ThreadLinkMetadata = typeof OrchestrationV2ThreadLinkMetadata.Type;
+
+export const OrchestrationV2GetThreadRunTimelineInput = Schema.Struct({
+  threadId: ThreadId,
+  limit: Schema.optionalKey(PositiveInt),
+});
+export type OrchestrationV2GetThreadRunTimelineInput =
+  typeof OrchestrationV2GetThreadRunTimelineInput.Type;
+
+export const OrchestrationV2ThreadRunTimelineEntry = Schema.Struct({
+  id: RunId,
+  ordinal: PositiveInt,
+  status: OrchestrationV2RunStatus,
+  providerInstanceId: ProviderInstanceId,
+  model: Schema.String,
+  executedModel: Schema.optionalKey(Schema.String),
+  requestedAt: Schema.DateTimeUtc,
+  startedAt: Schema.NullOr(Schema.DateTimeUtc),
+  completedAt: Schema.NullOr(Schema.DateTimeUtc),
+  stopRequested: Schema.optionalKey(Schema.Boolean),
+});
+export type OrchestrationV2ThreadRunTimelineEntry =
+  typeof OrchestrationV2ThreadRunTimelineEntry.Type;
+
+export const OrchestrationV2ThreadRunTimeline = Schema.Struct({
+  runs: Schema.Array(OrchestrationV2ThreadRunTimelineEntry),
+  totalCount: NonNegativeInt,
+});
+export type OrchestrationV2ThreadRunTimeline = typeof OrchestrationV2ThreadRunTimeline.Type;
 
 export const OrchestrationV2GetWorktreeThreadIdsInput = Schema.Struct({
   worktreePath: TrimmedNonEmptyString,
@@ -5666,6 +5701,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadLinkMetadata: {
     input: OrchestrationV2GetThreadTitlesInput,
     output: Schema.Record(ThreadId, OrchestrationV2ThreadLinkMetadata),
+  },
+  getThreadRunTimeline: {
+    input: OrchestrationV2GetThreadRunTimelineInput,
+    output: OrchestrationV2ThreadRunTimeline,
   },
   getWorktreeThreadIds: {
     input: OrchestrationV2GetWorktreeThreadIdsInput,

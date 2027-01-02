@@ -26,18 +26,15 @@ export interface BotBriefSheetProps {
   readonly currentThreadId?: ThreadId | null | undefined;
   readonly onClose: () => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId: EnvironmentId) => void;
-  readonly onOpenMemory: (environmentId: EnvironmentId) => void;
-  readonly onOpenSettings: (environmentId: EnvironmentId) => void;
   readonly onOpenSupervision?:
     | ((environmentId: EnvironmentId, botName: string) => void)
     | undefined;
-  readonly onOpenWechat?: ((environmentId: EnvironmentId) => void) | undefined;
   readonly onSelectEnvironment?: ((environmentId: EnvironmentId) => void) | undefined;
 }
 
 /**
  * Unified multi-machine Daily Brief bottom sheet over Bot: surfaces cross-machine pending calls,
- * active supervised threads, per-machine autonomy toggles, and a quick cross-machine handoff bar.
+ * key updates, active supervised threads, and a quick cross-machine handoff bar.
  */
 export function BotBriefSheet(props: BotBriefSheetProps) {
   const gt = useGT();

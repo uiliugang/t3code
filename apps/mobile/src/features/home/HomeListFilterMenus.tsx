@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { View } from "react-native";
 import { useGT } from "gt-react-native";
 
@@ -8,6 +9,7 @@ import type { HomeListSelection } from "./home-list-filter-menu";
 export function HomeListFilterMenus(
   props: HomeListSelection & {
     readonly onOpenEnvironments: () => void;
+    readonly trailing?: ReactNode;
   },
 ) {
   const t = useUiTranslation();
@@ -143,6 +145,7 @@ export function HomeListFilterMenus(
           }}
         />
       ) : null}
+      {props.trailing}
     </View>
   );
 }

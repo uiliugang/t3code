@@ -1,4 +1,5 @@
 import {
+  BotRouterInboxDecisionPayload,
   BotRouterInboxIssueCreatePayload,
   BotRouterInboxItemKind,
   BotRouterInboxLaneAttentionPayload,
@@ -70,6 +71,7 @@ export const PersistedInboxEntry = Schema.Struct({
   createdAtMs: Schema.Number,
   resolvedAtMs: Schema.NullOr(Schema.Number),
   updatedSeq: Schema.Number,
+  decision: Schema.optional(BotRouterInboxDecisionPayload),
   issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
   watchdog: Schema.optional(BotRouterInboxWatchdogPayload),
   laneAttention: Schema.optional(BotRouterInboxLaneAttentionPayload),
@@ -95,11 +97,14 @@ export type PersistedDeferredLocalHold = typeof PersistedDeferredLocalHold.Type;
 export const InboxState = Schema.Struct({
   version: Schema.Literal(INBOX_STATE_VERSION),
   entries: Schema.Array(PersistedInboxEntry),
+  /** Stored separately from `entries` so older servers ignore `decision_needed` without dropping state. */
+  decisionEntries: Schema.optional(Schema.Array(PersistedInboxEntry)),
   notifiedMilestoneTokens: Schema.optional(Schema.Array(PersistedMilestoneToken)),
   botLaunchedThreadIds: Schema.optional(Schema.Array(ThreadId)),
   suppressedCompletionWakeThreadIds: Schema.optional(Schema.Array(ThreadId)),
   deferredLocalThreadIds: Schema.optional(Schema.Array(ThreadId)),
   deferredLocalHolds: Schema.optional(Schema.Array(PersistedDeferredLocalHold)),
+  dismissedDecisionKeys: Schema.optional(Schema.Array(Schema.String)),
 });
 export type InboxState = typeof InboxState.Type;
 

@@ -744,3 +744,179 @@ it("handles nullable SSE chunks, multi-chunk reused tool indexes, malformed func
     await proxy.close();
   }
 });
+
+it("compacts old inline images proactively above upstream budget and retries upstream HTTP 413 cleanly", async () => {
+  const seenBodies: Array<Record<string, unknown>> = [];
+  let upstreamByteLimit = 2_000;
+  const upstream = NodeHttp.createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks);
+    seenBodies.push(JSON.parse(raw.toString("utf8")) as Record<string, unknown>);
+    if (raw.byteLength > upstreamByteLimit) {
+      response.writeHead(413, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Request entity too large" } }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        id: "chatcmpl_compacted",
+        choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+        usage: { prompt_tokens: 10, completion_tokens: 2 },
+      }),
+    );
+  });
+  upstream.listen(0, "127.0.0.1");
+  await NodeEvents.EventEmitter.once(upstream, "listening");
+  await using _upstream = upstream;
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("Missing fixture port");
+  const proxy = await startCodexChatCompletionsProxy({
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    apiKey: "secret-api-key",
+    maxRequestBytes: 20_000,
+    maxUpstreamRequestBytes: 1_800,
+    rateLimitRetry: { maxRetries: 0 },
+  });
+  try {
+    const threeImagesInput = [
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "img1" },
+          { type: "input_image", image_url: `data:image/png;base64,${"1".repeat(800)}` },
+        ],
+      },
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "img2" },
+          { type: "input_image", image_url: `data:image/png;base64,${"2".repeat(800)}` },
+        ],
+      },
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "img3" },
+          { type: "input_image", image_url: `data:image/png;base64,${"3".repeat(800)}` },
+        ],
+      },
+    ];
+
+    // 1. Proactive compaction trims older images to <= maxUpstreamRequestBytes while keeping the newest image.
+    const proactive = await fetch(`${proxy.baseUrl}/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${proxy.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash",
+        stream: false,
+        input: threeImagesInput,
+      }),
+    });
+    expect(proactive.status).toBe(200);
+    expect(seenBodies).toHaveLength(1);
+    const firstMessages = seenBodies[0]?.messages as Array<{ content: unknown }>;
+    expect(firstMessages[0]?.content).toBe(
+      "img1\n[Image omitted to stay within request size limit]",
+    );
+    expect(firstMessages[1]?.content).toBe(
+      "img2\n[Image omitted to stay within request size limit]",
+    );
+    expect(firstMessages[2]?.content).toEqual([
+      { type: "text", text: "img3" },
+      { type: "image_url", image_url: { url: `data:image/png;base64,${"3".repeat(800)}` } },
+    ]);
+
+    // 2. Reactive 413 compaction (>1 -> 1): when two images fit local budget but exceed upstream's limit, keep newest 1.
+    seenBodies.length = 0;
+    upstreamByteLimit = 1_100;
+    const twoImagesInput = [
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "old" },
+          { type: "input_image", image_url: `data:image/png;base64,${"1".repeat(600)}` },
+        ],
+      },
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "latest" },
+          { type: "input_image", image_url: `data:image/png;base64,${"2".repeat(600)}` },
+        ],
+      },
+    ];
+    const reactiveKeepLatest = await fetch(`${proxy.baseUrl}/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${proxy.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash",
+        stream: false,
+        input: twoImagesInput,
+      }),
+    });
+    expect(reactiveKeepLatest.status).toBe(200);
+    expect(seenBodies).toHaveLength(2);
+    const keptLatestMessages = seenBodies[1]?.messages as Array<{ content: unknown }>;
+    expect(keptLatestMessages[0]?.content).toBe(
+      "old\n[Image omitted to stay within request size limit]",
+    );
+    expect(keptLatestMessages[1]?.content).toEqual([
+      { type: "text", text: "latest" },
+      { type: "image_url", image_url: { url: `data:image/png;base64,${"2".repeat(600)}` } },
+    ]);
+
+    // 3. Reactive 413 compaction (1 -> 0) and tiny-old-image fallback (>1 -> 0 when dropping tiny data URI doesn't shrink).
+    seenBodies.length = 0;
+    upstreamByteLimit = 400;
+    const tinyPlusHugeInput = [
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "mix" },
+          { type: "input_image", image_url: "data:image/png;base64," },
+          { type: "input_image", image_url: `data:image/png;base64,${"9".repeat(800)}` },
+        ],
+      },
+    ];
+    const reactiveDropAll = await fetch(`${proxy.baseUrl}/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${proxy.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash",
+        stream: false,
+        input: tinyPlusHugeInput,
+      }),
+    });
+    expect(reactiveDropAll.status).toBe(200);
+    expect(seenBodies).toHaveLength(2);
+    const droppedAllMessages = seenBodies[1]?.messages as Array<{ content: unknown }>;
+    expect(droppedAllMessages[0]?.content).toBe(
+      "mix\n[Image omitted to stay within request size limit]\n[Image omitted to stay within request size limit]",
+    );
+
+    // 4. Pure-text 413 does not retry and surfaces upstream 413 directly.
+    seenBodies.length = 0;
+    upstreamByteLimit = 10;
+    const textOnly413 = await fetch(`${proxy.baseUrl}/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${proxy.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-v4.1-flash",
+        stream: false,
+        input: "text only payload exceeding tiny upstream cap",
+      }),
+    });
+    expect(textOnly413.status).toBe(413);
+    expect(seenBodies).toHaveLength(1);
+  } finally {
+    await proxy.close();
+  }
+});

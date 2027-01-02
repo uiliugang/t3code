@@ -10,12 +10,16 @@ import { AsyncResult } from "effect/reactivity";
 import { mSource } from "gt-react";
 import {
   hasUnseenCompletion,
+  isThreadActionable,
+  resolveNextActionableThreadKey,
+  resolveThreadListRowEmphasis,
   resolveThreadListStatus,
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
+  resolvePreviousTrailSegments,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
@@ -956,5 +960,161 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
+  });
+});
+
+describe("resolvePreviousTrailSegments", () => {
+  const rows = [
+    { rowKey: "g1:a", threadKey: "env:a" },
+    { rowKey: "g1:b", threadKey: "env:b" },
+    { rowKey: "g1:c", threadKey: "env:c" },
+    { rowKey: "g1:d", threadKey: "env:d" },
+  ];
+
+  it("maps start, middle, and end segments regardless of active/previous order", () => {
+    expect(Array.from(resolvePreviousTrailSegments(rows, "env:d", "env:a").entries())).toEqual([
+      ["g1:a", "start"],
+      ["g1:b", "middle"],
+      ["g1:c", "middle"],
+      ["g1:d", "end"],
+    ]);
+    expect(Array.from(resolvePreviousTrailSegments(rows, "env:b", "env:c").entries())).toEqual([
+      ["g1:b", "start"],
+      ["g1:c", "end"],
+    ]);
+  });
+
+  it("returns empty when either thread is outside the group", () => {
+    expect(resolvePreviousTrailSegments(rows, "env:d", "env:other").size).toBe(0);
+    expect(resolvePreviousTrailSegments(rows, "env:d", null).size).toBe(0);
+  });
+});
+
+describe("sidebar actionable triage", () => {
+  const now = "2026-06-20T02:00:00.000Z";
+  const baseRun = makeLatestRun({
+    completedAt: "2026-06-20T01:00:00.000Z",
+  });
+
+  it("keeps read ready rows at normal emphasis while receding busy rows", () => {
+    expect(
+      resolveThreadListRowEmphasis({
+        status: "ready",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+        isSelected: false,
+      }),
+    ).toBe("normal");
+    expect(
+      resolveThreadListRowEmphasis({
+        status: "ready",
+        isUnread: true,
+        isWoke: false,
+        isActive: false,
+        isSelected: false,
+      }),
+    ).toBe("emphasized");
+    expect(
+      resolveThreadListRowEmphasis({
+        status: "approval",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+        isSelected: false,
+      }),
+    ).toBe("emphasized");
+    expect(
+      resolveThreadListRowEmphasis({
+        status: "working",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+        isSelected: false,
+      }),
+    ).toBe("receded");
+    expect(
+      resolveThreadListRowEmphasis({
+        status: "waiting",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+        isSelected: false,
+      }),
+    ).toBe("receded");
+  });
+
+  it("keeps read completed threads actionable and excludes busy, parked, or blank threads", () => {
+    const readReady = makeThreadFixture({
+      latestRun: baseRun,
+      lastVisitedAt: "2026-06-20T01:30:00.000Z",
+      runtime: null,
+    });
+    const working = makeThreadFixture({
+      latestRun: baseRun,
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: now,
+      },
+    });
+    const approvalWhileRunning = makeThreadFixture({
+      ...working,
+      hasPendingApprovals: true,
+      latestUserMessageAt: now,
+    });
+    const runningWithStalePlan = makeThreadFixture({
+      ...working,
+      hasActionableProposedPlan: true,
+    });
+    const blank = makeThreadFixture({
+      latestRun: null,
+      runtime: null,
+      lastVisitedAt: null,
+    });
+    const settled = makeThreadFixture({
+      ...readReady,
+      settledOverride: "settled",
+    });
+    const snoozed = makeThreadFixture({
+      ...readReady,
+      snoozedUntil: "2026-06-20T03:00:00.000Z",
+    });
+
+    expect(isThreadActionable(readReady, { now })).toBe(true);
+    expect(isThreadActionable(working, { now })).toBe(false);
+    expect(isThreadActionable(approvalWhileRunning, { now })).toBe(true);
+    expect(isThreadActionable(runningWithStalePlan, { now })).toBe(false);
+    expect(isThreadActionable(blank, { now })).toBe(false);
+    expect(isThreadActionable(settled, { now })).toBe(false);
+    expect(isThreadActionable(snoozed, { now })).toBe(false);
+  });
+
+  it("cycles to the next actionable thread in display order with wraparound", () => {
+    const orderedKeys = ["a", "b", "c", "d"];
+    const actionableKeys = new Set(["b", "d"]);
+
+    expect(resolveNextActionableThreadKey({ orderedKeys, actionableKeys, currentKey: null })).toBe(
+      "b",
+    );
+    expect(resolveNextActionableThreadKey({ orderedKeys, actionableKeys, currentKey: "a" })).toBe(
+      "b",
+    );
+    expect(resolveNextActionableThreadKey({ orderedKeys, actionableKeys, currentKey: "b" })).toBe(
+      "d",
+    );
+    expect(resolveNextActionableThreadKey({ orderedKeys, actionableKeys, currentKey: "d" })).toBe(
+      "b",
+    );
+    expect(
+      resolveNextActionableThreadKey({
+        orderedKeys,
+        actionableKeys: new Set(),
+        currentKey: "a",
+      }),
+    ).toBeNull();
   });
 });

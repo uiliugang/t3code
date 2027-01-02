@@ -646,4 +646,17 @@ describe("buildSidebarGroupedSections", () => {
     });
     expect(repoProjection.sections[0]?.label).toBe("APK Sim");
   });
+
+  it("hides empty pinned tags when hideEmptyPinnedTags is enabled", () => {
+    const projection = buildSidebarGroupedSections({
+      threads: [],
+      projects: [projRepo1],
+      tagRegistry,
+      groupBy: "tag",
+      membershipMode: "multi",
+      hideEmptyPinnedTags: true,
+    });
+
+    expect(projection.sections).toEqual([]);
+  });
 });

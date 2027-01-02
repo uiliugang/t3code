@@ -20,6 +20,7 @@ import {
   type TagRegistrySnapshot,
   type ToolScope,
 } from "@t3tools/contracts";
+import type { ProviderSyncedUserSkillsSnapshot } from "@t3tools/provider-core/server/driver";
 import type { McpProviderManagedSkillsPlan } from "@t3tools/provider-core/server/mcpSession";
 import {
   type ExternalEffectiveSkillInput,
@@ -44,6 +45,8 @@ const compareStrings = (left: string, right: string): number =>
 
 const CLAUDE_EXPORT_DIR_PATTERN = /(?:^|[\\/])\.claude[\\/]skills$/i;
 const CODEX_EXPORT_DIR_PATTERN = /(?:^|[\\/])(?:\.agents|\.codex)[\\/]skills$/i;
+const ANTIGRAVITY_EXPORT_DIR_PATTERN =
+  /(?:^|[\\/])\.gemini[\\/](?:config|antigravity-cli)[\\/]skills$/i;
 const PROJECT_SKILL_SCOPES: ReadonlySet<string> = new Set(["project", "repo", "local"]);
 const FS_PROBE_CONCURRENCY = 16;
 
@@ -83,6 +86,19 @@ function isCodexCliExport(
     cliExport.targetId === "codex-shared" ||
     cliExport.targetId.startsWith("codex") ||
     CODEX_EXPORT_DIR_PATTERN.test(cliExport.directory)
+  );
+}
+
+function isAntigravityCliExport(
+  cliExport: SkillCliExport,
+  providerInstanceId: ProviderInstanceId,
+): boolean {
+  if (cliExport.status !== "exported") return false;
+  return (
+    cliExport.targetId === providerInstanceId ||
+    cliExport.targetId === "antigravity" ||
+    cliExport.targetId.startsWith("antigravity:") ||
+    ANTIGRAVITY_EXPORT_DIR_PATTERN.test(cliExport.directory)
   );
 }
 
@@ -195,6 +211,7 @@ interface EvaluateManagedSkillsInput {
   readonly project?: Project | undefined;
   readonly isScratch?: boolean | undefined;
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  readonly providerSyncedSkills?: ProviderSyncedUserSkillsSnapshot | undefined;
   readonly activeLeasedVersions?: ReadonlySet<string> | undefined;
   readonly legacyBindings?: ReadonlyArray<LegacySkillBindingHint> | undefined;
   readonly resolveRepositoryIdentity?:
@@ -256,7 +273,11 @@ function extractProviderSnapshotSkills(input: {
       : provider.workspaceSnapshots?.find((snapshot) =>
           normalizedThreadCwds.has(normalizePathForComparison(snapshot.cwd)),
         );
-  const rawSkills = workspaceSnapshot?.skills ?? provider.skills;
+  const rawSkills =
+    workspaceSnapshot !== undefined &&
+    !(workspaceSnapshot.slashCommandsPending === true && workspaceSnapshot.skills.length === 0)
+      ? workspaceSnapshot.skills
+      : provider.skills;
   const projectSkills: Array<ExternalEffectiveSkillInput> = [];
   const providerNativeSkills: Array<ExternalEffectiveSkillInput> = [];
 
@@ -525,6 +546,7 @@ export const evaluateManagedSkillsForSession = Effect.fn(
   let codexExtraRoots: ReadonlyArray<string> | undefined;
   let codexDisabledNames: ReadonlyArray<string> | undefined;
   let codexDisabledPaths: ReadonlyArray<string> | undefined;
+  let nativeIndexedSkillIds: ReadonlyArray<SkillId> | undefined;
 
   if (providerKind === "claudeAgent") {
     const projectDeclaredNames = new Set(
@@ -810,6 +832,145 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     if (disabledPathSet.size > 0) {
       codexDisabledPaths = Array.from(disabledPathSet).sort(compareStrings);
     }
+  } else if (
+    providerKind === "antigravity" &&
+    mcpFallbackSkills.length > 0 &&
+    (input.providerSyncedSkills?.entries.length ?? 0) > 0 &&
+    (input.providerSyncedSkills?.userSkills.length ?? 0) > 0 &&
+    providerNativeSkills.length > 0
+  ) {
+    // Use strict realPath (no dirname/resolve fallback) so deleted files or dangling symlinks fail closed.
+    const strictRealPathCache = new Map<string, string | null>();
+    const strictRealPath = Effect.fnUntraced(function* (targetPath: string) {
+      const cached = strictRealPathCache.get(targetPath);
+      if (cached !== undefined) return cached;
+      const resolved = yield* input.fileSystem.realPath(targetPath).pipe(
+        Effect.map(normalizePathForComparison),
+        Effect.orElseSucceed(() => null),
+      );
+      strictRealPathCache.set(targetPath, resolved);
+      return resolved;
+    });
+
+    const syncedByEntryName = new Map<
+      string,
+      Array<{
+        readonly canonicalSourceRoot: string;
+        readonly canonicalEntryDir: string;
+        readonly packageDigest: string;
+      }>
+    >();
+    for (const synced of input.providerSyncedSkills?.entries ?? []) {
+      const canonicalSourceRoot = yield* strictRealPath(synced.sourceRoot);
+      const canonicalEntryDir = yield* strictRealPath(
+        pathApi.join(synced.destinationRoot, synced.entryName),
+      );
+      if (canonicalSourceRoot === null || canonicalEntryDir === null) continue;
+      const list = syncedByEntryName.get(synced.entryName) ?? [];
+      list.push({
+        canonicalSourceRoot,
+        canonicalEntryDir,
+        packageDigest: synced.packageDigest,
+      });
+      syncedByEntryName.set(synced.entryName, list);
+    }
+
+    const batchNativeByName = new Map<string, Array<string>>();
+    for (const batchSkill of input.providerSyncedSkills?.userSkills ?? []) {
+      if (!batchSkill.enabled || batchSkill.userInvocationOnly === true) {
+        continue;
+      }
+      const list = batchNativeByName.get(batchSkill.name) ?? [];
+      list.push(batchSkill.path);
+      batchNativeByName.set(batchSkill.name, list);
+    }
+
+    const nativeByName = new Map<string, Array<ExternalEffectiveSkillInput>>();
+    for (const nativeSkill of providerNativeSkills) {
+      if (nativeSkill.disableModelInvocation === true || nativeSkill.packageDir == null) {
+        continue;
+      }
+      const list = nativeByName.get(nativeSkill.name) ?? [];
+      list.push(nativeSkill);
+      nativeByName.set(nativeSkill.name, list);
+    }
+
+    const nativeIndexedSet = new Set<SkillId>();
+    for (const skill of mcpFallbackSkills) {
+      if (
+        skill.origin !== "managed" ||
+        !skill.enabled ||
+        !skill.eligible ||
+        skill.digest === null ||
+        skill.disableModelInvocation === true
+      ) {
+        continue;
+      }
+      const installation = installationsBySkillId.get(skill.skillId);
+      if (installation === undefined || installation.installedDigest !== skill.digest) {
+        continue;
+      }
+      const batchCandidates = batchNativeByName.get(skill.declaredName);
+      const nativeCandidates = nativeByName.get(skill.declaredName);
+      if (
+        batchCandidates === undefined ||
+        batchCandidates.length === 0 ||
+        nativeCandidates === undefined ||
+        nativeCandidates.length === 0
+      ) {
+        continue;
+      }
+      let verified = false;
+      for (const cliExport of installation.cliExports) {
+        if (
+          !isAntigravityCliExport(cliExport, input.providerInstanceId) ||
+          cliExport.exportedDigest === null ||
+          cliExport.exportedDigest !== skill.digest
+        ) {
+          continue;
+        }
+        const syncedCandidates = syncedByEntryName.get(cliExport.entryName);
+        if (syncedCandidates === undefined || syncedCandidates.length === 0) {
+          continue;
+        }
+        const exportCanonicalDir = yield* strictRealPath(cliExport.directory);
+        if (exportCanonicalDir === null) continue;
+        for (const synced of syncedCandidates) {
+          if (synced.packageDigest !== skill.digest) continue;
+          if (synced.canonicalSourceRoot !== exportCanonicalDir) {
+            continue;
+          }
+          let matchedInBatch = false;
+          for (const batchPath of batchCandidates) {
+            const batchCanonical = yield* strictRealPath(batchPath);
+            if (batchCanonical !== null && isPathInside(synced.canonicalEntryDir, batchCanonical)) {
+              matchedInBatch = true;
+              break;
+            }
+          }
+          if (!matchedInBatch) continue;
+          for (const nativeCandidate of nativeCandidates) {
+            if (nativeCandidate.packageDir == null) continue;
+            const nativeCanonical = yield* strictRealPath(nativeCandidate.packageDir);
+            if (
+              nativeCanonical !== null &&
+              isPathInside(synced.canonicalEntryDir, nativeCanonical)
+            ) {
+              verified = true;
+              break;
+            }
+          }
+          if (verified) break;
+        }
+        if (verified) break;
+      }
+      if (verified) {
+        nativeIndexedSet.add(skill.skillId);
+      }
+    }
+    if (nativeIndexedSet.size > 0) {
+      nativeIndexedSkillIds = Array.from(nativeIndexedSet).sort(compareStrings);
+    }
   }
 
   const previewPlan: McpProviderManagedSkillsPlan = {
@@ -820,6 +981,7 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     enabledManaged: effective.enabledManaged,
     mcpFallbackSkills,
     ...(tagMatchedSkillIds.length === 0 ? {} : { tagMatchedSkillIds }),
+    ...(nativeIndexedSkillIds === undefined ? {} : { nativeIndexedSkillIds }),
     ...(claudeExportDedupeNames === undefined ? {} : { claudeExportDedupeNames }),
     ...(codexExtraRoots === undefined ? {} : { codexExtraRoots }),
     ...(codexDisabledNames === undefined ? {} : { codexDisabledNames }),

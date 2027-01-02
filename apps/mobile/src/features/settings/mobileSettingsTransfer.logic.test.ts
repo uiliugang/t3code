@@ -19,7 +19,6 @@ it("transfers presentation preferences without including device state", () => {
     branchIssuesVisible: false,
     branchIssuesExpanded: true,
     branchIssuesShowEmpty: false,
-    branchIssuesSeparate: true,
     boringSidebarMultilineRows: false,
   };
   const devicePreferences = {
@@ -57,7 +56,6 @@ it("transfers presentation preferences without including device state", () => {
     branchIssuesExpanded: true,
     branchIssuesShowEmpty: false,
     boringSidebarMultilineRows: false,
-    branchIssuesPlacement: "separate",
     sidebarWorkingShelfEnabled: false,
     sidebarProjectGroupingMode: "separate",
     favorites: [],

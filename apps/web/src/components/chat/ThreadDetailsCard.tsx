@@ -88,7 +88,7 @@ export function ThreadDetailsCard({
       // PR and issue lists, servers, repositories, tasks, lineage, side chats and automations scroll as they grow.
       // Counting them toward density would hide the section and workspace controls when the user asks to see more.
       const lists = element.querySelectorAll<HTMLElement>(
-        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-details-issue-list], [data-branch-issues-panel], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-details-repository-overflow], [data-thread-details-task-list], [data-bot-supervised-threads-panel], [data-bot-inbox-panel], [data-bot-instructions-panel], [data-bot-memory-panel], [data-bot-mission-panel], [data-bot-watching-panel]",
+        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-details-issue-list], [data-branch-issues-panel], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-details-repository-overflow], [data-thread-details-task-list], [data-bot-supervised-threads-panel], [data-bot-inbox-panel], [data-bot-instructions-panel], [data-bot-memory-panel], [data-bot-mission-panel], [data-bot-watching-panel], [data-bot-todos-panel]",
       );
       const fittingHeight =
         next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
@@ -126,7 +126,7 @@ export function ThreadDetailsCard({
   const card = (
     <div
       className={cn(
-        "grid max-h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border/80 bg-popover/96 text-popover-foreground",
+        "grid max-h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border/80 bg-popover text-popover-foreground",
         mode === "popover"
           ? "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] shadow-lg shadow-black/20 dark:shadow-xl dark:shadow-black/55"
           : "shadow-xs",

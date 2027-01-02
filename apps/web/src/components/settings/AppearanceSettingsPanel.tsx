@@ -624,6 +624,21 @@ export function AppearanceSettingsPanel() {
         />
         <BoringSidebarRow />
         <SettingsRow
+          {...searchableSetting("sidebar-hover-card-timeline")}
+          description={t(
+            "Show session run timeline and executed model in sidebar hover cards. Hides the duplicate model line from basic info when shown.",
+          )}
+          control={
+            <Switch
+              checked={settings.sidebarHoverCardTimeline}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarHoverCardTimeline: Boolean(checked) })
+              }
+              aria-label={t("Session agent timeline")}
+            />
+          }
+        />
+        <SettingsRow
           {...searchableSetting("repository-terminal-button")}
           description={t("Show Terminal in each repository's Open in menu.")}
           control={

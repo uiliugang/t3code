@@ -77,7 +77,7 @@ function itemDotClass(item: BotRouterInboxItem): string {
   ) {
     return "bg-destructive";
   }
-  if (item.kind === "user_input") return "bg-info";
+  if (item.kind === "user_input" || item.kind === "decision_needed") return "bg-info";
   return "bg-warning";
 }
 
@@ -95,6 +95,7 @@ function itemBadgeVariant(item: BotRouterInboxItem): "error" | "info" | "warning
     case "lane_attention":
       return "warning";
     case "user_input":
+    case "decision_needed":
       return "info";
     default:
       return "secondary";
@@ -434,6 +435,7 @@ export function BotReviewView({
       item.kind !== "approval" &&
       quickQuestion === null &&
       item.kind !== "user_input" &&
+      item.kind !== "decision_needed" &&
       !isWatchdogItem &&
       triage === undefined &&
       !(item.kind === "delivery_attention" && delivery !== undefined) &&
@@ -980,6 +982,29 @@ export function BotReviewView({
                   {gt`View requirement`}
                 </Button>
               </>
+            ) : item.kind === "decision_needed" ? (
+              <>
+                {openThreadId !== null ? (
+                  <Button size="sm" variant="default" onClick={() => openItemThread(openThreadId)}>
+                    {item.decision?.hasRenderedArtifact === true
+                      ? gt`View design & reply`
+                      : item.decision?.source === "proposed_plan"
+                        ? gt`View plan`
+                        : gt`Open thread to reply`}
+                  </Button>
+                ) : null}
+                {canDismissItem ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={actionsDisabled}
+                    onClick={() => void inbox.dismiss(item)}
+                  >
+                    {activeAction === "dismiss" ? <Spinner size="xs" /> : null}
+                    {gt({ context: "verb, dismisses a bot inbox alert without acting" })`Dismiss`}
+                  </Button>
+                ) : null}
+              </>
             ) : item.kind === "issue_create_confirm" ? (
               <>
                 {primary !== null ? (
@@ -1051,6 +1076,7 @@ export function BotReviewView({
               </span>
             ) : !isGenericFallbackKind &&
               openThreadId !== null &&
+              item.kind !== "decision_needed" &&
               !(item.kind === "approval" && !canDirectApprove) &&
               !(item.kind === "user_input" && quickQuestion === null) ? (
               <span className="ml-auto flex shrink-0">

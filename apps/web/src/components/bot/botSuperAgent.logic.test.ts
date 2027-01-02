@@ -8,7 +8,6 @@ import {
   contractLinePreview,
   countOpenCircuits,
   countWatchdogAttention,
-  deriveBotMemoryPreviewEntries,
   formatBotBriefMastheadLead,
   formatRecoveryCount,
   groupAmbientTargetsByEnvironment,
@@ -213,64 +212,6 @@ describe("watchdog ordering", () => {
       nextFilterEnvId: null,
       nextHandoffEnvId: envB,
     });
-  });
-
-  it("renders #714 structured scoped memories one record per entry with scope badges and cleanly falls back to Markdown", () => {
-    const structured = deriveBotMemoryPreviewEntries({
-      structuredItems: [
-        {
-          id: "m1" as never,
-          summary: "Prefer concise Chinese commit messages",
-          scopeKind: "global",
-          scopeKey: "global",
-        },
-        {
-          id: "m2" as never,
-          summary: "Isolated dev server runs on port 14655",
-          scopeKind: "env",
-          scopeKey: "local",
-        },
-        {
-          id: "m3" as never,
-          summary: "Run check:changed before push",
-          scopeKind: "repo",
-          scopeKey: "repo:t3code",
-        },
-      ],
-      markdownContent: "# Bot Memory\n\n(No active memories yet.)\n",
-      maxEntries: 5,
-      formatScopeLabel: (item) =>
-        item.scopeKind === "global" ? "Global" : item.scopeKind === "env" ? "Local" : item.scopeKey,
-    });
-
-    expect(structured).toEqual([
-      {
-        key: "m1",
-        number: 1,
-        text: "Prefer concise Chinese commit messages",
-        scopeLabel: "Global",
-      },
-      {
-        key: "m2",
-        number: 2,
-        text: "Isolated dev server runs on port 14655",
-        scopeLabel: "Local",
-      },
-      {
-        key: "m3",
-        number: 3,
-        text: "Run check:changed before push",
-        scopeLabel: "repo:t3code",
-      },
-    ]);
-
-    const emptyFallback = deriveBotMemoryPreviewEntries({
-      structuredItems: null,
-      markdownContent: "# Bot Memory\n\n(No active memories yet.)\n",
-      maxEntries: 5,
-      formatScopeLabel: () => "Global",
-    });
-    expect(emptyFallback).toEqual([]);
   });
 
   it("formats brief summaries without placeholder conflicts when running and pending counts differ", () => {

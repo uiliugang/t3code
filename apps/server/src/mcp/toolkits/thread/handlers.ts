@@ -1243,20 +1243,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       ),
     ),
   ),
-  t3_bot_report: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      yield* botEnabled;
-      const lane = yield* Effect.serviceOption(BotSupervisionLaneService.BotSupervisionLaneService);
-      if (Option.isNone(lane)) return yield* unavailable();
-      const item = yield* lane.value.reportBriefing({
-        title: input.title,
-        summary: input.summary,
-        ...(input.detail === undefined ? {} : { detail: input.detail }),
-        ...(input.targetThreadId === undefined ? {} : { targetThreadId: input.targetThreadId }),
-        ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
-      });
-      return { inboxItemId: item.id, recorded: true };
-    }),
+  t3_bot_report: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const lane = yield* Effect.serviceOption(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+        );
+        if (Option.isNone(lane)) return yield* unavailable();
+        const item = yield* lane.value.reportBriefing({
+          title: input.title,
+          summary: input.summary,
+          ...(input.detail === undefined ? {} : { detail: input.detail }),
+          ...(input.targetThreadId === undefined ? {} : { targetThreadId: input.targetThreadId }),
+          ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
+        });
+        return { inboxItemId: item.id, recorded: true };
+      }),
+    { linkedCallers: { refused: "post a Bot overview briefing" } },
   ),
   t3_bot_propose_issue: McpToolAccess.either(
     (input) => input.confirmed !== true,

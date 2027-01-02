@@ -139,9 +139,18 @@ const make = Effect.gen(function* () {
    * link started never uses this environment's links, since the peer would see this
    * environment's session instead of that link, and its fence could not hold.
    */
-  const forwardingCaller = (scope: Scope) =>
+  const forwardingCaller = (
+    scope: Scope,
+    target?: { readonly toolName: string; readonly environmentId: EnvironmentId },
+  ) =>
     readCaller().pipe(
-      Effect.tap((caller) => assertNotLinked(caller, "use this environment's links")),
+      Effect.tap((caller) =>
+        target !== undefined &&
+        (target.toolName === "board_read" || target.toolName === "board_post") &&
+        caller.caller?.delegatedFrom?.environmentId === target.environmentId
+          ? Effect.void
+          : assertNotLinked(caller, "use this environment's links"),
+      ),
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );
@@ -189,7 +198,7 @@ const make = Effect.gen(function* () {
     params: unknown,
     questionCursor?: string,
   ) {
-    const { caller, limits } = yield* forwardingCaller(scope);
+    const { caller, limits } = yield* forwardingCaller(scope, { toolName, environmentId });
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;

@@ -10,6 +10,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
+import { resolveThreadDetailsVisibility } from "./chat/threadDetailsItems";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useClientSettings, useEnvironmentSettings } from "../hooks/useSettings";
@@ -255,6 +256,9 @@ export function BranchToolbarBranchSelector({
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverConfig = useServerConfigs().get(environmentId);
   const openPullRequestsInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
+  const showIssues = useClientSettings(
+    (settings) => resolveThreadDetailsVisibility(settings).issues,
+  );
   const mainBranchOnly = useEnvironmentSettings(
     environmentId,
     (settings) =>
@@ -1545,7 +1549,7 @@ export function BranchToolbarBranchSelector({
             onActed={() => branchStatusQuery.refresh()}
           />
         ) : null}
-        {displayMode === "panel" && !requestedRepository ? (
+        {displayMode === "panel" && !requestedRepository && showIssues ? (
           <ThreadDetailsThreadIssueRows threadRef={threadRef} />
         ) : null}
       </div>

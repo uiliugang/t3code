@@ -1,3 +1,4 @@
+import { getClientSettings } from "./hooks/useSettings";
 import {
   type KeybindingCommand,
   type KeybindingShortcut,
@@ -353,14 +354,14 @@ export function resolveChatShortcutCommand(
   return shadow !== null && projectScriptIdFromCommand(shadow) === null ? shadow : activeCommand;
 }
 
-function formatShortcutKeyLabel(key: string): string {
+function formatShortcutKeyLabel(key: string, useMacSymbols = false): string {
   if (key === " ") return "Space";
   if (key.length === 1) return key.toUpperCase();
   if (key === "escape") return "Esc";
-  if (key === "arrowup") return "Up";
-  if (key === "arrowdown") return "Down";
-  if (key === "arrowleft") return "Left";
-  if (key === "arrowright") return "Right";
+  if (key === "arrowup") return useMacSymbols ? "\u2191" : "Up";
+  if (key === "arrowdown") return useMacSymbols ? "\u2193" : "Down";
+  if (key === "arrowleft") return useMacSymbols ? "\u2190" : "Left";
+  if (key === "arrowright") return useMacSymbols ? "\u2192" : "Right";
   if (key === "pageup") return "PageUp";
   if (key === "pagedown") return "PageDown";
   return key.slice(0, 1).toUpperCase() + key.slice(1);
@@ -380,7 +381,7 @@ export function formatShortcutKeyParts(
   if (showAlt) parts.push(useMetaForMod ? "\u2325" : "Alt");
   if (showShift) parts.push(useMetaForMod ? "\u21e7" : "Shift");
   if (showMeta) parts.push(useMetaForMod ? "\u2318" : "Meta");
-  parts.push(formatShortcutKeyLabel(shortcut.key));
+  parts.push(formatShortcutKeyLabel(shortcut.key, useMetaForMod));
   return parts;
 }
 
@@ -430,8 +431,11 @@ export function isThreadNavigationShortcut(
   options?: ShortcutMatchOptions,
 ): boolean {
   const command = resolveShortcutCommand(event, keybindings, options);
+  const triageShortcutsActive = getClientSettings().sidebarTriageEnabled;
   return (
     threadTraversalDirectionFromCommand(command) !== null ||
+    (triageShortcutsActive &&
+      (command === "thread.nextActionable" || command === "sidebar.toggleActionableFilter")) ||
     threadJumpIndexFromCommand(command ?? "") !== null
   );
 }

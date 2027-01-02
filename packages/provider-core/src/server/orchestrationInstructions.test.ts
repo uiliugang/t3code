@@ -623,6 +623,59 @@ describe("managed skills dynamic index and explicit invocation protocol", () => 
       );
     }),
   );
+
+  it.effect(
+    "omits nativeIndexedSkillIds from the managed skills index while keeping explicit /<name> and $<name> invocation intact",
+    () =>
+      Effect.gen(function* () {
+        const synced = makeManagedFallbackSkill({
+          skillId: "sk-synced",
+          declaredName: "review",
+          description: "Review PRs",
+        });
+        const tagOnly = makeManagedFallbackSkill({
+          skillId: "sk-tag-only",
+          declaredName: "dcim-ops",
+          description: "DCIM runbook",
+        });
+        const partialPlan = {
+          setFingerprint: "fp-native-1",
+          contentFingerprint: "cfp-native-1",
+          activeTagIds: [],
+          skills: [synced, tagOnly],
+          enabledManaged: [synced, tagOnly],
+          mcpFallbackSkills: [synced, tagOnly],
+          nativeIndexedSkillIds: [synced.skillId],
+        };
+        const partialIndex = formatManagedSkillsIndexForPlan(partialPlan);
+        assert.isNotNull(partialIndex);
+        assert.notInclude(partialIndex!, "- review:");
+        assert.include(partialIndex!, "- dcim-ops: DCIM runbook");
+
+        const fullNativePlan = {
+          ...partialPlan,
+          nativeIndexedSkillIds: [synced.skillId, tagOnly.skillId],
+        };
+        assert.isNull(formatManagedSkillsIndexForPlan(fullNativePlan));
+
+        for (const prompt of ["/review check diff", "$review check diff"]) {
+          const resolved = yield* resolveExplicitManagedSkillPrompt({
+            prompt,
+            managedSkills: fullNativePlan,
+            localExecutionAvailable: true,
+            readManagedSkill: ({ skillId }) =>
+              Effect.succeed(
+                skillId === synced.skillId
+                  ? { text: "# Review\nCheck invariants.", directory: "/state/skills/review" }
+                  : undefined,
+              ),
+          });
+          assert.isNotNull(resolved.matched);
+          assert.include(resolved.text, `<t3_invoked_skill name="review"`);
+          assert.include(resolved.text, "Check invariants.");
+        }
+      }),
+  );
 });
 
 describe("layered instruction generator", () => {
@@ -931,7 +984,7 @@ describe("layered instruction generator", () => {
         state: { ...base, managedSkillsIndex: null },
         expectDeltaKeys: [],
         expectRevokedKeys: ["managed_skills"],
-        include: ["Managed skills update:", "no managed fallback skills"],
+        include: ["previous managed skills index is no longer current", "t3_skill_list"],
         notInclude: ["<t3_managed_skills>", "## T3 Code orchestration"],
       },
       {

@@ -16,6 +16,7 @@ import { textDirection } from "~/textDirection";
 import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 
 export interface SidebarThreadHeaderProps {
+  actionableFilter?: ReactNode;
   projectScope: ReactNode;
   activeProjectScopeLabel?: string | null | undefined;
   onClearProjectScope?: (() => void) | undefined;
@@ -37,6 +38,7 @@ export interface SidebarThreadHeaderProps {
 }
 
 export function SidebarThreadHeader({
+  actionableFilter,
   projectScope,
   activeProjectScopeLabel,
   onClearProjectScope,
@@ -153,6 +155,7 @@ export function SidebarThreadHeader({
             </Button>
           ) : null}
         </div>
+        {actionableFilter}
         {projectScope}
         <SharedTooltipTrigger
           label={newThreadTooltip}

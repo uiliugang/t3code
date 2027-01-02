@@ -70,6 +70,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import {
   CODEX_DIRECT_ONLY_T3_TOOL_SET,
   MCP_DIRECT_TOOLS_HEADER,
+  MCP_OMIT_IMAGE_STRUCTURED_CONTENT_HEADER,
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
@@ -94,6 +95,8 @@ import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkItemToolkit } from "./toolkits/workItems/tools.ts";
+import { BoardToolkit } from "./toolkits/board/tools.ts";
+import * as BoardHandlers from "./toolkits/board/handlers.ts";
 import * as WorkItemHandlers from "./toolkits/workItems/handlers.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
@@ -472,6 +475,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
               Effect.map(Option.getOrUndefined),
             );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const omitImageStructuredContent =
+      request.headers[MCP_OMIT_IMAGE_STRUCTURED_CONTENT_HEADER]?.trim() === "1";
     return {
       ...limited,
       budgetAdmission:
@@ -488,6 +493,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
+      ...(omitImageStructuredContent ? { omitImageStructuredContent: true } : {}),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
@@ -1542,13 +1548,53 @@ const servedToolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, R
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) => toolkitRegistration(toolkit, handlers);
 
+/**
+ * Codex serializes `structuredContent` as plain text and ignores `content` image blocks when both
+ * appear. Strip `structuredContent` only for clients that opt in and only after result capture.
+ */
+const withOmitImageStructuredContent = Effect.fn("McpHttpServer.withOmitImageStructuredContent")(
+  function* <A, E, R>(registration: Effect.Effect<A, E, R>) {
+    const server = yield* McpServer.McpServer;
+    const adaptingServer = McpServer.McpServer.of({
+      ...server,
+      addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+        return server.addTool({
+          ...options,
+          // Untraced: withToolSpans already opens a span per tool call.
+          handle: Effect.fnUntraced(function* (payload) {
+            const result = yield* options.handle(payload);
+            const scopeOption = yield* Effect.serviceOption(
+              McpInvocationContext.McpInvocationContext,
+            );
+            if (
+              Option.getOrUndefined(scopeOption)?.omitImageStructuredContent !== true ||
+              !isCallToolResult(result) ||
+              result.isError === true ||
+              result.structuredContent === undefined ||
+              !result.content.some((block) => block.type === "image")
+            ) {
+              return result;
+            }
+            return new McpSchema.CallToolResult({
+              isError: result.isError,
+              content: result.content,
+              ...(result._meta === undefined ? {} : { _meta: result._meta }),
+            });
+          }),
+        });
+      }),
+    });
+    return yield* registration.pipe(Effect.provideService(McpServer.McpServer, adaptingServer));
+  },
+);
+
 const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, EX, RX>(
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(withToolResultCapture(withToolSpans(register))).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  Layer.effectDiscard(
+    withOmitImageStructuredContent(withToolResultCapture(withToolSpans(register))),
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
@@ -1579,6 +1625,8 @@ export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandl
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerWorkItemToolkit = toolkitRegistration(WorkItemToolkit, WorkItemHandlers.layer);
+
+export const layerBoardToolkit = toolkitRegistration(BoardToolkit, BoardHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
@@ -1674,6 +1722,7 @@ export const layerTools = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkItemToolkit,
+  layerBoardToolkit,
   layerWorkflowToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,

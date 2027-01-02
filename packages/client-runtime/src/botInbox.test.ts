@@ -23,6 +23,7 @@ import {
   BOT_SUPERVISION_VIEWS,
   canDismissBotRouterInboxItem,
   compareBotSupervisionLanes,
+  formatBotBriefPlainText,
   formatBotInboxHeadline,
   formatBotInboxKindLabel,
   formatBotInboxPrimaryActionLabel,
@@ -35,9 +36,11 @@ import {
   hasBotSupervisionLaneError,
   hasQueueDockContent,
   isBotApprovalPreviewTruncated,
+  isBotLatestMessageRecent,
   parseBotInstructionBullets,
   parseBotMemoryEntries,
   resolveBotLaneAttention,
+  resolveBotUpdateTakeaway,
   partitionBotRouterInboxItems,
   rankBotRouterInboxItems,
   reconcileBotRouterInboxItemsWithShells,
@@ -76,6 +79,7 @@ describe("bot inbox", () => {
     const expectedLabels: Readonly<Record<BotRouterInboxItemKind, string>> = {
       approval: "Approval",
       user_input: "Question",
+      decision_needed: "Needs decision",
       milestone_ready: "Milestone",
       briefing: "Briefing",
       watchdog_circuit_open: "Auto-retry paused",
@@ -93,11 +97,13 @@ describe("bot inbox", () => {
     expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "review", "lanes", "watchdog", "ledger"]);
   });
 
-  it("ranks all ten kinds by the shared priority", () => {
+  it("ranks all twelve kinds by the shared priority", () => {
     const input = [
       item("mention", "mention"),
       item("triage", "triage_proposal"),
+      item("briefing", "briefing"),
       item("milestone", "milestone_ready"),
+      item("decision", "decision_needed"),
       item("delivery", "delivery_attention"),
       item("issue", "issue_create_confirm"),
       item("question", "user_input"),
@@ -114,10 +120,41 @@ describe("bot inbox", () => {
       "question",
       "issue",
       "delivery",
+      "decision",
+      "briefing",
       "milestone",
       "triage",
       "mention",
     ]);
+  });
+
+  it("buckets decision_needed into needsYou with source-specific labels and dismissibility", () => {
+    const designItem = {
+      ...item("design-decision", "decision_needed"),
+      summary: "Choose Option 1, 2, or 3 and confirm scope",
+      detail: "确认后即可开始实现",
+      decision: {
+        source: "assistant_message" as const,
+        hasRenderedArtifact: true,
+      },
+    };
+    const planItem = {
+      ...item("plan-decision", "decision_needed"),
+      summary: "Add previous thread highlight",
+      decision: {
+        source: "proposed_plan" as const,
+      },
+    };
+    const buckets = partitionBotRouterInboxItems([designItem, planItem]);
+    expect(buckets.needsYou.map((entry) => entry.id)).toEqual(["design-decision", "plan-decision"]);
+    expect(buckets.updates).toEqual([]);
+    expect(canDismissBotRouterInboxItem(designItem)).toBe(true);
+    expect(formatBotInboxKindLabel(designItem)).toBe("Design decision");
+    expect(formatBotInboxHeadline(designItem)).toBe("Choose Option 1, 2, or 3 and confirm scope");
+    expect(formatBotInboxSummary(designItem)).toBe("确认后即可开始实现");
+    expect(formatBotInboxKindLabel(planItem)).toBe("Plan confirmation");
+    expect(formatBotInboxHeadline(planItem)).toBe("Review and confirm this implementation plan");
+    expect(formatBotInboxSummary(planItem)).toBe("Add previous thread highlight");
   });
 
   it("drops resolved items and keeps newest first within one rank", () => {
@@ -968,6 +1005,7 @@ describe("bot inbox partitioning, dedupe, and memory parsing", () => {
       targetTitle: "Sync upstream",
       milestoneCount: 1,
       mentionCount: 2,
+      briefingCount: 0,
       itemIds: ["m1", "men2", "men1"],
     });
 
@@ -1650,5 +1688,119 @@ describe("bot router inbox shell reconciliation", () => {
         ].join("\n"),
       ),
     ).toEqual(["[preference] Prefer concise replies", "[fact] Dev server runs on port 6615"]);
+  });
+
+  it("formats brief markdown cleanly without swallowing prose or identifier underscores", () => {
+    expect(formatBotBriefPlainText("   \n\n  ")).toBe("");
+    expect(formatBotBriefPlainText("```\n```")).toBe("");
+    expect(formatBotBriefPlainText("before ```inline``` after")).toBe("before inline after");
+    expect(formatBotBriefPlainText("```ts\nconst a = 1;\n```\nAfter")).toBe("const a = 1;\nAfter");
+    expect(formatBotBriefPlainText("```ts\nconst a = 1;\n``` trailing")).toBe(
+      "const a = 1;\ntrailing",
+    );
+    expect(
+      formatBotBriefPlainText(
+        "Check `__init__.py`, __init__.py, __dirname, foo__bar__baz, and apps/web/** and packages/**",
+      ),
+    ).toBe(
+      "Check __init__.py, __init__.py, __dirname, foo__bar__baz, and apps/web/** and packages/**",
+    );
+    expect(
+      formatBotBriefPlainText("See [layout](file:///app/(tabs)/layout.tsx) and **bold** __text__"),
+    ).toBe("See layout and bold text");
+    expect(formatBotBriefPlainText("```md\nbefore ```inline``` after\n```")).toBe(
+      "before ```inline``` after",
+    );
+    expect(formatBotBriefPlainText("```js\na\n``` ```py\nb\n```")).toBe("a\nb");
+    expect(formatBotBriefPlainText("\uE000_ Check **bold** and `code`")).toBe(
+      "\uE000_ Check bold and code",
+    );
+  });
+
+  it("keeps briefing items isolated from same-thread update groups and preserves curated summary", () => {
+    const threadA = ThreadId.make("thread:shared");
+    const buckets = partitionBotRouterInboxItems([
+      {
+        ...item("b1", "briefing"),
+        targetThreadId: threadA,
+        targetTitle: "Briefing one",
+        summary: "Short summary",
+        recentMessages: [
+          {
+            role: "assistant",
+            text: "A much longer raw assistant reply that must not replace the curated briefing summary.",
+          },
+        ],
+        createdAt: "2026-08-20T04:00:00.000Z" as IsoDateTime,
+      },
+      {
+        ...item("b2", "briefing"),
+        targetThreadId: threadA,
+        targetTitle: "Briefing two",
+        summary: "Second summary",
+        createdAt: "2026-08-20T03:00:00.000Z" as IsoDateTime,
+      },
+      {
+        ...item("m1", "milestone_ready"),
+        targetThreadId: threadA,
+        targetTitle: "Thread title",
+        summary: "Run done",
+        recentMessages: [
+          {
+            role: "assistant",
+            text: "Longer assistant message for milestone takeaway.",
+          },
+        ],
+        createdAt: "2026-08-20T02:00:00.000Z" as IsoDateTime,
+      },
+    ]);
+
+    expect(buckets.updates.map((group) => group.key)).toEqual([
+      "item:b1",
+      "item:b2",
+      `thread:${threadA}`,
+    ]);
+    expect(buckets.updates[0]?.briefingCount).toBe(1);
+    expect(buckets.updates[1]?.briefingCount).toBe(1);
+    expect(buckets.updates[2]?.milestoneCount).toBe(1);
+    expect(resolveBotUpdateTakeaway(buckets.updates[0]!, mSource)).toBe("Short summary");
+    expect(resolveBotUpdateTakeaway(buckets.updates[2]!, mSource)).toBe(
+      "Longer assistant message for milestone takeaway.",
+    );
+  });
+
+  it("checks whether latestRouterMessage is non-empty and recent enough for active status", () => {
+    const now = Date.parse("2026-08-20T12:00:00.000Z");
+    expect(
+      isBotLatestMessageRecent(
+        {
+          role: "assistant",
+          text: "Recent summary",
+          createdAt: "2026-08-20T10:00:00.000Z" as IsoDateTime,
+        },
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      isBotLatestMessageRecent(
+        {
+          role: "assistant",
+          text: "```\n```",
+          createdAt: "2026-08-20T10:00:00.000Z" as IsoDateTime,
+        },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      isBotLatestMessageRecent(
+        {
+          role: "assistant",
+          text: "Old summary",
+          createdAt: "2026-08-18T10:00:00.000Z" as IsoDateTime,
+        },
+        now,
+      ),
+    ).toBe(false);
+    expect(isBotLatestMessageRecent({ role: "assistant", text: "No timestamp" }, now)).toBe(false);
   });
 });

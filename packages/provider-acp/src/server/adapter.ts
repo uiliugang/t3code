@@ -14071,14 +14071,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       childProcessSpawner,
                     ),
                   );
-          const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
-            prompt: rawUserText,
-            managedSkills: mcpSession?.tools?.managedSkills,
-            readManagedSkill: mcpSession?.readManagedSkill,
-            localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
-            fallbackReadFile: (filePath) =>
-              fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
-          });
+          const skipManagedSkillForNativeCompaction =
+            flavor.compactViaAdvertisedCommand === true && isCompactionMessage(turnInput.message);
+          const invokedSkill = skipManagedSkillForNativeCompaction
+            ? { text: rawUserText, matched: null }
+            : yield* resolveExplicitManagedSkillPrompt({
+                prompt: rawUserText,
+                managedSkills: mcpSession?.tools?.managedSkills,
+                readManagedSkill: mcpSession?.readManagedSkill,
+                localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+                fallbackReadFile: (filePath) =>
+                  fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+              });
           const userText = invokedSkill.text;
           const messageText = yield* providerMessageTextWithAttachmentPaths({
             text: userText,

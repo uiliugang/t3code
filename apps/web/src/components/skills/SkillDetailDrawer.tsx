@@ -657,12 +657,7 @@ function DetailStatusLine({ group }: { readonly group: WorkbenchSkillGroup }) {
         </span>
       );
     case "local-only":
-      return (
-        <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="whitespace-nowrap">{gt`Local only`}</span>
-        </span>
-      );
+      return null;
     default: {
       const count = group.syncedEnvironmentCount;
       if (count === 0) {
@@ -1171,19 +1166,46 @@ export function SkillDetailDrawer({
         </div>
       ) : null}
 
-      <header className="shrink-0 px-4 pt-3.5 pb-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0">{source.sourceId}</span>
-            {source.locator ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="truncate font-mono">{source.locator}</span>
-              </>
+      <header className="shrink-0 px-4 pt-3.5 pb-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            {!hideTitle ? (
+              <h2 className="text-base font-semibold tracking-tight text-foreground wrap-anywhere">
+                {group.name}
+              </h2>
             ) : null}
-            <span className="shrink-0 font-mono text-success-foreground">
-              {shortDigest(desiredDigest)}
-            </span>
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+              <span>{source.sourceId}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-muted-foreground/80">
+                {shortDigest(desiredDigest)}
+              </span>
+              {group.latestUpdatedAt ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    <T context="followed by a relative time such as 5m ago or just now">
+                      Updated{" "}
+                      <Var>
+                        <RelativeTime timestamp={group.latestUpdatedAt} />
+                      </Var>
+                    </T>
+                  </span>
+                </>
+              ) : null}
+              {release ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <FileTextIcon aria-hidden="true" className="size-3 shrink-0" />
+                    <span>
+                      {gt`${plural({ count: release.fileCount }, { one: part`${{ count: release.fileCount }} file`, other: part`${{ count: release.fileCount }} files` })}`}{" "}
+                      · {formatSkillBytes(release.totalBytes)}
+                    </span>
+                  </span>
+                </>
+              ) : null}
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1192,15 +1214,17 @@ export function SkillDetailDrawer({
                 {gt`Resolve conflict`}
               </Button>
             ) : null}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={bridgeStatus.running}
-              onClick={() => void actions.reconcileNow(undefined)}
-            >
-              <RefreshIcon refreshing={bridgeStatus.running} />
-              <span>{gt`Sync`}</span>
-            </Button>
+            {group.propagationSummary !== "local-only" ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={bridgeStatus.running}
+                onClick={() => void actions.reconcileNow(undefined)}
+              >
+                <RefreshIcon refreshing={bridgeStatus.running} />
+                <span>{gt`Sync`}</span>
+              </Button>
+            ) : null}
             <Menu>
               <MenuTrigger
                 render={
@@ -1230,52 +1254,6 @@ export function SkillDetailDrawer({
               </MenuPopup>
             </Menu>
           </div>
-        </div>
-
-        {!hideTitle ? (
-          <h2 className="mt-2 text-lg font-semibold tracking-tight text-foreground wrap-anywhere">
-            {group.name}
-          </h2>
-        ) : null}
-
-        <div className="mt-1.5 flex min-h-5 items-center justify-between gap-2 text-xs text-muted-foreground">
-          <div className="flex min-w-0 items-center gap-1.5 truncate">
-            <span>{source.sourceId}</span>
-            {group.latestUpdatedAt ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>
-                  <T context="followed by a relative time such as 5m ago or just now">
-                    Updated{" "}
-                    <Var>
-                      <RelativeTime timestamp={group.latestUpdatedAt} />
-                    </Var>
-                  </T>
-                </span>
-              </>
-            ) : null}
-          </div>
-          <span className="shrink-0 font-mono text-xs text-muted-foreground/75">
-            {`skill:${shortDigest(desiredDigest)}`}
-          </span>
-        </div>
-
-        <div className="mt-3 flex min-h-5 items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="truncate font-mono text-xs text-muted-foreground/80">
-            {propagationLabel} · {policyLabel}
-            {group.variants.length > 1
-              ? ` · ${gt`${plural({ count: group.variants.length }, { one: part`${{ count: group.variants.length }} definition`, other: part`${{ count: group.variants.length }} definitions` })}`}`
-              : ""}
-          </span>
-          {release ? (
-            <span className="inline-flex shrink-0 items-center gap-1.5 tabular-nums text-muted-foreground">
-              <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span>
-                {gt`${plural({ count: release.fileCount }, { one: part`${{ count: release.fileCount }} file`, other: part`${{ count: release.fileCount }} files` })}`}{" "}
-                · {formatSkillBytes(release.totalBytes)}
-              </span>
-            </span>
-          ) : null}
         </div>
       </header>
 

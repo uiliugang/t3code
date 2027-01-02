@@ -1,9 +1,8 @@
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { use, type ComponentProps, type ReactNode } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform } from "react-native";
 
-import { SymbolView } from "../../../components/ui/AppSymbol";
 import { ListRow } from "../../../components/ui/ListRow";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { RowPressable } from "../../../components/ui/RowPressable";
@@ -11,12 +10,6 @@ import { cn } from "../../../lib/cn";
 import type { SettingsLegalDocumentTarget, SettingsPageTarget } from "./settings-page-targets";
 import { SettingsSidebarContext } from "./SettingsSection";
 import { openSettings, pushSettingsPage } from "../settings-navigation";
-
-export interface SettingsRowWorkbenchPin {
-  readonly pinned: boolean;
-  readonly accessibilityLabel: string;
-  readonly onToggle: () => void;
-}
 
 export function SettingsRow(props: {
   readonly plain?: boolean;
@@ -29,7 +22,7 @@ export function SettingsRow(props: {
   readonly valuePosition?: "below" | "trailing";
   readonly target?: SettingsPageTarget;
   readonly fullScreenTarget?: SettingsLegalDocumentTarget;
-  readonly workbenchPin?: SettingsRowWorkbenchPin;
+  readonly showNavigationChevron?: boolean;
   readonly onPress?: () => void;
 }) {
   const t = useUiTranslation();
@@ -58,30 +51,9 @@ export function SettingsRow(props: {
       props.onPress?.();
     }
   };
-  const pinButton = props.workbenchPin ? (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.workbenchPin.accessibilityLabel}
-      accessibilityState={{ selected: props.workbenchPin.pinned }}
-      onPress={props.workbenchPin.onToggle}
-      style={{ minWidth: 48, minHeight: 48 }}
-      className="size-[48px] shrink-0 items-center justify-center rounded-xl active:bg-subtle"
-    >
-      <View className={props.workbenchPin.pinned ? undefined : "opacity-40"}>
-        <SymbolView
-          name={props.workbenchPin.pinned ? "pin.fill" : "pin"}
-          size={16}
-          tintColorClassName={
-            props.workbenchPin.pinned ? "accent-foreground" : "accent-foreground-muted"
-          }
-          type="monochrome"
-        />
-      </View>
-    </Pressable>
-  ) : null;
   if (sidebar) {
     const selected = props.target !== undefined && props.target === sidebar.selected;
-    const row = (
+    return (
       <RowPressable
         accessibilityRole="button"
         accessibilityLabel={[t(props.label), props.value].filter(Boolean).join(", ")}
@@ -93,22 +65,15 @@ export function SettingsRow(props: {
         <ListRowLayout {...content} />
       </RowPressable>
     );
-    return pinButton ? (
-      <View className="flex-row items-center">
-        <View className="min-w-0 flex-1">{row}</View>
-        {pinButton}
-      </View>
-    ) : (
-      row
-    );
   }
-  const row = <ListRow {...content} onPress={onPress} plain={props.plain} />;
-  return pinButton ? (
-    <View className="flex-row items-center">
-      <View className="min-w-0 flex-1">{row}</View>
-      {pinButton}
-    </View>
-  ) : (
-    row
+  return (
+    <ListRow
+      {...content}
+      onPress={onPress}
+      plain={props.plain}
+      showNavigationChevron={
+        props.showNavigationChevron ?? Boolean(props.target || props.fullScreenTarget)
+      }
+    />
   );
 }

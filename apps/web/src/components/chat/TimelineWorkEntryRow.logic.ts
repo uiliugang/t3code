@@ -167,6 +167,8 @@ export function workEntryIconName(workEntry: TimelineWorkEntry, m: M): WorkEntry
         return "terminal";
       case "monitor":
         return "eye";
+      case "coordination_board":
+        return "message-circle";
       case "background_task":
         return "zap";
       case "system":

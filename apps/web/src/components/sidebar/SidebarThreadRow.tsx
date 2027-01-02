@@ -48,6 +48,7 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
+  CornerUpLeftIcon,
   FolderGit2Icon,
   GitBranchIcon,
   MailIcon,
@@ -103,13 +104,16 @@ import {
 } from "../Icons";
 import {
   hasUnseenCompletion,
+  resolveThreadListRowEmphasis,
   resolveThreadListRowStatus,
   shouldRecedeThreadListRow,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
+import type { PreviousThreadHighlightStyle } from "~/hooks/usePreviousThreadHighlight";
 import {
   animateSidebarLayoutChanges,
   resolveSidebarRowAccessibility,
+  type PreviousTrailSegment,
   type SidebarDropVerb,
   type SidebarSection,
   resolveThreadLastVisitedAt,
@@ -132,7 +136,7 @@ import {
   ThreadSearchPullRequestNumber,
 } from "../ThreadStatusIndicators";
 import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
-import { useThreadShell } from "../../state/entities";
+import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ProjectLabel } from "../ProjectLabel";
 import { TagGlyph, tagColorChipClassName } from "../TagGlyph";
@@ -162,7 +166,10 @@ import {
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { SidebarThreadTimeline } from "./SidebarThreadTimeline";
+import { resolveHoverCardRepositories } from "./threadRunTimeline";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -303,6 +310,7 @@ function SidebarThreadTooltip({
   project,
   projectIconFallbacks,
   projectDisplayName,
+  repositories = [],
   environmentLabel,
   environmentMachine,
   providerEntry,
@@ -313,11 +321,13 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  dwellFetch = true,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   projectDisplayName: string | null;
+  repositories?: ReadonlyArray<string>;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   providerEntry: SidebarProviderEntry | null;
@@ -331,19 +341,36 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  dwellFetch?: boolean;
 }) {
   const t = useUiTranslation();
+  const timelineSettingEnabled = useClientSettings((settings) => settings.sidebarHoverCardTimeline);
+  const serverConfigs = useServerConfigs();
+  const supportsRunTimeline =
+    serverConfigs.get(thread.environmentId)?.environment?.capabilities?.threadRunTimeline === true;
+  const showTimeline =
+    timelineSettingEnabled &&
+    supportsRunTimeline &&
+    Boolean(thread.createdAt || thread.latestRun || thread.source.latestRunId);
+  const threadScopeKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
+  const worktreeLabel = worktreePath ? formatWorktreePathForDisplay(worktreePath) : null;
+  const showWorktreePath =
+    worktreeLabel !== null &&
+    !repositories.some((repo) => repo.toLowerCase() === worktreeLabel.toLowerCase());
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const m = useMessages();
+  const repositoryText = repositories.join(", ");
+  const hasIdentityRow = Boolean(projectDisplayName || repositoryText);
   return (
     <>
       <ThreadHoverCard
         title={thread.title}
+        className={showTimeline ? "min-w-72" : undefined}
         footer={
           supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
@@ -356,55 +383,93 @@ function SidebarThreadTooltip({
           ) : null
         }
       >
-        {projectDisplayName ? (
-          <div className="flex min-w-0 items-center gap-2">
-            {project ? (
-              <ProjectFavicon
-                project={project}
-                fallbackProjects={projectIconFallbacks}
-                className="size-3 shrink-0"
-              />
+        {hasIdentityRow ? (
+          <div
+            data-testid="sidebar-hover-project-repos"
+            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+          >
+            {projectDisplayName ? (
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                {project ? (
+                  <ProjectFavicon
+                    project={project}
+                    fallbackProjects={projectIconFallbacks}
+                    className="size-3 shrink-0"
+                  />
+                ) : null}
+                <ProjectLabel
+                  name={projectDisplayName}
+                  project={project ?? undefined}
+                  className="text-foreground/80"
+                />
+              </span>
             ) : null}
-            <ProjectLabel
-              name={projectDisplayName}
-              project={project ?? undefined}
-              className="text-foreground/75"
-            />
+            {projectDisplayName && repositoryText ? (
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+            ) : null}
+            {repositoryText ? (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-muted-foreground">
+                <FolderGit2Icon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+                <span data-privacy="project" className="min-w-0 break-all text-foreground/70">
+                  {repositoryText}
+                </span>
+              </span>
+            ) : null}
           </div>
         ) : null}
-        {environmentLabel ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <EnvironmentMachineIcon
-              kind={environmentMachine}
-              className="size-3 shrink-0 stroke-muted-foreground"
-            />
-            <div
-              data-privacy="project"
-              className="min-w-0 truncate text-foreground/75"
-              dir={textDirection(environmentLabel)}
-            >
-              {environmentLabel}
-            </div>
+        {environmentLabel || thread.branch ? (
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-foreground/75">
+            {environmentLabel ? (
+              <span
+                className={cn(
+                  "inline-flex min-w-0 shrink items-center gap-1.5",
+                  thread.branch && "max-w-[55%]",
+                )}
+              >
+                <EnvironmentMachineIcon
+                  kind={environmentMachine}
+                  className="size-3 shrink-0 stroke-muted-foreground"
+                />
+                <span
+                  data-privacy="project"
+                  className="min-w-0 truncate"
+                  dir={textDirection(environmentLabel)}
+                >
+                  {environmentLabel}
+                </span>
+              </span>
+            ) : null}
+            {environmentLabel && thread.branch ? (
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+            ) : null}
+            {thread.branch ? (
+              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                <GitBranchIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+                <MiddleTruncate
+                  data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
+                  value={thread.branch}
+                  className="flex"
+                />
+              </span>
+            ) : null}
           </div>
         ) : null}
-        {thread.branch ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <MiddleTruncate
-              data-privacy={isSensitiveBranchName(thread.branch) ? "title" : undefined}
-              value={thread.branch}
-              className="flex"
-            />
-          </div>
-        ) : null}
-        {worktreePath ? (
+        {showWorktreePath && worktreeLabel ? (
           <div className="flex min-w-0 items-center gap-2">
             <FolderGit2Icon className="size-3 shrink-0 stroke-muted-foreground" />
-            <MiddleTruncate
-              data-privacy="project"
-              value={formatWorktreePathForDisplay(worktreePath)}
-              className="flex"
-            />
+            <MiddleTruncate data-privacy="project" value={worktreeLabel} className="flex" />
+          </div>
+        ) : null}
+        {previousProviderNames.length > 0 ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate text-foreground/75">
+              {t("Handed off from")} {previousProviderNames.join(", ")}
+            </div>
           </div>
         ) : null}
         <SidebarThreadHostPressureLine environmentId={thread.environmentId} threadId={thread.id} />
@@ -416,8 +481,8 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        {driverKind ? (
-          <div className="flex min-w-0 items-center gap-2">
+        {!showTimeline && driverKind ? (
+          <div data-testid="sidebar-hover-basic-model" className="flex min-w-0 items-center gap-2">
             <ProviderInstanceIcon
               driverKind={driverKind}
               displayName={
@@ -435,15 +500,6 @@ function SidebarThreadTooltip({
               {showInstanceBadge && providerEntry
                 ? `${modelLabel} · ${providerEntry.displayName}`
                 : modelLabel}
-            </div>
-          </div>
-        ) : null}
-        {previousProviderNames.length > 0 ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <div className="min-w-0 truncate text-foreground/75">
-              {t("Handed off from")}
-              {previousProviderNames.join(", ")}
             </div>
           </div>
         ) : null}
@@ -472,6 +528,14 @@ function SidebarThreadTooltip({
                 : t("Error occurred")}
             </div>
           </div>
+        ) : null}
+        {showTimeline ? (
+          <SidebarThreadTimeline
+            key={threadScopeKey}
+            thread={thread}
+            providerEntryByInstanceId={providerEntryByInstanceId}
+            dwellFetch={dwellFetch}
+          />
         ) : null}
       </ThreadHoverCard>
     </>
@@ -798,6 +862,13 @@ type SidebarThreadRowProps = {
   snoozeWakeLabelText: string | null;
   wokeAt: string | null;
   isActive: boolean;
+  /** Highlight treatment when this row is the previously visited thread. */
+  previousHighlight?: PreviousThreadHighlightStyle | null | undefined;
+  /** Renders the solid active anchor dot in trail mode when a previous thread is present. */
+  previousTrailAnchor?: boolean | undefined;
+  /** Vertical hairline segment joining active and previous rows inside one expanded group. */
+  previousTrailSegment?: PreviousTrailSegment | null | undefined;
+  triageEnabled?: boolean | undefined;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   // Unlike isActive, never true for the ancestor standing in for an open
@@ -1037,6 +1108,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isActive: props.isActive,
     isSelected,
   });
+  const rowEmphasis =
+    props.triageEnabled === true
+      ? resolveThreadListRowEmphasis({
+          status,
+          isUnread,
+          isWoke,
+          isActive: props.isActive,
+          isSelected,
+        })
+      : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1060,12 +1141,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : formatModelSlugName(thread.modelSelection.model);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
+  const hoverCardRepositories = resolveHoverCardRepositories({
+    thread: checkoutThread,
+    project: props.project,
+  });
   const detailsTooltip = (
     <SidebarThreadTooltip
+      key={threadKey}
       thread={checkoutThread}
       project={props.project}
       projectIconFallbacks={projectIconFallbacks}
       projectDisplayName={props.projectDisplayName}
+      repositories={hoverCardRepositories}
       environmentLabel={props.environmentLabel}
       environmentMachine={props.environmentMachine}
       providerEntry={providerEntry}
@@ -1205,21 +1292,30 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     "relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
+      props.previousHighlight == null &&
       "group-[:not(:hover):not(:focus-within)]/sidebar-row:[&_*:not(.live-activity-focus_*)]:text-secondary-label",
     props.isActive
       ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
       : isSelected || props.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-        : hasUnsentDraft
-          ? cn(
-              draftSurfaceClassName,
-              "group-hover/sidebar-row:bg-warning/8 text-sidebar-foreground",
-            )
-          : shouldRecede
-            ? status === "preparing" || status === "working"
-              ? "text-sidebar-foreground/90 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
-              : "text-sidebar-muted-foreground/75 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground group-hover/sidebar-row:bg-sidebar-row-hover",
+        : props.previousHighlight === "glyph"
+          ? "bg-info/8 text-sidebar-foreground ring-1 ring-inset ring-info/25 group-hover/sidebar-row:bg-info/12"
+          : props.previousHighlight === "trail"
+            ? "bg-sidebar-foreground/4 text-sidebar-foreground after:pointer-events-none after:absolute after:inset-0 after:rounded-md after:border after:border-dashed after:border-info/45 after:content-[''] group-hover/sidebar-row:bg-sidebar-row-hover"
+            : hasUnsentDraft
+              ? cn(
+                  draftSurfaceClassName,
+                  "group-hover/sidebar-row:bg-warning/8 text-sidebar-foreground",
+                )
+              : rowEmphasis !== null
+                ? rowEmphasis === "receded"
+                  ? "text-sidebar-foreground/60 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
+                  : "bg-transparent text-sidebar-foreground group-hover/sidebar-row:bg-sidebar-row-hover"
+                : shouldRecede
+                  ? status === "preparing" || status === "working"
+                    ? "text-sidebar-foreground/90 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
+                    : "text-sidebar-muted-foreground/75 group-hover/sidebar-row:bg-sidebar-row-hover group-hover/sidebar-row:text-sidebar-foreground"
+                  : "bg-transparent text-sidebar-foreground group-hover/sidebar-row:bg-sidebar-row-hover",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
@@ -1261,6 +1357,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
+    previousLabel: !props.isActive && props.previousHighlight != null ? gt`Previous thread` : null,
   });
 
   // A spacer on the title's line takes the free space, so the title keeps its natural width.
@@ -1296,31 +1393,47 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       className={cn(
         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
-        shouldRecede ? "font-normal" : "font-medium",
+        rowEmphasis !== null
+          ? rowEmphasis === "emphasized"
+            ? "font-medium"
+            : "font-normal"
+          : shouldRecede
+            ? "font-normal"
+            : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
           : variant !== "slim"
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
-                  ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
-                  : status === "failed" && !isUnread && !isWoke
-                    ? "text-sidebar-foreground/95"
-                    : "text-sidebar-foreground",
+                rowEmphasis !== null
+                  ? rowEmphasis === "receded"
+                    ? "text-sidebar-foreground/60 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                    : status === "failed" && !isUnread && !isWoke
+                      ? "text-sidebar-foreground/95"
+                      : "text-sidebar-foreground"
+                  : shouldRecede
+                    ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                    : status === "failed" && !isUnread && !isWoke
+                      ? "text-sidebar-foreground/95"
+                      : "text-sidebar-foreground",
               )
             : cn(
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-                shouldRecede
-                  ? "text-secondary-label"
-                  : props.isActive ||
-                      isWoke ||
-                      status === "input" ||
-                      status === "action" ||
-                      status === "request"
-                    ? "text-foreground"
-                    : isUnread
-                      ? "text-muted-foreground"
-                      : "text-secondary-label/70",
+                rowEmphasis !== null
+                  ? rowEmphasis === "receded"
+                    ? "text-secondary-label/75"
+                    : "text-foreground"
+                  : shouldRecede
+                    ? "text-secondary-label"
+                    : props.isActive ||
+                        isWoke ||
+                        status === "input" ||
+                        status === "action" ||
+                        status === "request"
+                      ? "text-foreground"
+                      : isUnread
+                        ? "text-muted-foreground"
+                        : "text-secondary-label/70",
               ),
       )}
       dir={textDirection(thread.title)}
@@ -1806,20 +1919,41 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
+  const previousHighlight = props.isActive ? null : (props.previousHighlight ?? null);
+  const inlinePreviousIndicator =
+    previousHighlight === "glyph" ? (
+      <CornerUpLeftIcon
+        aria-hidden
+        data-testid="sidebar-previous-thread-marker"
+        className="size-3.5 shrink-0 text-info-foreground"
+      />
+    ) : previousHighlight === "trail" ? (
+      <span
+        aria-hidden
+        data-testid="sidebar-previous-thread-marker"
+        className="inline-block size-2 shrink-0 rounded-full border-2 border-info-foreground bg-sidebar"
+      />
+    ) : null;
+
   if (variant !== "card") {
     const outline = variant === "outline";
     const multiline = variant === "folder-multiline" || outline;
     const inFolder = variant === "folder" || multiline;
-    // content-visibility clips a box's contents to that box, and an outline row's connector crosses
-    // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
-    // sizes the content box, so the surface's hint leaves out its own block padding.
+    const usesFolderGutter = variant === "folder" || variant === "folder-multiline";
+    const trailSegment =
+      usesFolderGutter && !sortable?.isDragging ? (props.previousTrailSegment ?? null) : null;
+    const trailAnchor = usesFolderGutter && props.isActive && props.previousTrailAnchor === true;
+    const gutterMarkerTopClassName = multiline ? "top-4" : "top-4.5";
+    const skipsSurface = outline || trailSegment !== null;
+    // content-visibility clips a box's contents to that box, and an outline or trail connector
+    // crosses the 1px gap above the row. Skip the surface instead of the item, subtracting py-1.5.
     const skipOffscreenClassName = cn(
       "[content-visibility:auto]",
       metaLine !== null && multiline
-        ? outline
+        ? skipsSurface
           ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
           : "[contain-intrinsic-size:auto_--spacing(13.5)]"
-        : outline
+        : skipsSurface && multiline
           ? "[contain-intrinsic-size:auto_--spacing(6)]"
           : "[contain-intrinsic-size:auto_--spacing(9)]",
     );
@@ -1856,15 +1990,62 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <li
         data-thread-item={threadKey}
         data-sidebar-section={props.section}
+        data-previous-thread={previousHighlight !== null ? "true" : undefined}
+        data-previous-thread-style={previousHighlight ?? undefined}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none",
-          !outline && skipOffscreenClassName,
+          !skipsSurface && skipOffscreenClassName,
+          (trailSegment !== null ||
+            (usesFolderGutter && (previousHighlight !== null || trailAnchor))) &&
+            "relative",
           sortable?.isDragging && "relative z-20",
           outline && "ps-5 relative",
         )}
       >
+        {trailSegment !== null ? (
+          <span
+            aria-hidden
+            data-testid="sidebar-previous-trail-connector"
+            data-trail-segment={trailSegment}
+            className={cn(
+              "pointer-events-none absolute start-[calc(var(--sidebar-row-content-inset)+0.4375rem)] z-10 w-px -translate-x-1/2 rtl:translate-x-1/2 bg-info/45",
+              trailSegment === "start" && (multiline ? "top-4 bottom-0" : "top-4.5 bottom-0"),
+              trailSegment === "middle" && "-top-px bottom-0",
+              trailSegment === "end" &&
+                (multiline
+                  ? "-top-px h-[calc(--spacing(4)+1px)]"
+                  : "-top-px h-[calc(--spacing(4.5)+1px)]"),
+            )}
+          />
+        ) : null}
+        {usesFolderGutter && (previousHighlight !== null || trailAnchor) ? (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute start-(--sidebar-row-content-inset) z-20 flex size-3.5 -translate-y-1/2 items-center justify-center",
+              gutterMarkerTopClassName,
+            )}
+          >
+            {trailAnchor ? (
+              <span
+                data-testid="sidebar-previous-trail-active-anchor"
+                className="size-1.5 rounded-full bg-sidebar-foreground"
+              />
+            ) : previousHighlight === "glyph" ? (
+              <CornerUpLeftIcon
+                data-testid="sidebar-previous-thread-marker"
+                className="size-3.5 text-info-foreground"
+              />
+            ) : (
+              <span
+                data-testid="sidebar-previous-thread-marker"
+                className="size-2 rounded-full border-2 border-info-foreground bg-sidebar"
+              />
+            )}
+          </span>
+        ) : null}
         {outline ? (
           // One opacity group: the rail and the branch share pixels where they meet, and two
           // translucent lines add up there. It ends at the row surface.
@@ -1900,7 +2081,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 aria-busy={isRegeneratingTitle || undefined}
                 className={cn(
                   rowSurfaceClassName,
-                  outline && skipOffscreenClassName,
+                  skipsSurface && skipOffscreenClassName,
                   multiline
                     ? "flex flex-col justify-center px-(--sidebar-row-content-inset) py-1.5"
                     : "flex h-9 items-center gap-2.5 px-(--sidebar-row-content-inset)",
@@ -1937,6 +2118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 </span>
               )}
               {outline ? projectFavicon : null}
+              {!usesFolderGutter ? inlinePreviousIndicator : null}
               {draftIndicator}
               {title}
               {outline ? (
@@ -2178,6 +2360,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <li
       data-thread-item={threadKey}
       data-sidebar-section={props.section}
+      data-previous-thread={previousHighlight !== null ? "true" : undefined}
+      data-previous-thread-style={previousHighlight ?? undefined}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
@@ -2237,6 +2421,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   LINE_BADGE_ROOM_CLASS_NAME,
                 )}
               >
+                {inlinePreviousIndicator}
                 {draftIndicator}
                 {renderLine("top", topTokens.slice(0, leadingTopTokens))}
                 {/* Left of the status slot, the pin would slide when hover swaps the
@@ -2509,10 +2694,15 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
       <ThreadHoverCardTrigger
         card={
           <SidebarThreadTooltip
+            key={scopedThreadKey(threadRef)}
             thread={checkoutThread}
             project={props.project}
             projectIconFallbacks={projectIconFallbacks}
             projectDisplayName={props.projectDisplayName}
+            repositories={resolveHoverCardRepositories({
+              thread: checkoutThread,
+              project: props.project,
+            })}
             environmentLabel={props.environmentLabel}
             environmentMachine={props.environmentMachine}
             providerEntry={providerEntry}

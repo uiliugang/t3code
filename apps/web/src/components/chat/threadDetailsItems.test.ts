@@ -103,11 +103,10 @@ describe("bot details items", () => {
   it("resolves visibility and stores only non-default overrides", () => {
     const defaults = resolveBotDetailsVisibility({ botDetailsItems: {} });
     expect(defaults).toEqual({
-      inbox: true,
       supervisedThreads: true,
-      memory: true,
-      instructions: false,
+      inbox: true,
       lineage: false,
+      automations: false,
       tasks: false,
       machineLoad: false,
     });
@@ -124,25 +123,16 @@ describe("bot details items", () => {
       resolveBotDetailsOrder({
         botDetailsOrder: ["machineLoad", "retired", "lineage", "machineLoad"],
       }),
-    ).toEqual([
-      "inbox",
-      "supervisedThreads",
-      "memory",
-      "instructions",
-      "machineLoad",
-      "lineage",
-      "tasks",
-    ]);
+    ).toEqual(["supervisedThreads", "inbox", "machineLoad", "lineage", "automations", "tasks"]);
 
     const order = resolveBotDetailsOrder({ botDetailsOrder: [] });
-    const moved = moveBotDetailsBlock(order, "machineLoad", "instructions");
+    const moved = moveBotDetailsBlock(order, "machineLoad", "lineage");
     expect(moved).toEqual([
-      "inbox",
       "supervisedThreads",
-      "memory",
+      "inbox",
       "machineLoad",
-      "instructions",
       "lineage",
+      "automations",
       "tasks",
     ]);
     expect(
@@ -152,55 +142,5 @@ describe("bot details items", () => {
         "tasks",
       ),
     ).toEqual([]);
-
-    const missionGroup = ["inbox", "supervisedThreads"] as const;
-    const movedDown = moveBotDetailsBlock(order, "inbox", "machineLoad", missionGroup);
-    expect(movedDown).toEqual([
-      "memory",
-      "instructions",
-      "lineage",
-      "tasks",
-      "machineLoad",
-      "inbox",
-      "supervisedThreads",
-    ]);
-    const movedUp = moveBotDetailsBlock(
-      resolveBotDetailsOrder({ botDetailsOrder: movedDown }),
-      "inbox",
-      "memory",
-      missionGroup,
-    );
-    expect(movedUp).toEqual([]);
-    const crossedDown = moveBotDetailsBlock(
-      ["machineLoad", "inbox", "supervisedThreads", "memory", "instructions", "lineage", "tasks"],
-      "machineLoad",
-      "inbox",
-      missionGroup,
-    );
-    expect(crossedDown).toEqual([
-      "inbox",
-      "supervisedThreads",
-      "machineLoad",
-      "memory",
-      "instructions",
-      "lineage",
-      "tasks",
-    ]);
-
-    const crossedSplit = moveBotDetailsBlock(
-      ["lineage", "inbox", "memory", "instructions", "tasks", "machineLoad", "supervisedThreads"],
-      "lineage",
-      "inbox",
-      missionGroup,
-    );
-    expect(crossedSplit).toEqual([
-      "inbox",
-      "supervisedThreads",
-      "lineage",
-      "memory",
-      "instructions",
-      "tasks",
-      "machineLoad",
-    ]);
   });
 });

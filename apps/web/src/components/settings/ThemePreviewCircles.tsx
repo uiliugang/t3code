@@ -1,6 +1,7 @@
-import { useGT } from "gt-react";
+import { msg, useGT, type Msg } from "gt-react";
 import { MoonIcon, SunIcon } from "lucide-react";
 import { STANDARD_THEME_PREVIEW_COLORS as SHARED_STANDARD_THEME_PREVIEW_COLORS } from "@t3tools/shared/themePreview";
+import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import {
   getThemeColorsForMode,
@@ -70,10 +71,28 @@ export function previewColorsOf(
   return card.previews.find((preview) => preview.mode === mode)?.colors ?? null;
 }
 
-export function getThemeCardDefinition(theme: ThemeDefinition): ThemeCardDefinition {
+const BUILT_IN_THEME_NAME_MESSAGES: Readonly<Record<string, string | Msg>> = {
+  grove: msg({ context: "color theme name" })`Grove`,
+  ocean: msg({ context: "color theme name" })`Ocean`,
+  iris: msg({ context: "color theme name" })`Iris`,
+  "artifact-wall": msg({ context: "color theme name" })`Artifact Wall`,
+};
+
+function localizedThemeLabel(
+  theme: { readonly id: string; readonly label: string },
+  resolve: MessageResolver,
+): string {
+  const message = BUILT_IN_THEME_NAME_MESSAGES[theme.id];
+  return message === undefined ? theme.label : resolve(message);
+}
+
+export function getThemeCardDefinition(
+  theme: ThemeDefinition,
+  resolve?: MessageResolver,
+): ThemeCardDefinition {
   return {
     id: theme.id,
-    label: theme.label,
+    label: resolve ? localizedThemeLabel(theme, resolve) : theme.label,
     previews: getThemeModes(theme).map((mode) => {
       const colors = getThemeColorsForMode(theme, mode) ?? theme.colors;
       return {
@@ -111,7 +130,7 @@ export function ThemePreviewCircle({
     <span
       aria-hidden
       className={cn(
-        "relative flex size-14 shrink-0 overflow-hidden rounded-full border-2 border-background",
+        "relative flex size-12 shrink-0 overflow-hidden rounded-full border-2 border-background",
         className,
       )}
       style={{ boxShadow: themePreviewEdgeShadow(mode), backgroundColor: colors.canvas }}
@@ -141,7 +160,7 @@ export function ThemePreviewCircles({
 }) {
   const gt = useGT();
   return (
-    <div className="flex min-h-16 items-center justify-center gap-2.5 px-3 pt-3">
+    <div className="flex min-h-14 items-center justify-center gap-2 px-3 pt-2.5">
       {previews.map((preview) => {
         const mode = preview.mode;
         const isPicked = activeModes.includes(mode);
@@ -157,7 +176,7 @@ export function ThemePreviewCircles({
                 }
                 aria-pressed={isPicked}
                 className={cn(
-                  "relative flex size-[68px] shrink-0 transform-gpu cursor-pointer items-center justify-center rounded-full p-1.5 outline-none transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-5 focus-visible:outline-foreground/60",
+                  "relative flex size-[60px] shrink-0 transform-gpu cursor-pointer items-center justify-center rounded-full p-1.5 outline-none transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-5 focus-visible:outline-foreground/60",
                   isPicked && "hover:scale-100",
                 )}
                 onClick={(event) => {

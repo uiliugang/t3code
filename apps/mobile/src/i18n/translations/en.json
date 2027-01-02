@@ -652,6 +652,18 @@
   ],
   "0cfebee8b40cdf6e": "Archived thread",
   "0d152217ba893473": "Stopped by the provider",
+  "c89d03ca6e331752": "Cancelled because the server shut down before the provider work completed.",
+  "e7bb9555dc4e98ef": "Cancelled because the server restarted before the provider work completed.",
+  "4e4c2c8b6be56956": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+  ],
+  "c9459b804254bc70": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+  ],
   "e18a13291afb15c7": "Could not save your changes.",
   "e4cadc6a8a6245da": "Remove bookmark",
   "e6269d8ffe525706": "Sign out of bookmarks",
@@ -1552,6 +1564,9 @@
   "1eda8f0046341481": ["Read ", ["path"]],
   "1eeeba74738311e6": "show usage consumed",
   "1f04bb13e0cc55da": "Tool",
+  "277a89ea6c784080": "Stopped, no diff recorded.",
+  "3dac32233574305e": "Applying changes…",
+  "de5c9102065b7da8": "No diff recorded.",
   "1f0bc13704e0a537": [
     "Merge ",
     ["layers"],
@@ -2188,6 +2203,7 @@
   "2a2f509dc02395c0": "Click in the preview browser",
   "2a2fa55f8a6965af": "Goal objective",
   "2a61b633ec5035a5": "No agents yet",
+  "62840eb11235f5d4": "Breaker open",
   "2a69e5a7c987613a": "Computer use",
   "2a84feba2a5a0f50": "Could not start T3 Chat linking:",
   "2a893576c31d168f": "No tags yet. Group repositories across machines by business domain.",
@@ -2610,7 +2626,6 @@
   "31e93d3950dd4548": "Metadata only",
   "31f9b9adac633168": "No reset credit left.",
   "32021d835fb856bd": "Font",
-  "321d46bc167be951": ["Local only · ", ["environment"]],
   "3230b4dad06dff84": "Usage",
   "323911d52a848a99": "New scheduled task",
   "323f1084062c25e2": [
@@ -3194,6 +3209,24 @@
   "4c6d37f663e3031a": ["Fallback from ", ["model"]],
   "85781d6546426524": ["Local diff attached (", ["count"], " files, truncated)"],
   "9257a93aaf06c07c": ["Local diff attached (", ["count"], " files)"],
+  "c7924a57cb4ecc30": "0-token sleep",
+  "cc694b0d1e54b3ba": "No messages yet",
+  "4b6fcafd351f47a2": ["Members (", ["count"], ")"],
+  "2ff5f6e91a134f61": ["Board ", ["seq"]],
+  "eb8b9a89d1fc830f": ["Breaker open ", ["streak"], "/", ["limit"]],
+  "1878c0e6f443c88a": "Board closed",
+  "fca257ba33e2b5c9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " member"],
+        "other": [["count"], " members"]
+      }
+    ],
+    " · Board ",
+    ["seq"]
+  ],
   "6e1ef476e3817764": [
     "Inherited parent context (",
     [
@@ -3308,6 +3341,19 @@
   ],
   "3cf2fa389e1d366c": "Filtered by tag",
   "3cf5edff32d8b019": "Dismiss usage limits",
+  "509671b47cbc1c3c": "Broadcast mentions (@all, @everyone, @here) are not allowed on coordination boards.",
+  "73c0f08250fe25a2": ["You can mention at most ", ["max"], " members per message."],
+  "6f083e2058ff32f3": "Board paused",
+  "eb37a4361fb81122": "Resume auto-wake",
+  "101a6807faf124bb": "Resume board",
+  "033514db84a4788a": "Pause board",
+  "90f1b73235478908": "Close board",
+  "755efd4b63e8d58f": ["Mention @", ["handle"]],
+  "0b0b8787baa5be34": "Message the board",
+  "3c1b66a2c683daa3": "Send",
+  "97ecdf780daca0e2": ["Open @", ["handle"], " thread"],
+  "4ce790ef62122a4e": "Relay",
+  "e5ca4536d806d0cb": "No board messages yet.",
   "3cf7b570ee237caa": "Automatic recovery requires your confirmation before resuming.",
   "338d305935fe6937": [
     "Auto-remediation stopped retrying. Open the thread to guide the fix, or inspect ",
@@ -4223,6 +4269,8 @@
   "65be55ab7a5695a0": "Labs",
   "fb73abf0a389fb8d": "Prompt history",
   "aa915fe1bf69bf17": "Search your sent prompts and reuse favorites in a draft.",
+  "0631524fc16fd151": "Sidebar actionable triage",
+  "2a7ba73e18712cc0": "Keep read completed threads clear and add a Needs my action filter.",
   "4f53d02f0c3fe305": "Scope confirmed",
   "4f612bf1873cfdc6": "Retrying…",
   "4f62bdd48ed8f5bd": ["You don't have ", ["repository"]],
@@ -4728,6 +4776,8 @@
   "0d3b5de62e8a49b1": "CI checks failing",
   "49b5b0c1bc8af286": "merge conflicts",
   "ef7acfc281bc1cbb": "changes requested",
+  "e14a7c7564880713": "Plan confirmation",
+  "c722931f044262d7": "Design decision",
   "f56461b14f584b84": "PR issue",
   "72dba8a6224b38cf": "Run failed",
   "f000d0d8b2ca17c5": "Supervision paused",
@@ -5231,6 +5281,9 @@
   "638ff9829071899b": "Command preview is truncated. Inspect the full command in the thread.",
   "adfb1defad348daa": "Allow this command to run?",
   "6c2cc1a142811a31": "Answer this agent question to continue",
+  "227f9a61485a815d": "Review and confirm this implementation plan",
+  "63c8795cbc0d24cb": "Review the design preview and choose how to proceed",
+  "e379bd388168b87e": "Confirm how to proceed in this thread",
   "b8a4fbd19fd05d10": "Automatic retries paused. Resume and retry?",
   "24b9e7a757e6266b": "Confirm recovery for this stalled thread?",
   "9e74c68221906af9": "Start a supervised thread for this newly assigned issue?",
@@ -6391,6 +6444,8 @@
       }
     ]
   ],
+  "956bea1492d29bb2": ["Needs my action (", ["count"], ")"],
+  "6276c151069dfd03": "Needs my action",
   "4cde99c3c6972059": "Filter and view",
   "767c5d67fe1a1da5": [["label"], ", ", ["value"]],
   "7680872380257a67": "Wrap lines",
@@ -6635,6 +6690,7 @@
       }
     ]
   ],
+  "1fa376ccf3a4a370": "Open coordination board",
   "7a12d0cdae17179b": [
     [
       "count",
@@ -6671,6 +6727,7 @@
   "7a51c7bdce99ab47": ["You can't turn it back on from here for ", ["environments"], "."],
   "7a5d1c9379d91c1d": "Latest turn",
   "7a7c14717bcf2a76": "Waiting for your answer to continue.",
+  "fab038fcba98bac7": "An implementation plan is ready and waiting for your confirmation before starting.",
   "7a852a806bf97a90": "Could not reach that environment through T3 Connect with this account.",
   "7a871f89631f987e": "Create a token",
   "7a9aecbb0df4bf6b": ["Move ", ["item"], " to ", ["line"]],
@@ -6904,6 +6961,7 @@
   "7fc9b5db11995463": "After the turn",
   "7fcd2323ff2d0db8": "It may be incomplete or damaged. Save the ZIP to open it in another app.",
   "7fd508716da071e1": "Compact idle threads",
+  "3b0084202a721cef": "For Claude threads over 200,000 tokens. “Before cache expires” (beta) also compacts an idle Antigravity Bot router thread over 120,000 tokens.",
   "7fecb313008b2173": [
     [
       "count",
@@ -7257,7 +7315,6 @@
   "8589743dd6d95593": "The environment's T3 Connect tunnel is still being set up.",
   "8594db67359d5fac": ["Answered ", ["choice"]],
   "8596c2ed86e11334": "Invalid speech stream response.",
-  "85a695899f0fee37": "For Claude threads over 200,000 tokens. “Before cache expires” is in beta.",
   "85bc02790a389d5b": "Tried to check linked issues",
   "85c008045c774474": ["Connecting to ", ["machine"], "…"],
   "85cec19205032d9a": "Usage",
@@ -7843,6 +7900,9 @@
     ["query"],
     "\". Change the search to try again."
   ],
+  "25d570fe2e27277d": "No threads needing your action",
+  "8b8c1ea0a08ed27f": "All active threads are currently working, waiting, or settled.",
+  "9d86aa16167ae06e": "Show all threads",
   "8ecb601325fea12b": ["Open ", ["title"]],
   "8ecfa2d0860e1232": [
     [
@@ -8303,6 +8363,46 @@
     ["variable"],
     " on the server."
   ],
+  "92809a8d90ae12aa": "Working",
+  "cae28d050b01cc41": "Waiting",
+  "9b8377cc62072d13": "Completed",
+  "4469940f63f6852c": "Blocked on approval",
+  "818281dd084970f3": "Offline",
+  "6bb4cf8185c9fb2c": ["Queued wake for @", ["handle"]],
+  "26d199dd1347e6e8": ["Woke @", ["handle"], " · 0-token sleep"],
+  "af10a7464ba592ba": ["@", ["handle"], " is already working"],
+  "94e4215d15fc9b80": "Skipped self-mention",
+  "d24c17145ccb8763": "Board paused, wake skipped",
+  "5a3a7f2ef1afa76a": "Board closed, wake skipped",
+  "3772af0474d3d759": ["Wake not requested for @", ["handle"]],
+  "b62fd2d42a526ea9": "Circuit breaker open, wake blocked",
+  "2b30663cb143de92": "Ping-pong limit reached",
+  "51c328a0c3a58f86": ["Ping-pong limit (", ["count"], "/", ["limit"], ")"],
+  "5a9af396f57ef119": ["Too many auto-wakes in one post for @", ["handle"]],
+  "6be597718e09eea0": "Board auto-wake budget reached",
+  "b549b0e32fd7fb24": ["Board auto-wake budget (", ["count"], "/", ["limit"], ")"],
+  "f3c6c8b7abfba647": ["@", ["handle"], " is cooling down"],
+  "9f190b4f95fd7591": ["Wake blocked by mode limit: @", ["handle"], " cannot be escalated"],
+  "596fe894f303c3e5": ["Wake blocked: permission denied for @", ["handle"]],
+  "6b5ec681f359ee3f": ["Wake blocked by permission or mode limit for @", ["handle"]],
+  "d23fd1c9224186d6": ["@", ["handle"], " is waiting for human input"],
+  "b7f821e677a2323c": ["@", ["handle"], " is unreachable"],
+  "b8bd85728bb2a3fe": ["@", ["handle"], " is offline"],
+  "128beca80b1a6483": ["Wake failed for @", ["handle"]],
+  "c0ac41116c21312d": [
+    "@",
+    ["a"],
+    " ↔ @",
+    ["b"],
+    " ping-pong limit (",
+    ["streak"],
+    "/",
+    ["limit"],
+    ")"
+  ],
+  "6caacc4438580ae3": ["Ping-pong limit (", ["streak"], "/", ["limit"], ")"],
+  "cb20d7cdcd340d03": ["Board auto-wake budget reached (", ["count"], "/", ["limit"], ")"],
+  "92f848c37359440c": "Circuit breaker open",
   "951e70898eeb43b4": [
     [
       "count",
@@ -9512,6 +9612,9 @@
   "a7176246592abe76": "View only",
   "a71dbfe78544267d": ["Delete ", ["title"]],
   "a73818744f5dc8fa": "Skip release",
+  "47e5b2ce1a723334": "View design & reply",
+  "2cc09c4a56b9f431": "View plan",
+  "8eb2d04e9db3a64c": "Open thread to reply",
   "acac5c5a5d0e74f5": "Open thread to handle",
   "a739c0fdb95bf5cd": "Create local copy",
   "a73ae39f3f5e394f": "Scoped memories",
@@ -9775,6 +9878,7 @@
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "ab976ceff43cea22": "Outdated",
   "aba29d437ae25c42": "Preferences",
+  "6cc80e231e32f6d3": "Keybindings",
   "a9de8bd204a54e03": "Agents & chat",
   "6d2537bcb225589c": "Conversations",
   "aba2fe3ecdb4e1ed": [
@@ -10526,6 +10630,7 @@
   "bb5a5ea74c0d66a4": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "bb67adcdbe3e9627": ["Confirm creating ", ["tracker"], " issue: ", ["title"]],
   "bb794d9162d42d48": "Iris",
+  "e8c518aff3c81c1f": "Artifact Wall",
   "bb79a7ca8beeecaf": "Add Secret",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "bba28cfada090552": "A step failed.",
@@ -11395,6 +11500,7 @@
   "cd395a40b01fe83d": "No updates",
   "cd3a5d96dda4cc72": "Could not answer the question",
   "cd510d9826cff631": "Question",
+  "f5aea77f4ccdc7b0": "Needs decision",
   "cd79b5cfc9b3a12b": [
     [
       "status",
@@ -11723,7 +11829,6 @@
     " once their requirements are met. This may happen immediately."
   ],
   "d24ff457f6193230": "The shared content is already reserved for another project draft.",
-  "d25a9db990248157": "Ember",
   "d2667c3defa9c14a": "the interrupted task could not be resumed automatically",
   "d26940b4c84bc412": "Could not pair directly",
   "d27dc4544061a91e": "Show every workspace as its own project.",
@@ -13076,8 +13181,6 @@
   "e61b60a9b8bfc3c8": "Pause supervision",
   "e629567149ce1724": "T3 Account",
   "f14e083ec93e5e10": "Environments & security",
-  "e430b078c0e4b45f": ["Remove ", ["label"], " from Workbench quick actions"],
-  "a0f9240b52ff6fdd": ["Add ", ["label"], " to Workbench quick actions"],
   "e636ebfc847ff8c6": "That model is already built in.",
   "e638c560cb338127": "No authorized clients.",
   "e64431d59b1605cf": ["Found in ", ["agents"]],

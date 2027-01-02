@@ -603,8 +603,9 @@ const clientSettingsBaseFields = {
   threadDetailsItems: Schema.Record(Schema.String, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  // Retired: linked issues always render inline; kept for settings/backup compatibility.
   branchIssuesPlacement: Schema.Literals(["inline", "separate"]).pipe(
-    Schema.withDecodingDefault(Effect.succeed("separate")),
+    Schema.withDecodingDefault(Effect.succeed("inline")),
   ),
   branchIssuesExpanded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   branchIssuesShowEmpty: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -675,7 +676,9 @@ const clientSettingsBaseFields = {
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   personalPromptsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  sidebarTriageEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarHoverCardTimeline: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 };
 
 const ClientSettingsSchemaBase = Schema.Struct({
@@ -3513,6 +3516,8 @@ export const ClientSettingsPatch = Schema.Struct({
   wordWrap: Schema.optionalKey(Schema.Boolean),
   broadcastMode: Schema.optionalKey(Schema.Boolean),
   personalPromptsEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarTriageEnabled: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarHoverCardTimeline: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

@@ -1,5 +1,9 @@
 import { expect, it } from "vite-plus/test";
-import { fromChatCompletion, toChatCompletions } from "./CodexChatCompletions.ts";
+import {
+  compactChatCompletionsInlineImages,
+  fromChatCompletion,
+  toChatCompletions,
+} from "./CodexChatCompletions.ts";
 
 it("translates instructions, developer/user turns, coalesced assistant tool calls, namespaces, custom tools, and schemas", () => {
   const { body, toolMap } = toChatCompletions({
@@ -270,10 +274,18 @@ it("keeps reasoning fields off when effort is unset and applies model-family map
     tool_choice: "none",
     input: "hi",
   });
+  expect(defaultDeepSeek.body).toHaveProperty("max_tokens", 8_192);
   expect(defaultDeepSeek.body).not.toHaveProperty("thinking");
   expect(defaultDeepSeek.body).not.toHaveProperty("reasoning_effort");
   expect(defaultDeepSeek.body).not.toHaveProperty("tools");
   expect(defaultDeepSeek.body).not.toHaveProperty("tool_choice");
+
+  const defaultOpenAi = toChatCompletions({
+    model: "gpt-5.2",
+    input: "hi",
+  });
+  expect(defaultOpenAi.body).not.toHaveProperty("max_tokens");
+  expect(defaultOpenAi.body).not.toHaveProperty("max_completion_tokens");
 
   const disabledDeepSeek = toChatCompletions({
     model: "deepseek-v4.1-flash",
@@ -323,6 +335,75 @@ it("marks length-truncated completions as incomplete and preserves refusals", ()
         type: "message",
         content: [{ type: "output_text", text: "Truncated refusal", annotations: [] }],
       }),
+    ],
+  });
+});
+
+it("compacts oldest inline data images to fit a byte budget while preserving remote URLs and newest images", () => {
+  const { body } = toChatCompletions({
+    model: "deepseek-v4.1-flash",
+    input: [
+      {
+        type: "function_call",
+        call_id: "call_1",
+        name: "view_image",
+        arguments: '{"path":"/tmp/1.png"}',
+      },
+      {
+        type: "function_call_output",
+        call_id: "call_1",
+        output: [{ type: "input_image", image_url: `data:image/png;base64,${"A".repeat(400)}` }],
+      },
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "Compare with remote" },
+          { type: "input_image", image_url: "https://images.example/keep.png" },
+          { type: "input_image", image_url: `data:image/png;base64,${"B".repeat(400)}` },
+        ],
+      },
+      {
+        type: "function_call",
+        call_id: "call_2",
+        name: "view_image",
+        arguments: '{"path":"/tmp/2.png"}',
+      },
+      {
+        type: "function_call_output",
+        call_id: "call_2",
+        output: [{ type: "input_image", image_url: `data:image/png;base64,${"C".repeat(400)}` }],
+      },
+    ],
+  });
+
+  const compacted = compactChatCompletionsInlineImages(body, {
+    maxBytes: 1_500,
+    keepAtLeastNewest: 1,
+  });
+  expect(compacted.omittedCount).toBe(2);
+  expect(compacted.remainingInlineImages).toBe(1);
+  expect(compacted.bytes).toBeLessThanOrEqual(1_500);
+  // First tool image message had only inline data images, so it collapses to plain text.
+  expect(compacted.body.messages[2]).toEqual({
+    role: "user",
+    content: "Image from tool result call_1:\n[Image omitted to stay within request size limit]",
+  });
+  // Mixed message keeps its remote URL intact while replacing only the inline data image.
+  expect(compacted.body.messages[3]).toEqual({
+    role: "user",
+    content: [
+      { type: "text", text: "Compare with remote" },
+      { type: "image_url", image_url: { url: "https://images.example/keep.png" } },
+      { type: "text", text: "[Image omitted to stay within request size limit]" },
+    ],
+  });
+  // Newest inline image is preserved.
+  expect(compacted.body.messages[6]).toEqual({
+    role: "user",
+    content: [
+      { type: "text", text: "Image from tool result call_2:" },
+      { type: "image_url", image_url: { url: `data:image/png;base64,${"C".repeat(400)}` } },
     ],
   });
 });

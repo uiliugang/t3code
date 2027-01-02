@@ -58,7 +58,9 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
+import { settleThreadAfterMerge } from "./threadSettleState.ts";
 import {
   combinePullRequestWatchWakes,
   evaluatePullRequestAutoMerge,
@@ -376,6 +378,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 ) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadManagement = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -495,23 +500,57 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         .pipe(Effect.ignore),
     );
 
-  const settleThreadAfterMerge = Effect.fn("PullRequestWatchReactor.settleThreadAfterMerge")(
-    function* (threadId: ThreadId) {
-      const uuid = yield* random.uuidV4();
-      yield* engine.dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make(`server:pr-auto-merge-settle:${threadId}:${uuid}`),
-        threadId,
-      });
-    },
-  );
-
   const completeAutoMergeAndSettle = Effect.fn(
     "PullRequestWatchReactor.completeAutoMergeAndSettle",
   )(function* (target: WatchTarget) {
+    const latest = yield* engine.getThreadShell(target.thread.id);
+    if (
+      latest === null ||
+      latest.deletedAt !== null ||
+      latest.archivedAt !== null ||
+      latest.settledOverride === "settled" ||
+      latest.settledAt !== null ||
+      latest.handoff?.state === "departing" ||
+      latest.handoff?.state === "departed"
+    ) {
+      return;
+    }
+    const latestLink = visibleThreadPullRequests(latest.pullRequests ?? []).find((link) =>
+      threadPullRequestKeysEqual(link, target.link),
+    );
+    if (
+      latestLink?.watch?.startedAt !== target.watch.startedAt ||
+      latestLink.watch.autoMerge === undefined
+    ) {
+      return;
+    }
     const at = yield* nowIso;
-    yield* record(target, null, undefined, undefined, { status: "merged", at });
-    yield* settleThreadAfterMerge(target.thread.id);
+    const outcome = yield* settleThreadAfterMerge({
+      engine,
+      projectionStore: Option.some(projections),
+      threadManagement,
+      random,
+      threadId: target.thread.id,
+    });
+    const autoMergeOutcome: ThreadPullRequestAutoMergeOutcome =
+      outcome.status === "settled"
+        ? { status: "merged", at }
+        : outcome.status === "deferred"
+          ? { status: "merged", at, settlement: "deferred" }
+          : { status: "merged", at, settlement: "skipped", settlementReason: outcome.reason };
+    yield* record(target, null, undefined, undefined, autoMergeOutcome).pipe(
+      // If the thread was deleted or archived concurrently, watch cleanup is unnecessary.
+      Effect.catchIf(
+        (error) =>
+          outcome.status === "settled" &&
+          (error._tag === "OrchestratorDispatchError" ||
+            error._tag === "OrchestratorThreadMovedError"),
+        () => Effect.void,
+      ),
+    );
+    if (outcome.status === "skipped") {
+      yield* markThreadUnreadBestEffort(target.thread.id);
+    }
     yield* ended(target, "merged");
   });
 
@@ -1282,19 +1321,24 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   /** Every watch, or with `changed`, only that pull request's after its host reported a change. */
   // The sweep and change reads each name their own span.
   const pass = Effect.fnUntraced(
-    function* (changed: string | undefined, options?: { readonly onlyIfUnread?: boolean }) {
+    function* (
+      changed: string | undefined,
+      options?: { readonly onlyIfUnread?: boolean; readonly excludeThreadId?: ThreadId },
+    ) {
       held.clear();
       const now = yield* Clock.currentTimeMillis;
       const threads = yield* projections.getThreadsWithPullRequests(undefined, {
         watchedOnly: true,
       });
       const targets = threads.flatMap((thread) =>
-        visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
-          link.watch === undefined ||
-          (changed !== undefined && threadPullRequestKeyOf(link) !== changed)
-            ? []
-            : [{ thread, link, watch: link.watch }],
-        ),
+        options?.excludeThreadId !== undefined && thread.id === options.excludeThreadId
+          ? []
+          : visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
+              link.watch === undefined ||
+              (changed !== undefined && threadPullRequestKeyOf(link) !== changed)
+                ? []
+                : [{ thread, link, watch: link.watch }],
+            ),
       );
       if (changed === undefined) {
         const present = new Set(targets.map(lifeKey));
@@ -1430,8 +1474,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   const pullRequestOf = (group: WatchGroup) => threadPullRequestKeyOf(group.targets[0]!.link);
 
-  const readOnChange = (pullRequest: string) =>
-    pass(pullRequest).pipe(
+  const readOnChange = (pullRequest: string, options?: { readonly excludeThreadId?: ThreadId }) =>
+    pass(pullRequest, options).pipe(
       Effect.catchCause(logFailure("pull request watch change read failed", { pullRequest })),
       Effect.withSpan("PullRequestWatchReactor.readOnChange"),
     );
@@ -1444,7 +1488,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
 
   // A full read, since an unchanged fingerprint or snapshot would otherwise skip the detail.
-  const rereadPullRequest = (pullRequest: string, projectId?: string) =>
+  const rereadPullRequest = (
+    pullRequest: string,
+    projectId?: string,
+    options?: { readonly excludeThreadId?: ThreadId },
+  ) =>
     // After any pass in flight, which could record a read from before the merge.
     passes
       .withPermit(
@@ -1459,7 +1507,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           }
         }),
       )
-      .pipe(Effect.andThen(readOnChange(pullRequest)));
+      .pipe(Effect.andThen(readOnChange(pullRequest, options)));
 
   const readThreadWatches = (threadId: ThreadId) =>
     projections.getThreadsWithPullRequests(threadId, { watchedOnly: true }).pipe(
@@ -1487,6 +1535,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       Effect.flatMap((threads) => {
         const matched = new Map<string, readonly [string, string]>();
         for (const thread of threads) {
+          if (merged.handledThreadId !== undefined && thread.id === merged.handledThreadId) {
+            continue;
+          }
           for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
             if (link.watch !== undefined && threadPullRequestKeysEqual(link, key)) {
               const pullRequest = threadPullRequestKeyOf(link);
@@ -1496,7 +1547,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         }
         return Effect.forEach(
           matched.values(),
-          ([projectId, pullRequest]) => rereadPullRequest(pullRequest, projectId),
+          ([projectId, pullRequest]) =>
+            rereadPullRequest(
+              pullRequest,
+              projectId,
+              merged.handledThreadId !== undefined
+                ? { excludeThreadId: merged.handledThreadId }
+                : undefined,
+            ),
           { discard: true },
         );
       }),

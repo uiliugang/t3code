@@ -2193,7 +2193,6 @@ const zhCN: Readonly<Record<string, string>> = {
   "Current branch not linked": "当前分支未关联",
   "{name} not linked": "{name} 未关联",
   "Current thread": "当前会话",
-  "Group issues across repositories": "跨仓库合并展示需求",
   "No changes": "无变更",
   "Unlinked branches": "未关联分支",
   "Collapse unlinked branches": "收起未关联分支",
@@ -2230,7 +2229,6 @@ const zhCN: Readonly<Record<string, string>> = {
     "请输入当前仓库平台的有效需求链接。",
   "One MEP ONES work item link per line": "每行一个 MEP ONES 工作项链接",
   "One GitHub Issue link per line": "每行一个 GitHub Issue 链接",
-  "Separate card": "独立卡片",
   "Expand issue descriptions by default": "默认展开需求正文",
   "Show when no issues are linked": "无关联时显示入口",
   "Filter files": "过滤文件",
@@ -6941,7 +6939,21 @@ const zhCN: Readonly<Record<string, string>> = {
   "Auto-merge & settle on pass": "CI 通过后自动合并并结束",
   "#{number} will merge and settle when checks pass": "#{number} 将在 CI 通过后自动合并并结束对话",
   "Merged #{number} and settled": "已合并 #{number} 并结束对话",
+  "Merged #{number}; will settle when turn ends": "已合并 #{number}，当前回合结束后将自动结束对话",
+  "Merged #{number}; thread left open": "已合并 #{number}，对话保持打开",
   "#{number} is already merged; thread settled": "#{number} 已合并，对话已结束",
+  "#{number} is already merged; will settle when turn ends":
+    "#{number} 已合并，当前回合结束后将自动结束对话",
+  "#{number} is already merged; thread left open": "#{number} 已合并，对话保持打开",
+  "Answer the pending approval or question before settling.":
+    "结束对话前请先处理待审批或待回复的问题。",
+  "The thread is still running. Stop it or wait for it to finish before settling.":
+    "对话仍在运行中，请等待完成或停止后再结束对话。",
+  "Send or remove the queued message before settling.": "结束对话前请先发送或移除排队中的消息。",
+  "Wait for background agents or commands to finish before settling.":
+    "结束对话前请先等待后台任务或命令完成。",
+  "Could not settle the thread automatically. You can settle it manually.":
+    "未能自动结束对话，可稍后手动结束。",
   "Auto-merge cancelled": "已取消自动合并并结束",
   "Auto-merge cancelled for #{number}": "已取消 #{number} 的自动合并并结束",
   "Could not cancel auto-merge": "无法取消自动合并并结束",
@@ -6966,6 +6978,18 @@ const zhCN: Readonly<Record<string, string>> = {
   "Could not read pull request from host": "无法从托管平台读取 PR",
   "Auto-merge stopped": "自动合并已停止",
   "Open thread": "打开会话",
+  "Session agent timeline": "会话时间线",
+  "Show session run timeline and executed model in sidebar hover cards. Hides the duplicate model line from basic info when shown.":
+    "在侧栏悬浮卡中展示运行时间线与实际执行模型；展示时自动隐藏基础信息中的重复模型行。",
+  "Run completed": "运行完成",
+  "Rolled back": "已回滚",
+  "Session ended": "会话已结束",
+  "Latest run": "最近一轮",
+  Run: "运行",
+  "Show fewer runs": "收起更早轮次",
+  "Session created": "会话创建",
+  Queued: "排队中",
+  Interrupted: "已中断",
 };
 
 export function hasUiTranslation(message: string): boolean {

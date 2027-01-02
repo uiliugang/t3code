@@ -37,6 +37,7 @@ const KIND_PILL_CLASS: Readonly<Record<BotRouterInboxItem["kind"], string>> = {
   lane_attention: "bg-warning/15 text-warning-foreground",
   approval: "bg-warning/15 text-warning-foreground",
   user_input: "bg-primary/15 text-primary",
+  decision_needed: "bg-primary/15 text-primary",
   triage_proposal: "bg-subtle text-foreground-muted",
   delivery_attention: "bg-primary/15 text-primary",
   issue_create_confirm: "bg-subtle text-foreground-muted",
@@ -145,12 +146,15 @@ export function BotInboxCard({
   const lanePrUrl = isSafeBotExternalUrl(laneAttention?.prUrl) ? laneAttention.prUrl : null;
   const lanePrRef = laneAttention?.prRef?.trim() ?? "";
   const laneHeadline = item.kind === "lane_attention" ? formatBotInboxHeadline(item, m).trim() : "";
+  const decisionHeadline =
+    item.kind === "decision_needed" ? formatBotInboxHeadline(item, m).trim() : "";
   const summaryBody = formatBotInboxSummary(item, m).trim();
   const recentMessages = item.recentMessages ?? [];
   const latestRecentText = recentMessages.at(-1)?.text.trim() ?? "";
   const showSummaryBody =
     summaryBody !== "" &&
     summaryBody !== laneHeadline &&
+    summaryBody !== decisionHeadline &&
     summaryBody !== item.targetTitle.trim() &&
     summaryBody !== latestRecentText;
   const issueCreate = item.kind === "issue_create_confirm" ? item.issueCreate : undefined;
@@ -236,7 +240,11 @@ export function BotInboxCard({
     if (approval !== undefined && supportsSessionApproval) {
       menuActions.push({ id: "allow_session", title: gt`Allow for session` });
     }
-    if (openThreadId !== null && item.kind !== "lane_attention") {
+    if (
+      openThreadId !== null &&
+      item.kind !== "lane_attention" &&
+      item.kind !== "decision_needed"
+    ) {
       menuActions.push({ id: "open_thread", title: gt`Open thread` });
     }
     if (item.kind === "lane_attention" && lanePrUrl !== null) {
@@ -344,6 +352,19 @@ export function BotInboxCard({
         disabled={anyBusy}
         onPress={() => onOpenThread(openThreadId)}
       />
+    ) : item.kind === "decision_needed" && openThreadId !== null ? (
+      <Button
+        label={
+          item.decision?.hasRenderedArtifact === true
+            ? gt`View design & reply`
+            : item.decision?.source === "proposed_plan"
+              ? gt`View plan`
+              : gt`Open thread to reply`
+        }
+        tone="primary"
+        disabled={anyBusy}
+        onPress={() => onOpenThread(openThreadId)}
+      />
     ) : item.kind === "lane_attention" ? (
       item.targetThreadId !== null ? (
         <Button
@@ -441,7 +462,7 @@ export function BotInboxCard({
           onPress={() => void inbox.dismiss(item)}
         />
       ) : null
-    ) : item.kind === "lane_attention" ? (
+    ) : item.kind === "decision_needed" || item.kind === "lane_attention" ? (
       canDismiss ? (
         <Button
           label={gt({ context: "verb, dismisses a bot inbox alert without acting" })`Dismiss`}
@@ -504,6 +525,16 @@ export function BotInboxCard({
           {lanePrRef !== "" && !item.targetTitle.includes(lanePrRef)
             ? `${item.targetTitle} · ${lanePrRef}`
             : item.targetTitle}
+        </Text>
+      ) : null}
+
+      {decisionHeadline !== "" ? (
+        <Text
+          data-privacy="message"
+          className="text-sm font-t3-medium leading-snug text-foreground"
+          numberOfLines={3}
+        >
+          {decisionHeadline}
         </Text>
       ) : null}
 

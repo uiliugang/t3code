@@ -15,6 +15,8 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
+  type PlanId,
   type ProjectId,
   type RunId,
   type ServerSettings as ServerSettingsType,
@@ -84,8 +86,10 @@ import {
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import { isDeliveryCompleteAndSynced } from "../work-items/deliveryDecision.ts";
 import * as BotMemoryEvolutionService from "./BotMemoryEvolutionService.ts";
+import * as BotSemanticInspector from "./BotSemanticInspector.ts";
 import * as BotService from "./BotService.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
+import { botDecisionPlanDedupeKey, botDecisionRunDedupeKey } from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
 import { extractReferencedLocalThreadIds, truncateChars } from "./botMemoryScoring.ts";
@@ -103,6 +107,7 @@ import {
   backgroundWorkHoldsMilestoneCompletion,
   hasOpenLinkedPullRequest,
   isAutoWatchableOpenPullRequest,
+  isCompletedThreadDecisionEligible,
   isCompletedThreadShellDeliveryEligible,
   isExplicitlyUnwatchedPullRequest,
   isHandedBackOpenPullRequest,
@@ -136,6 +141,8 @@ const COMPLETED_RUN_WAKE_LANE_RETRY_DELAY = "5 seconds";
 const WATCH_RECONCILE_DEDUPE_WINDOW_MS = 2_000;
 const STARTUP_RECONCILE_DELAY = "15 seconds";
 const MAX_TRACKED_RECONCILE_KEYS = 500;
+const MAX_CONCURRENT_DECISION_INSPECTIONS = 3;
+const MAX_INSPECTED_DECISION_RUN_KEYS = 500;
 const SUPERVISION_RECONCILE_STATE_FILE = "supervision-reconcile-state.json";
 
 const PR_FAULT_DESCRIPTIONS: Record<PullRequestFaultKind, string> = {
@@ -159,11 +166,42 @@ const SUPERVISION_THREAD_INBOX_KINDS: ReadonlyArray<BotRouterInboxItemKind> = [
   "milestone_ready",
   "approval",
   "user_input",
+  "decision_needed",
   "watchdog_circuit_open",
   "watchdog_confirmation",
   "lane_attention",
   "mention",
 ];
+
+function isHtmlRenderTurnItem(item: OrchestrationV2TurnItem): boolean {
+  if (item.type !== "dynamic_tool") return false;
+  const toolName = item.toolName?.toLowerCase() ?? "";
+  if (toolName.endsWith("html_render")) return true;
+  if (
+    toolName.endsWith("tool_call") &&
+    item.input !== null &&
+    typeof item.input === "object" &&
+    "name" in item.input &&
+    (item.input as { readonly name?: unknown }).name === "html_render"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractProposedPlanSummary(markdown: string): string {
+  for (const rawLine of markdown.replaceAll("\r\n", "\n").split("\n")) {
+    const cleaned = rawLine
+      .trim()
+      .replace(/^#{1,6}\s+/u, "")
+      .replace(/^[-*+]\s+/u, "")
+      .trim();
+    if (cleaned.length > 0) {
+      return truncateChars(cleaned, 200);
+    }
+  }
+  return "";
+}
 
 type CompletedRunSettledMilestoneEvent = Extract<MilestoneEvent, { type: "thread.run_settled" }>;
 type MonitorCompletedRunStamp = NonNullable<
@@ -730,11 +768,11 @@ function formatLaneItem(
         return `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}) while a watched pull request is still open. Inspect the pull request and finish its CI/review follow-up. Stay silent while checks or reviews are still in progress; call \`t3_bot_lane_escalate\` (sourceRunId: "${event.runId}") only when it is ready (\`kind: "milestone_ready"\`) or blocked (\`kind: "blocker"\`) to report to the main Router.`;
       }
       if (item.localDeliverySummary !== undefined && autoRemediate) {
-        return `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}) with unpushed/local changes and no open pull request (${item.localDeliverySummary}). Inspect the thread with \`t3_thread_read\` and recall relevant repo conventions via \`t3_bot_memory\` (\`action: "search"\`, \`projectId: "${String(thread.projectId)}"\`) when helpful. First check if the thread is explicitly waiting for user confirmation of a plan/design draft or the user asked to keep changes local / not push yet; if so, call \`t3_bot_lane_escalate\` with \`kind: "defer_local"\` (sourceRunId: "${event.runId}") and end silently without disturbing the user or main Router. Otherwise, verify delivery gates (independent code review, UI/mobile acceptance when applicable, required checks/tests, commit, push, PR creation, and \`watch_pull_request\` coverage); if required steps are missing, drive the coding thread directly with \`t3_thread_send\` to finish them and open the PR, then end silently without waking the main Router. Never auto-merge PRs or force-push without explicit user authorization. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human decision is needed.`;
+        return `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}) with unpushed/local changes and no open pull request (${item.localDeliverySummary}). Inspect the thread with \`t3_thread_read\` and recall relevant repo conventions via \`t3_bot_memory\` (\`action: "search"\`, \`projectId: "${String(thread.projectId)}"\`) when helpful. First check if the thread is explicitly paused waiting for user confirmation of a plan/design/scope choice; if so, call \`t3_bot_lane_escalate\` with \`kind: "awaiting_decision"\` (putting a concise 1-sentence question in \`summary\`, \`sourceRunId: "${event.runId}"\`) and end silently without waking the main Router. Otherwise, if the user explicitly asked to keep changes local / not push yet (with no pending decision), call \`t3_bot_lane_escalate\` with \`kind: "defer_local"\` (sourceRunId: "${event.runId}") and end silently. Otherwise, verify delivery gates (independent code review, UI/mobile acceptance when applicable, required checks/tests, commit, push, PR creation, and \`watch_pull_request\` coverage); if required steps are missing, drive the coding thread directly with \`t3_thread_send\` to finish them and open the PR, then end silently without waking the main Router. Never auto-merge PRs or force-push without explicit user authorization. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human intervention is needed.`;
       }
       return autoRemediate
-        ? `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify delivery gates with \`t3_thread_read\` (consulting \`t3_bot_memory\` / repo conventions as needed: tests/checks, code review, PR creation, and \`watch_pull_request\` coverage). If the thread is waiting on user plan/design confirmation or the user asked to stay local, call \`t3_bot_lane_escalate\` with \`kind: "defer_local"\` (sourceRunId: "${event.runId}") and end silently. If required steps are missing or need fixes, drive the coding thread directly with \`t3_thread_send\` (or enable a PR watch) and end your turn silently without waking the main Router. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human decision or confirmation is needed; otherwise end silently.`
-        : `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify the outcome with \`t3_thread_read\` only; do not edit code, push, or drive remediation automatically. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") for a verified ready milestone, \`kind: "defer_local"\` when waiting on user confirmation, or \`kind: "blocker"\` for an issue that needs the user's confirmation; otherwise end silently.`;
+        ? `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify delivery gates with \`t3_thread_read\` (consulting \`t3_bot_memory\` / repo conventions as needed: tests/checks, code review, PR creation, and \`watch_pull_request\` coverage). If the thread is paused waiting on user plan/design/scope confirmation, call \`t3_bot_lane_escalate\` with \`kind: "awaiting_decision"\` (concise 1-sentence question in \`summary\`, \`sourceRunId: "${event.runId}"\`) and end silently. If the user explicitly asked to stay local without pushing (and no decision is pending), call \`t3_bot_lane_escalate\` with \`kind: "defer_local"\` (sourceRunId: "${event.runId}") and end silently. If required steps are missing or need fixes, drive the coding thread directly with \`t3_thread_send\` (or enable a PR watch) and end your turn silently without waking the main Router. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") only after confirming the gates pass, or with \`kind: "blocker"\` when a human intervention is needed; otherwise end silently.`
+        : `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}). Verify the outcome with \`t3_thread_read\` only; do not edit code, push, or drive remediation automatically. Call \`t3_bot_lane_escalate\` once with \`kind: "milestone_ready"\` (sourceRunId: "${event.runId}") for a verified ready milestone, \`kind: "awaiting_decision"\` when waiting on user plan/design/scope confirmation, \`kind: "defer_local"\` when requested to stay local, or \`kind: "blocker"\` for an issue that needs the user's confirmation; otherwise end silently.`;
     case "pr.watch_wake": {
       const prs = event.pullRequests.map((pr) => `${pr.repository}#${pr.number}`).join(", ");
       const summary = item.custom?.formatSummary?.(targetTitle) ?? event.summary;
@@ -763,6 +801,7 @@ const make = Effect.gen(function* () {
   const memoryEvolution = yield* Effect.serviceOption(
     BotMemoryEvolutionService.BotMemoryEvolutionService,
   );
+  const semanticInspector = yield* Effect.serviceOption(BotSemanticInspector.BotSemanticInspector);
   const eventSink = yield* Effect.serviceOption(EventSink.EventSinkV2);
   const ids = yield* Effect.serviceOption(IdAllocator.IdAllocatorV2);
   const pullRequestWatches = yield* Effect.serviceOption(
@@ -939,6 +978,43 @@ const make = Effect.gen(function* () {
     completedRunRetryEpochs.delete(threadId);
     completedRunPendingBatchEpochs.delete(threadId);
     yield* interruptCompletedRunRetryFiber(threadId);
+  });
+  const decisionInspectionSemaphore = yield* Semaphore.make(MAX_CONCURRENT_DECISION_INSPECTIONS);
+  const decisionInspectionFibers = new Map<
+    ThreadId,
+    { readonly token: object; readonly fiber: Fiber.Fiber<void, never> }
+  >();
+  let nextDecisionInspectionEpoch = 1;
+  const decisionInspectionEpochs = new Map<
+    ThreadId,
+    { readonly epoch: number; readonly runId: RunId }
+  >();
+  const inspectedDecisionRunKeys = new Set<string>();
+  const rememberInspectedDecisionRunKey = (key: string) => {
+    inspectedDecisionRunKeys.delete(key);
+    inspectedDecisionRunKeys.add(key);
+    if (inspectedDecisionRunKeys.size > MAX_INSPECTED_DECISION_RUN_KEYS) {
+      const oldest = inspectedDecisionRunKeys.values().next().value;
+      if (oldest !== undefined) inspectedDecisionRunKeys.delete(oldest);
+    }
+  };
+  const cancelDecisionInspection = Effect.fnUntraced(function* (threadId: ThreadId) {
+    decisionInspectionEpochs.delete(threadId);
+    const existing = decisionInspectionFibers.get(threadId);
+    if (existing === undefined) return;
+    decisionInspectionFibers.delete(threadId);
+    yield* Fiber.interrupt(existing.fiber).pipe(Effect.ignore);
+  });
+  const isDecisionSourceDismissedSafe = Effect.fnUntraced(function* (input: {
+    readonly targetThreadId: ThreadId;
+    readonly runId?: RunId | undefined;
+    readonly planId?: PlanId | undefined;
+    readonly dedupeKey?: string | undefined;
+  }) {
+    if (Option.isNone(laneService)) return false;
+    const checker = readOptionalServiceMember(() => laneService.value.isDecisionSourceDismissed);
+    if (checker === null) return false;
+    return yield* checker(input).pipe(Effect.orElseSucceed(() => false));
   });
   const trackedCompletedWakeReceivers = new Map<ThreadId, Set<ThreadId>>();
   const notifiedMentionMessageIds = new Set<MessageId>();
@@ -4718,6 +4794,315 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const inspectActiveProposedPlanDecision = Effect.fnUntraced(function* (
+    target: OrchestrationV2ThreadShell,
+    runId: RunId,
+  ) {
+    if (
+      Option.isNone(laneService) ||
+      target.hasActionableProposedPlan !== true ||
+      !isCompletedThreadDecisionEligible(target)
+    ) {
+      return "none" as const;
+    }
+    if (typeof projections.getThreadRecords !== "function") return "none" as const;
+    const records = yield* projections
+      .getThreadRecords(target.id, ["plans"])
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+        ),
+      );
+    if (records === null) return "none" as const;
+    const activePlan = records.plans.findLast(
+      (plan) => plan.kind === "proposed_plan" && plan.status === "active",
+    );
+    if (activePlan === undefined || activePlan.kind !== "proposed_plan") {
+      return "none" as const;
+    }
+    const dismissed = yield* isDecisionSourceDismissedSafe({
+      targetThreadId: target.id,
+      planId: activePlan.id,
+      runId,
+    });
+    if (dismissed) return "dismissed" as const;
+    const summary = extractProposedPlanSummary(activePlan.markdown);
+    yield* recordMilestoneEscalationDurable(laneService.value, {
+      kind: "decision_needed",
+      targetThreadId: target.id,
+      targetTitle: target.title,
+      summary,
+      detail: null,
+      dedupeKey: botDecisionPlanDedupeKey(target.id, activePlan.id),
+      decision: {
+        source: "proposed_plan",
+        planId: activePlan.id,
+        sourceRunId: runId,
+      },
+    });
+    return "recorded" as const;
+  });
+
+  const scheduleSemanticDecisionInspection = Effect.fnUntraced(function* (input: {
+    readonly event: CompletedRunSettledMilestoneEvent;
+    readonly thread: OrchestrationV2ThreadShell;
+    readonly scope: Scope.Scope;
+    readonly hasLocalChanges?: boolean | undefined;
+  }) {
+    if (
+      Option.isNone(laneService) ||
+      Option.isNone(semanticInspector) ||
+      !isCompletedThreadDecisionEligible(input.thread)
+    ) {
+      return false;
+    }
+    const runKey = `${String(input.thread.id)}\0${String(input.event.runId)}`;
+    if (inspectedDecisionRunKeys.has(runKey)) return false;
+    const alreadyDismissed = yield* isDecisionSourceDismissedSafe({
+      targetThreadId: input.thread.id,
+      runId: input.event.runId,
+    });
+    if (alreadyDismissed) return false;
+
+    yield* cancelDecisionInspection(input.thread.id);
+    const epoch = nextDecisionInspectionEpoch++;
+    const token = {};
+    decisionInspectionEpochs.set(input.thread.id, { epoch, runId: input.event.runId });
+
+    const isDecisionEpochActive = () =>
+      decisionInspectionEpochs.get(input.thread.id)?.epoch === epoch;
+
+    const readFreshTargetForDecision = Effect.fnUntraced(function* () {
+      if (!isDecisionEpochActive()) return null;
+      const [latestSettings, shellRead] = yield* Effect.all([
+        serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
+        readShellChecked(input.thread.id),
+      ]);
+      if (!isDecisionEpochActive()) return null;
+      if (latestSettings === null || !shellRead.ok || shellRead.shell === null) return null;
+      const shell = shellRead.shell;
+      if (!isCompletedRunTargetEligible(shell, latestSettings)) return null;
+      if (isCompletedRunWakeStale(shell, latestSettings, input.event.runId)) return null;
+      if (!isCompletedThreadDecisionEligible(shell)) return null;
+      if (shell.activeRunId !== null) return null;
+      if (shell.latestRunId !== null && shell.latestRunId !== input.event.runId) return null;
+      return { shell, settings: latestSettings };
+    });
+
+    const recordFallbackMilestone = Effect.fnUntraced(function* (
+      shell: OrchestrationV2ThreadShell,
+    ) {
+      const laneRead = yield* readShellChecked(botLaneThreadIdFor(shell.id));
+      if (!isDecisionEpochActive() || !laneRead.ok) return;
+      const latestVisible = mergeVisiblePullRequestsWithOwners(
+        shell.id,
+        visibleThreadPullRequests(threadPullRequestsOf(shell)),
+        laneRead.shell === null
+          ? []
+          : visibleThreadPullRequests(threadPullRequestsOf(laneRead.shell)),
+      ).visibleLinks;
+      if (hasUnresolvedPullRequestFollowUpLinks(latestVisible, Option.isSome(pullRequestWatches))) {
+        return;
+      }
+      if (yield* isLocalDeliveryDeferredSafe(shell.id)) return;
+      yield* laneService.value
+        .resolveInboxItems({
+          targetThreadId: shell.id,
+          kinds: ["lane_attention"],
+          dedupeKeyPrefixes: [
+            `${String(shell.id)}\0failed_run\0`,
+            `${String(shell.id)}\0pr_attention\0`,
+          ],
+        })
+        .pipe(Effect.ignore);
+      if ((yield* readFreshTargetForDecision()) === null) return;
+      yield* recordMilestoneEscalationDurable(laneService.value, {
+        kind: "milestone_ready",
+        targetThreadId: shell.id,
+        targetTitle: shell.title,
+        summary: `Run completed on "${shell.title}"`,
+        detail: String(input.event.runId),
+        dedupeKey: runSettledMilestoneDedupeKey(shell.id),
+      });
+      const notifyBotLaunchedMilestone = readOptionalServiceMember(
+        () => laneService.value.notifyBotLaunchedMilestone,
+      );
+      if (notifyBotLaunchedMilestone !== null) {
+        if ((yield* readFreshTargetForDecision()) === null) return;
+        yield* notifyBotLaunchedMilestone({
+          targetThreadId: shell.id,
+          runId: input.event.runId,
+          summary: `Run completed on "${shell.title}"`,
+        }).pipe(Effect.ignore);
+      }
+    });
+
+    const fiber = yield* Effect.gen(function* () {
+      const freshBeforeRead = yield* readFreshTargetForDecision();
+      if (freshBeforeRead === null) return;
+      if (
+        yield* isDecisionSourceDismissedSafe({
+          targetThreadId: input.thread.id,
+          runId: input.event.runId,
+        })
+      ) {
+        yield* recordFallbackMilestone(freshBeforeRead.shell);
+        return;
+      }
+      if (typeof projections.getThreadRecords !== "function") {
+        yield* recordFallbackMilestone(freshBeforeRead.shell);
+        return;
+      }
+      const records = yield* projections
+        .getThreadRecords(input.thread.id, ["messages", "turnItems"], { recentMessageLimit: 12 })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+          ),
+        );
+      if (!isDecisionEpochActive()) return;
+      if (records === null) {
+        yield* recordFallbackMilestone(freshBeforeRead.shell);
+        return;
+      }
+      const visibleAssistantMessages = records.messages
+        .filter(
+          (message) =>
+            message.role === "assistant" &&
+            !message.streaming &&
+            message.notification === undefined &&
+            message.workflowScript !== true &&
+            message.text.trim().length > 0,
+        )
+        .toSorted(
+          (left, right) =>
+            DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+        );
+      const finalAssistant = visibleAssistantMessages.at(-1);
+      if (finalAssistant === undefined) {
+        yield* recordFallbackMilestone(freshBeforeRead.shell);
+        return;
+      }
+      const realUserMessages = records.messages
+        .filter(
+          (message) =>
+            message.role === "user" &&
+            message.createdBy === "user" &&
+            !message.streaming &&
+            message.notification === undefined &&
+            message.workflowScript !== true &&
+            message.text.trim().length > 0,
+        )
+        .toSorted(
+          (left, right) =>
+            DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+        );
+      const latestRealUser = realUserMessages.at(-1);
+      if (
+        latestRealUser !== undefined &&
+        DateTime.toEpochMillis(latestRealUser.createdAt) >
+          DateTime.toEpochMillis(finalAssistant.createdAt)
+      ) {
+        return;
+      }
+      const assistantFinal = finalAssistant.text.trim();
+      const userRequest = latestRealUser?.text.trim() ?? "";
+      const hasRenderedArtifact = records.turnItems.some(
+        (item) =>
+          (item.runId === input.event.runId || item.runId === null) && isHtmlRenderTurnItem(item),
+      );
+
+      const inspectionResult = yield* decisionInspectionSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const freshBeforeModel = yield* readFreshTargetForDecision();
+          if (freshBeforeModel === null) return null;
+          if (inspectedDecisionRunKeys.has(runKey)) return null;
+          rememberInspectedDecisionRunKey(runKey);
+          return yield* semanticInspector.value.inspectDecisionHandoff({
+            threadId: input.thread.id,
+            runId: input.event.runId,
+            title: freshBeforeModel.shell.title,
+            userRequest,
+            assistantFinal,
+            interactionMode: freshBeforeModel.shell.interactionMode,
+            hasRenderedArtifact,
+            ...(input.hasLocalChanges === undefined
+              ? {}
+              : { hasLocalChanges: input.hasLocalChanges }),
+            replyLanguage: freshBeforeModel.settings.botReplyLanguage,
+          });
+        }),
+      );
+      if (inspectionResult === null || !isDecisionEpochActive()) return;
+
+      const freshAfterModel = yield* readFreshTargetForDecision();
+      if (freshAfterModel === null) return;
+      if (
+        yield* isDecisionSourceDismissedSafe({
+          targetThreadId: input.thread.id,
+          runId: input.event.runId,
+        })
+      ) {
+        return;
+      }
+      // Verify no new user message arrived while the classifier was running.
+      const latestUserMessageAt = freshAfterModel.shell.latestUserMessageAt;
+      if (
+        latestUserMessageAt != null &&
+        DateTime.isDateTime(latestUserMessageAt) &&
+        DateTime.toEpochMillis(latestUserMessageAt) >
+          DateTime.toEpochMillis(finalAssistant.createdAt)
+      ) {
+        return;
+      }
+
+      if (
+        BotSemanticInspector.shouldAcceptDecisionInspectionResult(inspectionResult, assistantFinal)
+      ) {
+        yield* recordMilestoneEscalationDurable(laneService.value, {
+          kind: "decision_needed",
+          targetThreadId: input.thread.id,
+          targetTitle: freshAfterModel.shell.title,
+          summary: inspectionResult.question!,
+          detail: inspectionResult.evidence,
+          dedupeKey: botDecisionRunDedupeKey(input.thread.id, input.event.runId),
+          decision: {
+            source: "assistant_message",
+            sourceRunId: input.event.runId,
+            sourceMessageId: finalAssistant.id,
+            ...(hasRenderedArtifact ? { hasRenderedArtifact: true } : {}),
+          },
+        });
+        return;
+      }
+
+      yield* recordFallbackMilestone(freshAfterModel.shell);
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Bot decision handoff inspection fiber failed", {
+              threadId: input.thread.id,
+              runId: input.event.runId,
+              cause,
+            }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (decisionInspectionFibers.get(input.thread.id)?.token === token) {
+            decisionInspectionFibers.delete(input.thread.id);
+          }
+          if (decisionInspectionEpochs.get(input.thread.id)?.epoch === epoch) {
+            decisionInspectionEpochs.delete(input.thread.id);
+          }
+        }),
+      ),
+      Effect.forkIn(input.scope),
+    );
+    decisionInspectionFibers.set(input.thread.id, { token, fiber });
+    return true;
+  });
+
   const deliverCompletedRunWake = Effect.fnUntraced(function* (
     event: CompletedRunSettledMilestoneEvent,
     thread: OrchestrationV2ThreadShell,
@@ -4834,6 +5219,15 @@ const make = Effect.gen(function* () {
         if (!isActiveEpoch()) return;
         const hasUnresolvedPr =
           visibleLinks.some(isPullRequestWatchAwaitingWork) || hasAutoWatchableOpenPr;
+        if (
+          !hasUnresolvedPr &&
+          freshTarget.hasActionableProposedPlan === true &&
+          isCompletedThreadDecisionEligible(freshTarget)
+        ) {
+          const planDecision = yield* inspectActiveProposedPlanDecision(freshTarget, event.runId);
+          if (!isActiveEpoch()) return;
+          if (planDecision === "recorded") return;
+        }
         const recordMilestoneCard = () =>
           hasUnresolvedPr
             ? Effect.void
@@ -5064,6 +5458,17 @@ const make = Effect.gen(function* () {
             }
           }
           if (deferredLocal) return;
+          if (
+            !hasUnresolvedPr &&
+            (yield* scheduleSemanticDecisionInspection({
+              event,
+              thread: freshTarget,
+              scope,
+              hasLocalChanges: false,
+            }))
+          ) {
+            return;
+          }
           yield* recordCompletedMilestoneAndNotify();
           return;
         }
@@ -5107,6 +5512,17 @@ const make = Effect.gen(function* () {
                   deferredLocal: latestDeferred,
                 })
               ) {
+                if (
+                  !hasUnresolvedPr &&
+                  (yield* scheduleSemanticDecisionInspection({
+                    event,
+                    thread: freshTarget,
+                    scope,
+                    hasLocalChanges: localDelivery !== null,
+                  }))
+                ) {
+                  return;
+                }
                 yield* recordCompletedMilestoneAndNotify();
                 return;
               }
@@ -5123,6 +5539,17 @@ const make = Effect.gen(function* () {
                     .pipe(Effect.orElseSucceed(() => false))));
               if (!isActiveEpoch()) return;
               if (suppressedByWatchdog) {
+                if (
+                  !hasUnresolvedPr &&
+                  (yield* scheduleSemanticDecisionInspection({
+                    event,
+                    thread: freshTarget,
+                    scope,
+                    hasLocalChanges: localDelivery !== null,
+                  }))
+                ) {
+                  return;
+                }
                 yield* recordCompletedMilestoneAndNotify();
                 return;
               }
@@ -5757,7 +6184,14 @@ const make = Effect.gen(function* () {
     // Approvals and questions are surfaced live in the Router inbox for the human; the Router LLM
     // cannot approve permission requests, so needs_input never wakes it.
     if (event.type === "thread.needs_input") {
+      yield* cancelDecisionInspection(thread.id);
       if (laneEnabled && (event.kind === "user_input" || event.kind === "approval")) {
+        yield* laneService.value
+          .resolveInboxItems({
+            targetThreadId: thread.id,
+            kinds: ["decision_needed"],
+          })
+          .pipe(Effect.ignore);
         yield* laneService.value
           .recordEscalation({
             kind: event.kind,
@@ -6304,6 +6738,15 @@ const make = Effect.gen(function* () {
               );
             }
           }
+          if (
+            Option.isSome(laneService) &&
+            routerSettings?.botEnabled === true &&
+            routerSettings.botThreadId != null &&
+            event.threadId === routerSettings.botThreadId &&
+            !isSilentIdleCompactionRun(event.payload)
+          ) {
+            yield* laneService.value.notifyOverviewChanged().pipe(Effect.ignore);
+          }
           if (trackedMention?.botThreadId === event.threadId) {
             if (event.payload.status === "completed") {
               pendingMentionWakes.delete(event.payload.userMessageId);
@@ -6407,6 +6850,9 @@ const make = Effect.gen(function* () {
             }
           }
           if (!isStaleDelayedActiveRunEvent) {
+            if (decisionInspectionEpochs.get(event.threadId)?.runId !== runId) {
+              yield* cancelDecisionInspection(event.threadId);
+            }
             const didCheckReceivers = yield* cancelStaleQueuedCompletedWakes({
               targetThreadId: event.threadId,
               keepRunId: runId,
@@ -6432,6 +6878,15 @@ const make = Effect.gen(function* () {
                 targetThreadId: event.threadId,
                 kinds: ["milestone_ready"],
                 ...(runId === undefined ? {} : { excludeDetail: runId }),
+              })
+              .pipe(Effect.ignore);
+            yield* laneService.value
+              .resolveInboxItems({
+                targetThreadId: event.threadId,
+                kinds: ["decision_needed"],
+                ...(runId === undefined
+                  ? {}
+                  : { excludeDedupeKeys: [botDecisionRunDedupeKey(event.threadId, runId)] }),
               })
               .pipe(Effect.ignore);
             yield* laneService.value
@@ -6712,6 +7167,23 @@ const make = Effect.gen(function* () {
     }
 
     if (
+      event.type === "plan.updated" &&
+      !isBotLaneThreadId(event.threadId) &&
+      event.payload.kind === "proposed_plan" &&
+      event.payload.status !== "active" &&
+      Option.isSome(laneService)
+    ) {
+      yield* laneService.value
+        .resolveInboxItems({
+          targetThreadId: event.threadId,
+          kinds: ["decision_needed"],
+          dedupeKey: botDecisionPlanDedupeKey(event.threadId, event.payload.id),
+        })
+        .pipe(Effect.ignore);
+      return;
+    }
+
+    if (
       event.type === "thread.archived" ||
       event.type === "thread.deleted" ||
       event.type === "thread.settled"
@@ -6748,6 +7220,7 @@ const make = Effect.gen(function* () {
         resetLaneCompletionWakeCount(event.threadId);
         heldCompletedRunMilestones.delete(event.threadId);
         yield* cancelCompletedRunRetry(event.threadId);
+        yield* cancelDecisionInspection(event.threadId);
         for (const [wakeMessageId, wake] of pendingMentionWakes) {
           if (wake.targetThreadId === event.threadId) pendingMentionWakes.delete(wakeMessageId);
         }
@@ -6780,6 +7253,26 @@ const make = Effect.gen(function* () {
         if (event.type === "thread.deleted") {
           completedRunRetryEpochs.delete(event.threadId);
         }
+      }
+      return;
+    }
+
+    if (
+      event.type === "message.updated" &&
+      event.payload.role === "assistant" &&
+      !event.payload.streaming &&
+      event.payload.notification === undefined &&
+      event.payload.workflowScript !== true &&
+      event.payload.text.trim().length > 0 &&
+      Option.isSome(laneService)
+    ) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (
+        settings?.botEnabled === true &&
+        settings.botThreadId !== null &&
+        event.threadId === settings.botThreadId
+      ) {
+        yield* laneService.value.notifyOverviewChanged().pipe(Effect.ignore);
       }
       return;
     }
@@ -6891,6 +7384,7 @@ const make = Effect.gen(function* () {
     failureWakeCounts.delete(targetThreadId);
     if (!event.payload.streaming && event.payload.notification === undefined) {
       resetLaneCompletionWakeCount(targetThreadId);
+      yield* cancelDecisionInspection(targetThreadId);
       yield* resetThreadPrFaultEscalations(targetThreadId);
       if (yield* clearLocalDeliveryDeferralSafe(targetThreadId)) {
         yield* clearCompletedDeliveryWake(targetThreadId);
@@ -6899,7 +7393,7 @@ const make = Effect.gen(function* () {
         yield* laneService.value
           .resolveInboxItems({
             targetThreadId,
-            kinds: ["lane_attention"],
+            kinds: ["lane_attention", "decision_needed"],
           })
           .pipe(Effect.ignore);
       }
