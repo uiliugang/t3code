@@ -1171,7 +1171,8 @@ describe("WorktreeReuseService", () => {
           yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = 'tx-recreated'`;
 
           // A `cleaning_metadata` row whose checkout unexpectedly exists at `target_path` on a
-          // recreated `target_branch` must never downgrade back to `rolling_back` or delete it.
+          // recreated `target_branch` (even with a persisted target binding) must never clear the
+          // row, downgrade back to `rolling_back`, or delete the recreated branch/metadata.
           const movedBackToTarget = path.join(harness.worktreesDir, "repo", "cand-ambiguous-clean");
           yield* fs.makeDirectory(path.dirname(movedBackToTarget), { recursive: true });
           yield* git.execute({
@@ -1190,6 +1191,13 @@ describe("WorktreeReuseService", () => {
             cwd: harness.repoDir,
             args: ["config", "branch.t3/recreated-branch.t3-merge-base", "main"],
           });
+          const ambiguousTargetThreadId = ThreadId.make("new-ambiguous");
+          yield* insertThreadProjection({
+            threadId: ambiguousTargetThreadId,
+            projectId,
+            worktreePath: canonicalAmbiguousTarget,
+            branch: "t3/recreated-branch",
+          });
           const ambiguousIdentity = yield* resolver.inspect(canonicalAmbiguousTarget);
           yield* sql`
             INSERT INTO worktree_reuse_transfers (
@@ -1199,7 +1207,7 @@ describe("WorktreeReuseService", () => {
               expected_common_dir_identity_json, expected_git_dir_identity_json,
               recovery_group_id, recovery_ref, stage, created_at
             ) VALUES (
-              'tx-ambiguous-cleaning', ${oldThreadId}, 'new-ambiguous', ${canonicalOld}, ${canonicalAmbiguousTarget},
+              'tx-ambiguous-cleaning', ${oldThreadId}, ${ambiguousTargetThreadId}, ${canonicalOld}, ${canonicalAmbiguousTarget},
               't3/rec-old', ${firstCommit}, 't3/recreated-branch', ${firstCommit},
               ${ambiguousIdentity.commonDir}, ${ambiguousIdentity.gitDir},
               ${JSON.stringify(ambiguousIdentity.commonDirIdentity)},
@@ -1229,6 +1237,73 @@ describe("WorktreeReuseService", () => {
             })).stdout.trim(),
             "main",
           );
+
+          // Reject reusing a worktree with ignored `node_modules/` when target commit removes
+          // the ignore rule so those artifacts do not become visible untracked content.
+          const unignoreRepo = path.join(harness.temp, "unignore-repo");
+          yield* fs.makeDirectory(unignoreRepo, { recursive: true });
+          yield* initGitRepo(unignoreRepo);
+          const unignoreBase = (yield* git.execute({
+            operation: "test",
+            cwd: unignoreRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const unignoreWt = path.join(harness.worktreesDir, "unignore-repo", "cand-nm");
+          yield* fs.makeDirectory(path.dirname(unignoreWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: unignoreRepo,
+            args: ["worktree", "add", "-b", "t3/nm-old", unignoreWt, unignoreBase],
+          });
+          const canonicalUnignoreWt = yield* fs.realPath(unignoreWt);
+          yield* fs.makeDirectory(path.join(canonicalUnignoreWt, "node_modules/pkg"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            path.join(canonicalUnignoreWt, "node_modules/pkg/index.js"),
+            "module.exports = 1;\n",
+          );
+          // Target commit removes `node_modules/` from `.gitignore`.
+          yield* fs.writeFileString(path.join(unignoreRepo, ".gitignore"), ".env\n");
+          yield* git.execute({ operation: "test", cwd: unignoreRepo, args: ["add", ".gitignore"] });
+          yield* git.execute({
+            operation: "test",
+            cwd: unignoreRepo,
+            args: [
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "drop node_modules ignore rule",
+            ],
+          });
+          const unignoreProjectId = ProjectId.make("project-unignore");
+          const unignoreOldThreadId = ThreadId.make("thread-nm-old");
+          yield* insertThreadProjection({
+            threadId: unignoreOldThreadId,
+            projectId: unignoreProjectId,
+            worktreePath: canonicalUnignoreWt,
+            branch: "t3/nm-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: unignoreOldThreadId,
+            origin: "bot-launch",
+            projectId: unignoreProjectId,
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-nm-new"),
+              projectId: unignoreProjectId,
+              repositoryCwd: unignoreRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/nm-new",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+          assert.isTrue(yield* fs.exists(canonicalUnignoreWt));
 
           // Verify a clean repository whose `git ls-files -v` exceeds 64 KiB still reuses cleanly.
           const largeRepo = path.join(harness.temp, "large-index-repo");

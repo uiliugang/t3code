@@ -212,8 +212,14 @@ export const withGitWorktreeRegistrationLeases = <A, E, R>(
     effect,
   );
 
-/** Exclusive over a repository's branch creation and transfer-owned branch metadata lifecycle. */
-export const withRepositoryBranchLease = <A, E, R>(
+/** Shared over normal repository branch creation/switch operations; yields to exclusive rollback cleanup. */
+export const withSharedRepositoryBranchLease = <A, E, R>(
+  commonDir: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => repositoryBranchLease.acquire(commonDir, 1, effect);
+
+/** Exclusive over a repository's branch-deletion and transfer-owned branch metadata cleanup. */
+export const withExclusiveRepositoryBranchLease = <A, E, R>(
   commonDir: string,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> => repositoryBranchLease.acquire(commonDir, EXCLUSIVE, effect);

@@ -54,8 +54,9 @@ import { sameDirectoryIdentity } from "./directoryIdentity.ts";
 import * as WorkspaceRepositoryResolver from "./WorkspaceRepositoryResolver.ts";
 import {
   withCheckpointRestoreReservation,
+  withExclusiveRepositoryBranchLease,
   withGitWorktreeRegistrationLeases,
-  withRepositoryBranchLease,
+  withSharedRepositoryBranchLease,
   withWorkspaceLease,
   withWorkspaceLeases,
   workspaceKey,
@@ -532,7 +533,7 @@ const make = Effect.gen(function* () {
 
     return yield* withWorkspaceLease(
       commonDir,
-      withRepositoryBranchLease(
+      withExclusiveRepositoryBranchLease(
         commonDir,
         withGitWorktreeRegistrationLeases(
           [commonDir],
@@ -902,6 +903,18 @@ const make = Effect.gen(function* () {
       }
 
       // sourcePresence === "missing" && targetPresence === "exists"
+      // `cleaning_metadata` is only journaled after the checkout moved back to `sourcePath`,
+      // so finding `targetPath` present (even with a matching path binding) is always ambiguous.
+      if (row.stage === "cleaning_metadata") {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_ambiguous_cleaning_metadata_transfer",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
+
       if (options.allowBoundCheck) {
         const boundState = yield* isTargetDurablyBound(row.target_thread_id, targetPath);
         if (boundState === "bound") {
@@ -922,16 +935,6 @@ const make = Effect.gen(function* () {
           });
           return;
         }
-      }
-
-      if (row.stage === "cleaning_metadata") {
-        yield* Effect.logWarning("worktree_reuse_recovered", {
-          transferId: row.transfer_id,
-          action: "retained_ambiguous_cleaning_metadata_transfer",
-          sourcePath,
-          targetPath,
-        });
-        return;
       }
 
       if (!(yield* matchesTransferIdentity(targetPath, row))) {
@@ -1781,8 +1784,10 @@ const make = Effect.gen(function* () {
       return { ok: false, reason: "dirty" };
     }
     const entries = statusResult.value.stdout.split("\0").filter(Boolean);
+    let hasIgnoredEntries = false;
     for (const entry of entries) {
       if (entry.startsWith("!! ")) {
+        hasIgnoredEntries = true;
         const relEntry = entry.slice(3);
         const normalized = relEntry.replace(/\/+$/, "");
         if (normalized === "") return { ok: false, reason: "ignored_files" };
@@ -1805,6 +1810,38 @@ const make = Effect.gen(function* () {
         continue;
       }
       return { ok: false, reason: "dirty" };
+    }
+
+    // If retained ignored artifacts exist and `.gitignore` changed between commits, those files
+    // could become visible untracked content after checkout; reject reuse before touching disk.
+    if (hasIgnoredEntries && sourceHead !== targetBaseCommit) {
+      const gitignoreDiff = yield* git
+        .execute({
+          operation: "WorktreeReuseService.checkGitignoreDiff",
+          cwd: sourcePath,
+          args: [
+            "diff",
+            "--name-only",
+            "-z",
+            sourceHead,
+            targetBaseCommit,
+            "--",
+            ".gitignore",
+            ":(glob)**/.gitignore",
+          ],
+          allowNonZeroExit: true,
+          appendTruncationMarker: true,
+          routine: true,
+        })
+        .pipe(Effect.option);
+      if (
+        Option.isNone(gitignoreDiff) ||
+        gitignoreDiff.value.exitCode !== 0 ||
+        gitignoreDiff.value.stdoutTruncated ||
+        gitignoreDiff.value.stdout.length > 0
+      ) {
+        return { ok: false, reason: "ignored_files" };
+      }
     }
 
     const hiddenChange = yield* hiddenTrackedChange(sourcePath).pipe(
@@ -2472,7 +2509,7 @@ const make = Effect.gen(function* () {
                       // rollback cleanup cannot race on branch refs or transfer-owned config keys.
                       const checkedOutAndRecorded = yield* withWorkspaceLease(
                         targetCommonDir,
-                        withRepositoryBranchLease(
+                        withSharedRepositoryBranchLease(
                           targetCommonDir,
                           Effect.gen(function* () {
                             const checkedOut = yield* restore(
@@ -2528,6 +2565,13 @@ const make = Effect.gen(function* () {
                         allocatedTargetPath,
                         untrackedSetupMarkers,
                       );
+
+                      // Reverify cleanliness before handoff so hook writes or unignored leftovers
+                      // are never delivered as a clean worktree.
+                      if (!(yield* isWorkingTreeClean(allocatedTargetPath))) {
+                        yield* rollbackCurrentTransfer;
+                        return { ok: false as const, reason: "checkout_failed" as const };
+                      }
 
                       yield* removeEmptyWorkspaceContainer(sourcePath, managedRoots);
 

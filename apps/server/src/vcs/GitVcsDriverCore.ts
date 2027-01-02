@@ -95,7 +95,7 @@ import {
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   withGitWorktreeRegistrationLeases,
-  withRepositoryBranchLease,
+  withSharedRepositoryBranchLease,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import {
@@ -2414,7 +2414,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.flatMap((repositoryPaths) =>
         repositoryPaths === null
           ? effect
-          : withRepositoryBranchLease(repositoryPaths.gitCommonDir, effect),
+          : withSharedRepositoryBranchLease(repositoryPaths.gitCommonDir, effect),
       ),
     );
   // Pulls from one checkout share FETCH_HEAD, so concurrent ones (several projects in
@@ -12389,7 +12389,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       };
     });
     return yield* input.newRefName && commonDir !== null
-      ? withRepositoryBranchLease(commonDir, runCreate)
+      ? withSharedRepositoryBranchLease(commonDir, runCreate)
       : runCreate;
   });
 
@@ -13691,7 +13691,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return yield* withRepositoryBranchLeaseForCwd(input.cwd, renameBranchLocked(input));
   });
 
-  const switchRef: GitVcsDriver.GitVcsDriver["Service"]["switchRef"] = Effect.fn("switchRef")(
+  const switchRefLocked: GitVcsDriver.GitVcsDriver["Service"]["switchRef"] = Effect.fn("switchRef")(
     function* (input) {
       const [localInputExists, remoteExists] = yield* Effect.all(
         [
@@ -13875,25 +13875,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
+  const switchRef: GitVcsDriver.GitVcsDriver["Service"]["switchRef"] = Effect.fn("switchRef")(
+    function* (input) {
+      return yield* withRepositoryBranchLeaseForCwd(input.cwd, switchRefLocked(input));
+    },
+  );
+
   const createRef: GitVcsDriver.GitVcsDriver["Service"]["createRef"] = Effect.fn("createRef")(
     function* (input) {
-      yield* refuseRevisionAsNewBranchName("GitVcsDriver.createRef", input.cwd, input.refName);
-      yield* executeGit(
-        "GitVcsDriver.createRef",
+      return yield* withRepositoryBranchLeaseForCwd(
         input.cwd,
-        ["branch", "--", input.refName, ...(input.startPoint ? [input.startPoint] : [])],
-        {
-          timeoutMs: 10_000,
-          fallbackErrorDetail: "git branch create failed",
-          // `branch.autoSetupMerge=always` records the starting branch as the upstream.
-          writesSharedConfig: true,
-        },
-      );
-      if (input.switchRef) {
-        yield* switchRef({ cwd: input.cwd, refName: input.refName });
-      }
+        Effect.gen(function* () {
+          yield* refuseRevisionAsNewBranchName("GitVcsDriver.createRef", input.cwd, input.refName);
+          yield* executeGit(
+            "GitVcsDriver.createRef",
+            input.cwd,
+            ["branch", "--", input.refName, ...(input.startPoint ? [input.startPoint] : [])],
+            {
+              timeoutMs: 10_000,
+              fallbackErrorDetail: "git branch create failed",
+              // `branch.autoSetupMerge=always` records the starting branch as the upstream.
+              writesSharedConfig: true,
+            },
+          );
+          if (input.switchRef) {
+            yield* switchRefLocked({ cwd: input.cwd, refName: input.refName });
+          }
 
-      return { refName: input.refName };
+          return { refName: input.refName };
+        }),
+      );
     },
   );
 
@@ -13961,7 +13972,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           yield* listLocalBranchNames(input.cwd),
           input.branch,
         );
-        yield* withRepositoryBranchLease(
+        yield* withSharedRepositoryBranchLease(
           repository.gitCommonDir,
           Effect.gen(function* () {
             const startPoint = remote?.commitSha ?? `refs/heads/${base}`;
@@ -13971,7 +13982,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               { cwd: input.cwd, branch, startPoint },
               "git branch create failed",
             );
-            yield* switchRef({ cwd: input.cwd, refName: branch });
+            yield* switchRefLocked({ cwd: input.cwd, refName: branch });
             yield* writeConfigValue({
               cwd: input.cwd,
               key: branchBaseConfigKey(branch),
