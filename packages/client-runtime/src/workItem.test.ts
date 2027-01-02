@@ -14,6 +14,7 @@ import { expect, it } from "vite-plus/test";
 import {
   buildVerificationSpec,
   verificationDefaults,
+  verificationDiagnosticLabel,
   verificationDraftFromSpec,
   verificationProgress,
   verificationTaskLink,
@@ -891,4 +892,19 @@ it("computes Meituan default development end date in Asia/Shanghai and skips wee
   ).toBe(
     "Fix issue form\n\nConstraints\n- No side chat\n\nAcceptance criteria\n- Works on all providers",
   );
+});
+
+it("translates known verification diagnostic messages and leaves unknown messages intact", () => {
+  expect(
+    verificationDiagnosticLabel(
+      "Model output reached the token limit (max_output_tokens). Check the model or gateway output limit.",
+      (key) => `translated:${key}`,
+    ),
+  ).toMatch(/^translated:/);
+  expect(
+    verificationDiagnosticLabel("Custom historical pause message.", (key) => `translated:${key}`),
+  ).toBe("Custom historical pause message.");
+  for (const protoKey of ["constructor", "toString", "__proto__"]) {
+    expect(verificationDiagnosticLabel(protoKey, (key) => `translated:${key}`)).toBe(protoKey);
+  }
 });

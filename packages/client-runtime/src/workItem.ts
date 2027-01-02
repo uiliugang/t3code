@@ -693,6 +693,82 @@ export const verificationReason = {
   cancelled: msg("Stopped"),
 } satisfies Record<VerificationReasonCode, string>;
 
+const verificationDiagnosticMessages = new Map<string, string>([
+  [
+    "Model output reached the token limit (max_output_tokens). Check the model or gateway output limit.",
+    msg(
+      "Model output reached the token limit (max_output_tokens). Check the model or gateway output limit.",
+    ),
+  ],
+  [
+    "This execution session belongs to a different Codex connection. Switch back to the original connection or start a new verified run.",
+    msg(
+      "This execution session belongs to a different Codex connection. Switch back to the original connection or start a new verified run.",
+    ),
+  ],
+  [
+    "The provider reached its usage limit. Check your quota and resume when available.",
+    msg("The provider reached its usage limit. Check your quota and resume when available."),
+  ],
+  [
+    "Could not reach the model provider. Check your network or provider service and try again.",
+    msg(
+      "Could not reach the model provider. Check your network or provider service and try again.",
+    ),
+  ],
+  [
+    "The selected provider instance is disabled. Enable it in Settings or start a new verified run.",
+    msg(
+      "The selected provider instance is disabled. Enable it in Settings or start a new verified run.",
+    ),
+  ],
+  [
+    "The provider refused this request due to authentication or permissions. Check provider settings and try again.",
+    msg(
+      "The provider refused this request due to authentication or permissions. Check provider settings and try again.",
+    ),
+  ],
+  [
+    "The provider rejected the request parameters. Open the execution chat for details.",
+    msg("The provider rejected the request parameters. Open the execution chat for details."),
+  ],
+  [
+    "Verification executor encountered an infrastructure error. Open the execution chat for details.",
+    msg(
+      "Verification executor encountered an infrastructure error. Open the execution chat for details.",
+    ),
+  ],
+  [
+    "Verification project could not be resolved.",
+    msg("Verification project could not be resolved."),
+  ],
+  [
+    "Verification worktree could not be prepared.",
+    msg("Verification worktree could not be prepared."),
+  ],
+  [
+    "Project setup script failed while preparing the verification worktree.",
+    msg("Project setup script failed while preparing the verification worktree."),
+  ],
+  [
+    "Verification execution session could not be created.",
+    msg("Verification execution session could not be created."),
+  ],
+  [
+    "Verification task could not be sent to the execution session.",
+    msg("Verification task could not be sent to the execution session."),
+  ],
+  ["Paused by user.", msg("Paused by user.")],
+]);
+
+export function verificationDiagnosticLabel(
+  message: string,
+  translate: (key: string) => string,
+): string {
+  const known = verificationDiagnosticMessages.get(message);
+  return known !== undefined ? translate(known) : message;
+}
+
 export function verificationLogTarget(
   environmentId: EnvironmentId,
   attempt: Pick<VerificationAttempt, "id" | "startedAt">,

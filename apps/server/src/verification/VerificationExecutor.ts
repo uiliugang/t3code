@@ -5,6 +5,7 @@ import { residualNestedRepositories } from "../workspace/residualDirectories.ts"
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2ProviderFailure,
   type ProjectId,
   type OrchestrationV2ThreadShell,
   type VerificationInspectedRepository,
@@ -17,8 +18,10 @@ import {
   type WorkItem,
   type RunId,
 } from "@t3tools/contracts";
+import { sanitizeFailureText } from "@t3tools/provider-core/server/failure";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { canonicalRepositoryCloneKey } from "@t3tools/shared/git";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -51,26 +54,94 @@ const unsupported = new VerificationError({
   code: "unsupported",
   message: "Verification requires isolated Git checkouts matching the approved repositories.",
 });
+const MAX_SAFE_FAILURE_MESSAGE_LENGTH = 240;
+export const VERIFICATION_FAILURE_SUMMARIES = {
+  maxOutputTokens:
+    "Model output reached the token limit (max_output_tokens). Check the model or gateway output limit.",
+  connectionMismatch:
+    "This execution session belongs to a different Codex connection. Switch back to the original connection or start a new verified run.",
+  usageLimit: "The provider reached its usage limit. Check your quota and resume when available.",
+  transportError:
+    "Could not reach the model provider. Check your network or provider service and try again.",
+  providerDisabled:
+    "The selected provider instance is disabled. Enable it in Settings or start a new verified run.",
+  permissionError:
+    "The provider refused this request due to authentication or permissions. Check provider settings and try again.",
+  validationError:
+    "The provider rejected the request parameters. Open the execution chat for details.",
+  infrastructureFallback:
+    "Verification executor encountered an infrastructure error. Open the execution chat for details.",
+} as const;
+const THREAD_LAUNCH_STAGE_MESSAGES: Partial<Record<string, string>> = {
+  "resolve-project": "Verification project could not be resolved.",
+  "provision-worktree": "Verification worktree could not be prepared.",
+  "run-setup-script": "Project setup script failed while preparing the verification worktree.",
+  "create-thread": "Verification execution session could not be created.",
+  "dispatch-message": "Verification task could not be sent to the execution session.",
+};
 const REASON_MESSAGES: Partial<Record<VerificationReasonCode, string>> = {
   environment_blocked: "Verification environment could not be prepared.",
   executor_interfered: "Verification execution thread changed unexpectedly.",
   checkpoint_unavailable: "Verification checkpoint could not be captured.",
   candidate_incomplete: "Verification candidate snapshot was incomplete.",
-  infrastructure_error: "Verification executor encountered an infrastructure error.",
+  infrastructure_error: VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback,
   check_timed_out: "Verification attempt timed out.",
 };
-function safeFailureMessage(reasonCode: VerificationReasonCode, cause?: unknown): string {
-  if (isVerificationError(cause) && cause.message.trim()) {
-    return cause.message.trim().slice(0, 500);
+export function sanitizeVerificationDiagnostic(
+  message: string | null | undefined,
+  maxLength = MAX_SAFE_FAILURE_MESSAGE_LENGTH,
+): string | null {
+  if (!message) return null;
+  const collapsed = message.replace(/\s+/g, " ").trim();
+  if (!collapsed) return null;
+  const sanitized = sanitizeFailureText(collapsed, maxLength);
+  return sanitized || null;
+}
+export function summarizeExecutorProviderFailure(
+  providerFailure: OrchestrationV2ProviderFailure | null,
+): string {
+  if (!providerFailure) return VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback;
+  const code = providerFailure.code ?? "";
+  const message = providerFailure.message;
+  if (providerFailure.class === "validation_error") {
+    return VERIFICATION_FAILURE_SUMMARIES.validationError;
+  }
+  if (
+    /^max_output_tokens$/i.test(code.trim()) ||
+    /(?:reason|incomplete|limit|reached|truncated)[^.\n]*\bmax_output_tokens\b|\bmax_output_tokens\b[^.\n]*(?:limit|reached|exceeded|truncated)/i.test(
+      message,
+    )
+  ) {
+    return VERIFICATION_FAILURE_SUMMARIES.maxOutputTokens;
+  }
+  if (/connection[_-]?mismatch/i.test(code) || /different\s+codex\s+connection/i.test(message)) {
+    return VERIFICATION_FAILURE_SUMMARIES.connectionMismatch;
+  }
+  if (providerFailure.class === "usage_limit") return VERIFICATION_FAILURE_SUMMARIES.usageLimit;
+  if (providerFailure.class === "transport_error") {
+    return VERIFICATION_FAILURE_SUMMARIES.transportError;
+  }
+  if (providerFailure.class === "permission_error") {
+    return VERIFICATION_FAILURE_SUMMARIES.permissionError;
+  }
+  if (/provider\s+instance\s+is\s+disabled/i.test(message)) {
+    return VERIFICATION_FAILURE_SUMMARIES.providerDisabled;
+  }
+  return VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback;
+}
+export function safeFailureMessage(reasonCode: VerificationReasonCode, cause?: unknown): string {
+  if (isVerificationError(cause)) {
+    const normalized = sanitizeVerificationDiagnostic(cause.message);
+    if (normalized) return normalized;
   }
   if (cause && typeof cause === "object") {
-    const record = cause as { _tag?: unknown; detail?: unknown };
-    if (
-      record._tag === "ThreadLaunchError" &&
-      typeof record.detail === "string" &&
-      record.detail.trim()
-    ) {
-      return record.detail.trim().slice(0, 500);
+    const record = cause as { _tag?: unknown; operation?: unknown };
+    if (record._tag === "ThreadManagementProviderInstanceDisabledError") {
+      return VERIFICATION_FAILURE_SUMMARIES.providerDisabled;
+    }
+    if (record._tag === "ThreadLaunchError" && typeof record.operation === "string") {
+      const stageMessage = THREAD_LAUNCH_STAGE_MESSAGES[record.operation];
+      if (stageMessage) return stageMessage;
     }
   }
   return REASON_MESSAGES[reasonCode] ?? "Verification executor could not complete this attempt.";
@@ -84,7 +155,16 @@ const failure = (reasonCode: VerificationReasonCode, cause?: unknown) =>
     cause,
   });
 const blocked = (cause: unknown) =>
-  isVerificationError(cause) ? cause : failure("environment_blocked", cause);
+  isVerificationError(cause)
+    ? new VerificationError({
+        code: cause.code,
+        ...(cause.reasonCode ? { reasonCode: cause.reasonCode } : {}),
+        message:
+          sanitizeVerificationDiagnostic(cause.message) ??
+          safeFailureMessage(cause.reasonCode ?? "environment_blocked"),
+        cause: cause.cause ?? cause,
+      })
+    : failure("environment_blocked", cause);
 const messageFor = (run: StoredRun, sequence: number) =>
   sequence === 1 ? run.initialMessageId : MessageId.make("verification:" + run.id + ":" + sequence);
 const ACTIVE_THREAD_RUN_STATUSES = new Set([
@@ -723,6 +803,23 @@ export const make = Effect.gen(function* () {
       settled?.status === "rolled_back"
     )
       return yield* failure("executor_interfered");
+    if (settled?.status === "failed") {
+      const providerFailure = yield* threads
+        .getProjectThreadRecords({ projectId, threadId }, ["turnItems"], {
+          turnItemRunIds: [settled.id],
+          turnItemTypes: ["error"],
+          turnItemStatuses: ["failed"],
+        })
+        .pipe(
+          Effect.map(({ turnItems }) => latestRootProviderFailure(settled, turnItems)),
+          Effect.orElseSucceed(() => null),
+        );
+      return yield* new VerificationError({
+        code: "execution",
+        reasonCode: "infrastructure_error",
+        message: summarizeExecutorProviderFailure(providerFailure),
+      });
+    }
     return yield* failure("infrastructure_error");
   }, Effect.mapError(blocked));
 

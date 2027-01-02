@@ -45,6 +45,7 @@ import {
   isVerificationError,
 } from "./VerificationCommandApprovals.ts";
 import * as Drafts from "./VerificationDrafts.ts";
+import { sanitizeVerificationDiagnostic } from "./VerificationExecutor.ts";
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 import { decideVerificationAttempt } from "./decide.ts";
@@ -98,7 +99,7 @@ const pausedWithoutCandidate = (attempt: VerificationAttempt | undefined) =>
   attempt.reasonCode === "candidate_incomplete" &&
   !attempt.manifest;
 const clampMessage = (message: string | null | undefined) =>
-  message && message.trim() ? message.trim().slice(0, 1000) : null;
+  sanitizeVerificationDiagnostic(message, 1000);
 const make = Effect.gen(function* () {
   const store = yield* Store.VerificationStore;
   const approvals = yield* VerificationCommandApprovals;
