@@ -1182,14 +1182,14 @@ export const make = Effect.gen(function* () {
     ) {
       const { summary } = observed;
       const observedAt = summary.observedAt;
-      if (observedAt === undefined) return;
-      if (observedAt <= (lastObservedAt.get(key) ?? Number.NEGATIVE_INFINITY)) return;
+      if (observedAt === undefined) return false;
+      if (observedAt <= (lastObservedAt.get(key) ?? Number.NEGATIVE_INFINITY)) return false;
       if (
         summary.provider === "github" &&
         summary.state === "open" &&
         summary.mergeability === "unknown"
       ) {
-        return;
+        return false;
       }
       const fields = snapshotFieldsOf(summary);
       const matches = entries.every(
@@ -1207,7 +1207,7 @@ export const make = Effect.gen(function* () {
         failedReads.delete(key);
         missing.delete(key);
         unchangedReads.set(key, Math.min((unchangedReads.get(key) ?? 0) + 1, 64));
-        return;
+        return false;
       }
       let allSynced = true;
       yield* Effect.forEach(
@@ -1227,7 +1227,7 @@ export const make = Effect.gen(function* () {
           ),
         { discard: true },
       );
-      if (!allSynced) return;
+      if (!allSynced) return false;
       lastSyncedAt.set(key, Math.max(lastSyncedAt.get(key) ?? 0, observedAt));
       lastObservedAt.set(key, observedAt);
       failedReads.delete(key);
@@ -1239,6 +1239,7 @@ export const make = Effect.gen(function* () {
           .maybeAutoAssignDefaultReviewers({ reference: ref, summary })
           .pipe(Effect.ignoreCause({ log: true }));
       }
+      return true;
     });
 
     const skips = new Map<string, { count: number; readonly key: string }>();
@@ -1326,6 +1327,7 @@ export const make = Effect.gen(function* () {
             : Effect.void,
         ),
       );
+    const syncedFromObserved = new Set<string>();
     if (scope === "all" && observedDetailSummaries.size > 0) {
       const liveObservedKeys = new Set<string>();
       const observedCandidates = new Map<
@@ -1352,11 +1354,15 @@ export const make = Effect.gen(function* () {
         }
         const observed = takeObservedDetailSummary(key, exactKey, untargetedKey);
         if (observed === undefined) continue;
-        yield* applyObservedDetailSummary(key, entries, groupInfo.get(key)!, observed);
+        if (yield* applyObservedDetailSummary(key, entries, groupInfo.get(key)!, observed)) {
+          syncedFromObserved.add(key);
+        }
       }
     }
     const groupsByHost = Map.groupBy(
-      Array.from(groups).filter(([key]) => scope === "all" || requested.has(key)),
+      Array.from(groups).filter(
+        ([key]) => !syncedFromObserved.has(key) && (scope === "all" || requested.has(key)),
+      ),
       ([key]) => groupInfo.get(key)!.pauseKey,
     );
     yield* Effect.forEach(

@@ -2252,6 +2252,100 @@ describe("PullRequestSyncReactor", () => {
       }),
   );
 
+  it.effect(
+    "syncs an observed detail summary for an unsynced snapshot without a summary or stack read",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const base = Date.parse(NOW);
+        const credentialFingerprint = "detail-credential";
+        const fixture = yield* makeHarness({
+          threads: [],
+          syncGroupIdentity: () =>
+            Effect.succeed({
+              credentialFingerprint,
+              pauseKey: "detail-pause",
+              canonicalProjectId: PROJECT_ID,
+            }),
+          summary: (input) =>
+            Effect.succeed(makeSummary(input, { updatedAt: NOW, observedAt: base })),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          const link = makeLink(42, null);
+          yield* seedThreads([makeThread("late", { pullRequests: [link] })]);
+
+          yield* Queue.offer(
+            fixture.observedSummaryEvents,
+            observedSummaryEvent(
+              { ...link, target: githubTarget },
+              makeSummary(
+                { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+                { updatedAt: NOW, observedAt: base + 60_000 },
+              ),
+              credentialFingerprint,
+            ),
+          );
+          yield* Effect.yieldNow;
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 0);
+          assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 0);
+          const commands = yield* Ref.get(fixture.syncCommands);
+          assert.strictEqual(commands.length, 1);
+          assert.strictEqual(commands[0]?.snapshot.title, "Pull request");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect(
+    "does not re-read a changed observed detail summary in the same sweep after syncing it",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const base = Date.parse(NOW);
+        const credentialFingerprint = "detail-credential";
+        const link = makeLink(42, { updatedAt: NOW });
+        const fixture = yield* makeHarness({
+          threads: [makeThread("active", { pullRequests: [link] })],
+          syncGroupIdentity: () =>
+            Effect.succeed({
+              credentialFingerprint,
+              pauseKey: "detail-pause",
+              canonicalProjectId: PROJECT_ID,
+            }),
+          summary: (input) => Effect.succeed(makeSummary(input, { updatedAt: NOW })),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+          // The observed reading is already 60s old at the next sweep, so the reset active-open
+          // cadence would otherwise mark the group due again in the same sweep.
+          yield* Queue.offer(
+            fixture.observedSummaryEvents,
+            observedSummaryEvent(
+              { ...link, target: githubTarget },
+              makeSummary(
+                { projectId: PROJECT_ID, repository: "owner/repository", number: 42 },
+                { title: "Renamed in detail", updatedAt: NOW, observedAt: base },
+              ),
+              credentialFingerprint,
+            ),
+          );
+          yield* Effect.yieldNow;
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 0);
+          const commands = yield* Ref.get(fixture.syncCommands);
+          assert.strictEqual(commands.length, 1);
+          assert.strictEqual(commands[0]?.snapshot.title, "Renamed in detail");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
   it.effect("reads a pull request once across projects sharing a credential fingerprint", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
