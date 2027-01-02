@@ -3,6 +3,7 @@ import type { LocalThreadMessage } from "@t3tools/client-runtime/work-log/thread
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { pendingThreadCreationShell as sharedPendingThreadCreationShell } from "@t3tools/client-runtime/state/thread-outbox";
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { Atom } from "effect/reactivity";
 
 import { mSource } from "gt-react-native";
@@ -57,6 +58,15 @@ export function resolvePendingThreadCreation(input: {
   readonly detail: {
     readonly messages: ReadonlyArray<{ readonly id: string }>;
     readonly runs: ReadonlyArray<{ readonly status: string }>;
+    readonly visibleTurnItems?:
+      | ReadonlyArray<{
+          readonly item: {
+            readonly id: string;
+            readonly type: string;
+            readonly botMentionReceipt?: unknown;
+          };
+        }>
+      | undefined;
   } | null;
 }): PendingThreadCreation | null {
   const creation = input.pending ?? input.previous;
@@ -68,6 +78,14 @@ export function resolvePendingThreadCreation(input: {
   }
   if (creation.outcome?.kind === "failed") return creation;
   const detail = input.detail;
+  if (
+    detail !== null &&
+    detail.visibleTurnItems?.some(
+      ({ item }) => botMentionReceiptMessageId(item) === creation.message.messageId,
+    ) === true
+  ) {
+    return null;
+  }
   const latestRun = detail?.runs.at(-1);
   const terminalStatus = latestRun?.status;
   if (

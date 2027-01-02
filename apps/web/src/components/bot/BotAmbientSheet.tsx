@@ -51,6 +51,7 @@ import {
 import type { ComposerImageAttachment } from "../../composerDraftStore";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { DEFAULT_BOT_NAME_MSG, isBotThread, listBotTargets, localizedBotName } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
@@ -94,12 +95,18 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { botQuickInvokeDraftKey } from "@t3tools/client-runtime/bot-quick-invoke-drafts";
 import {
   closeBotAmbientSheet,
   setBotAmbientTab,
   useBotAmbientState,
   type BotAmbientTab,
 } from "./botAmbientStore";
+import {
+  clearBotQuickInvokeDraft,
+  setBotQuickInvokeDraft,
+  useBotQuickInvokeDraft,
+} from "./botQuickInvokeDraftStore";
 import {
   BOT_ACTIVE_ROW_DOT_CLASS,
   BotEnvironmentTag,
@@ -640,9 +647,36 @@ export function BotAmbientPanelContent({
     "single",
     AmbientViewModeSchema,
   );
-  const [draft, setDraft] = useState("");
-  const [caretIndex, setCaretIndex] = useState(0);
+  const draftKey = useComposerDraftStore((store) => {
+    if (shownTarget?.kind === "server") {
+      return botQuickInvokeDraftKey(shownTarget.threadRef);
+    }
+    if (shownTarget?.kind === "draft") {
+      const session = store.getDraftSession(shownTarget.draftId);
+      if (session !== null) {
+        return botQuickInvokeDraftKey(
+          session.promotedTo ?? {
+            environmentId: session.environmentId,
+            threadId: session.threadId,
+          },
+        );
+      }
+      const redirect = store.getPromotedDraftRedirect(shownTarget.draftId);
+      return redirect !== null
+        ? botQuickInvokeDraftKey(redirect)
+        : botQuickInvokeDraftKey({ draftId: shownTarget.draftId });
+    }
+    return botQuickInvokeDraftKey({});
+  });
+  const draft = useBotQuickInvokeDraft(draftKey);
+  const [lastDraftKey, setLastDraftKey] = useState(draftKey);
+  const [caretIndex, setCaretIndex] = useState(draft.length);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
+  if (lastDraftKey !== draftKey) {
+    setLastDraftKey(draftKey);
+    setCaretIndex(draft.length);
+    setMentionDismissedAt(null);
+  }
   const [submittingReply, setSubmittingReply] = useState(false);
   const [contextDetached, setContextDetached] = useState(false);
   const [singleItemKey, setSingleItemKey] = useState<string | null>(null);
@@ -1077,7 +1111,8 @@ export function BotAmbientPanelContent({
         : null,
   });
 
-  const activeAtToken = findActiveAtMentionToken(draft, caretIndex);
+  const effectiveCaretIndex = Math.min(caretIndex, draft.length);
+  const activeAtToken = findActiveAtMentionToken(draft, effectiveCaretIndex);
   const mentionCandidate =
     activeAtToken !== null &&
     mentionDismissedAt !== activeAtToken.start &&
@@ -1086,7 +1121,7 @@ export function BotAmbientPanelContent({
       "bot".includes(activeAtToken.query.toLowerCase()))
       ? {
           start: activeAtToken.start,
-          end: caretIndex,
+          end: effectiveCaretIndex,
           botName: primaryBotName,
         }
       : null;
@@ -1097,7 +1132,7 @@ export function BotAmbientPanelContent({
     const nextDraft =
       draft.slice(0, mentionCandidate.start) + insertion + draft.slice(mentionCandidate.end);
     const nextCaret = mentionCandidate.start + insertion.length;
-    setDraft(nextDraft);
+    setBotQuickInvokeDraft(draftKey, nextDraft);
     setCaretIndex(nextCaret);
     setMentionDismissedAt(null);
     window.requestAnimationFrame(() => {
@@ -1201,6 +1236,7 @@ export function BotAmbientPanelContent({
 
   const submitReply = async () => {
     if (!canSubmitReply) return;
+    const submittedDraftKey = draftKey;
     const trimmed = draft.trim();
     setSubmittingReply(true);
     const run = async () => {
@@ -1238,8 +1274,7 @@ export function BotAmbientPanelContent({
 
         if (failed.length === 0) {
           handoffImages.takeImages();
-          setDraft("");
-          setCaretIndex(0);
+          clearBotQuickInvokeDraft(submittedDraftKey);
           toastManager.add(
             stackedThreadToast({
               type: "success",
@@ -1285,8 +1320,7 @@ export function BotAmbientPanelContent({
         const failed = results.filter((entry) => !entry.outcome.ok);
         if (failed.length === 0) {
           handoffImages.takeImages();
-          setDraft("");
-          setCaretIndex(0);
+          clearBotQuickInvokeDraft(submittedDraftKey);
           const labels = replyRoute.groups
             .map((group) => `${group.environmentLabel} · ${group.botName}`)
             .join(", ");
@@ -1335,8 +1369,7 @@ export function BotAmbientPanelContent({
         botData.refreshEnvironment(replyRoute.target.environmentId);
         if (outcome.ok) {
           handoffImages.takeImages();
-          setDraft("");
-          setCaretIndex(0);
+          clearBotQuickInvokeDraft(submittedDraftKey);
           toastManager.add(
             stackedThreadToast({
               type: "success",
@@ -2635,7 +2668,7 @@ export function BotAmbientPanelContent({
                 data-bot-ambient-input
                 disabled={submittingReply}
                 onChange={(event) => {
-                  setDraft(event.target.value);
+                  setBotQuickInvokeDraft(draftKey, event.target.value);
                   setCaretIndex(event.target.selectionStart ?? event.target.value.length);
                   setMentionDismissedAt(null);
                 }}

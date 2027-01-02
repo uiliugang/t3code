@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { systemNoticeLabel } from "@t3tools/client-runtime/contract-labels";
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
+import { botMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -743,6 +744,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       });
       continue;
     }
+
+    const receiptMessageId = botMentionReceiptMessageId(item);
+    if (receiptMessageId !== null) committedMessageIds.add(receiptMessageId);
 
     entries.push({
       id: item.id,

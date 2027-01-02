@@ -13,6 +13,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TrimmedNonEmptyString,
   TurnItemId,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2ProjectedTurnItem,
@@ -740,6 +741,54 @@ describe("V2 session presentation", () => {
       expect(promotedEntries[0].message.scheduledTaskId).toBe("task-queued");
       expect(promotedEntries[0].message.senderThreadId).toBe("thread-agent-sender");
     }
+
+    const botMentionMessageId = MessageId.make("message-bot-mention-receipt");
+    const botMentionEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: projection.thread.id,
+          sourceItemId: TurnItemId.make(`turn-item:bot-mention:${botMentionMessageId}`),
+          item: {
+            id: TurnItemId.make(`turn-item:bot-mention:${botMentionMessageId}`),
+            threadId: projection.thread.id,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 201,
+            status: "completed" as const,
+            title: "Sent to Bot",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "system_notice" as const,
+            level: "info" as const,
+            message: "Sent to Bot",
+            botMentionReceipt: {
+              botName: TrimmedNonEmptyString.make("Bot"),
+              botThreadId: ThreadId.make("bot:1"),
+              excerpt: "record todo",
+            },
+          },
+        },
+      ],
+      optimisticMessages: [
+        {
+          ...optimisticMessage,
+          id: botMentionMessageId,
+          inputIntent: "turn_start" as const,
+          text: "@Bot record todo",
+        },
+      ],
+    });
+    expect(botMentionEntries.some((entry) => entry.kind === "message")).toBe(false);
+    expect(botMentionEntries.map((entry) => entry.id)).toEqual([
+      `turn-item:bot-mention:${botMentionMessageId}`,
+    ]);
   });
 
   it("anchors feedback before later committed turns without reordering canonical history", () => {

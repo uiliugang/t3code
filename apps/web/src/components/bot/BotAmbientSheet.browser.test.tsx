@@ -21,7 +21,14 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { useUiStateStore } from "../../uiStateStore";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
-import { closeBotAmbientSheet, setBotAmbientTab } from "./botAmbientStore";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import type { ThreadRouteTarget } from "../../threadRoutes";
+import { closeBotAmbientSheet, setBotAmbientTab, toggleBotAmbientSheet } from "./botAmbientStore";
+import {
+  BOT_QUICK_INVOKE_DRAFTS_STORAGE_KEY,
+  resetBotQuickInvokeDraftStoreForTest,
+} from "./botQuickInvokeDraftStore";
 import type {
   AllEnvironmentsBotData,
   BotEnvironmentOverviewEntry,
@@ -47,6 +54,7 @@ const BOT_MBP = ThreadId.make("bot:mbp");
 
 const mockState = vi.hoisted(() => ({
   botData: null as AllEnvironmentsBotData | null,
+  shownTarget: null as ThreadRouteTarget | null,
   environments: [] as Array<{ readonly environmentId: EnvironmentId; readonly label: string }>,
   connectedIds: [] as EnvironmentId[],
   machines: new Map<EnvironmentId, EnvironmentMachineKind>(),
@@ -142,7 +150,7 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
 
 vi.mock(import("../../hooks/useShownThreadRouteTarget"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useShownThreadRouteTarget: () => ({ shownTarget: null, modalOpen: false }),
+  useShownThreadRouteTarget: () => ({ shownTarget: mockState.shownTarget, modalOpen: false }),
 }));
 
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
@@ -175,6 +183,9 @@ function setupMultiEnvironmentFixture() {
   localStorage.removeItem("t3code:bot-ambient-view-mode:v1");
   localStorage.removeItem("t3code:bot-ambient-esc-dismissed:v1");
   localStorage.removeItem("t3code:bot-ambient-arrow-nav-used:v1");
+  localStorage.removeItem(BOT_QUICK_INVOKE_DRAFTS_STORAGE_KEY);
+  resetBotQuickInvokeDraftStoreForTest();
+  mockState.shownTarget = null;
   useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] });
   setBotAmbientTab("decisions");
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -582,5 +593,96 @@ describe("BotAmbientPanelContent multi-environment flows", () => {
     await expect.element(screen.getByText("补齐 Bot 多环境自动路由单测覆盖")).toBeVisible();
     await expect.element(screen.getByText("核对预发环境 Redis 连接池上限")).toBeVisible();
     await expect.element(screen.getByText("验证真机深色模式导航栏圆角")).toBeVisible();
+  });
+
+  it("persists quick-invoke drafts per invoking thread, clears on send, and prunes expired drafts on reopen", async () => {
+    setupMultiEnvironmentFixture();
+    let nowMs = 1_700_000_000_000;
+    using _now = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+
+    const renderPanel = () =>
+      render(
+        <SharedTooltipProvider>
+          <div className="flex max-h-[min(80vh,44rem)] w-full max-w-2xl flex-col overflow-hidden">
+            <BotAmbientPanelContent mode="sheet" onClose={closeBotAmbientSheet} />
+          </div>
+        </SharedTooltipProvider>,
+        { locale: "zh" },
+      );
+
+    // 1. Open from Thread 1, type a draft, close (unmount), and reopen -> draft is restored
+    mockState.shownTarget = {
+      kind: "server",
+      threadRef: { environmentId: ENV_GM5, threadId: THREAD_1 },
+    };
+    {
+      await using screen = await renderPanel();
+      const textarea = screen.getByRole("textbox", { name: "回复会话或发给 哈基米" });
+      await userEvent.click(textarea);
+      await userEvent.type(textarea, "会话1未发送草稿");
+      await expect.element(textarea).toHaveValue("会话1未发送草稿");
+    }
+
+    // 2. Open from Thread 2 -> separate empty draft; type Thread 2 draft
+    mockState.shownTarget = {
+      kind: "server",
+      threadRef: { environmentId: ENV_GM5, threadId: THREAD_2 },
+    };
+    {
+      await using screen = await renderPanel();
+      const textarea = screen.getByRole("textbox", { name: "回复会话或发给 哈基米" });
+      await expect.element(textarea).toHaveValue("");
+      await userEvent.click(textarea);
+      await userEvent.type(textarea, "会话2独立草稿");
+      await expect.element(textarea).toHaveValue("会话2独立草稿");
+    }
+
+    // 3. Return to Thread 1 (restored) and send -> Thread 1 draft clears while Thread 2 draft remains
+    mockState.shownTarget = {
+      kind: "server",
+      threadRef: { environmentId: ENV_GM5, threadId: THREAD_1 },
+    };
+    {
+      await using screen = await renderPanel();
+      const textarea = screen.getByRole("textbox", { name: "回复会话或发给 哈基米" });
+      await expect.element(textarea).toHaveValue("会话1未发送草稿");
+      await userEvent.click(textarea);
+      await userEvent.keyboard("{Enter}");
+      await expect.element(textarea).toHaveValue("");
+      expect(mockState.startTurnCalls).toHaveLength(1);
+    }
+
+    // 4. Unpromoted draft route resolves its reserved thread ref without infinite re-renders
+    const draftId = DraftId.make("draft:ambient-test");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENV_GM5, PROJ_T3CODE), draftId, {
+        threadId: THREAD_3,
+      });
+    mockState.shownTarget = { kind: "draft", draftId };
+    {
+      await using screen = await renderPanel();
+      const textarea = screen.getByRole("textbox", { name: "回复会话或发给 哈基米" });
+      await userEvent.click(textarea);
+      await userEvent.type(textarea, "草稿路由持久化文本");
+      await expect.element(textarea).toHaveValue("草稿路由持久化文本");
+    }
+    // After the draft promotes to THREAD_3, the same quick-invoke draft stays attached.
+    mockState.shownTarget = {
+      kind: "server",
+      threadRef: { environmentId: ENV_GM5, threadId: THREAD_3 },
+    };
+    {
+      await using screen = await renderPanel();
+      const textarea = screen.getByRole("textbox", { name: "回复会话或发给 哈基米" });
+      await expect.element(textarea).toHaveValue("草稿路由持久化文本");
+    }
+
+    // 5. Advance past 24h and reopen via toggleBotAmbientSheet -> expired drafts are pruned
+    nowMs += 24 * 60 * 60 * 1000;
+    closeBotAmbientSheet();
+    toggleBotAmbientSheet();
+    closeBotAmbientSheet();
+    expect(localStorage.getItem(BOT_QUICK_INVOKE_DRAFTS_STORAGE_KEY)).toBeNull();
   });
 });

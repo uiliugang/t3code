@@ -6,6 +6,8 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { describe, expect, it } from "vite-plus/test";
@@ -110,6 +112,33 @@ describe("resolvePendingThreadCreation", () => {
         detail: { messages: [], runs: [] },
       }),
     ).toBe(failed);
+  });
+
+  it("clears pending creation when a leading Bot mention receipt commits without a run", () => {
+    expect(
+      resolvePendingThreadCreation({
+        threadKey,
+        pending: null,
+        previous: pending,
+        detail: {
+          messages: [],
+          runs: [],
+          visibleTurnItems: [
+            {
+              item: {
+                id: TurnItemId.make(`turn-item:bot-mention:${creation.messageId}`),
+                type: "system_notice",
+                botMentionReceipt: {
+                  botName: TrimmedNonEmptyString.make("Bot"),
+                  botThreadId: ThreadId.make("bot:1"),
+                  excerpt: creation.text,
+                },
+              },
+            },
+          ],
+        },
+      }),
+    ).toBeNull();
   });
 });
 

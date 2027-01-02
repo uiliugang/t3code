@@ -37,6 +37,12 @@ import {
   type DraftComposerImageAttachment,
 } from "../../lib/composerImages";
 import { loadResizeImageAttachments } from "../../state/preferences";
+import {
+  clearBotQuickInvokeDraft,
+  pruneExpiredBotQuickInvokeDrafts,
+  setBotQuickInvokeDraft,
+  useBotQuickInvokeDraft,
+} from "../../state/botQuickInvokeDrafts";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -958,6 +964,7 @@ export function BotBriefContent(props: BotBriefContentProps) {
 }
 
 export interface BotQuickHandoffBarProps {
+  readonly draftKey: string;
   readonly targets: ReadonlyArray<ActiveBotTarget>;
   readonly dispatchTarget: ActiveBotTarget | null;
   readonly onSelectTargetEnvironment: (environmentId: EnvironmentId) => void;
@@ -993,18 +1000,26 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
   const gt = useGT();
   const m = useMessages();
   const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
-  const [handoffDraft, setHandoffDraft] = useState("");
+  const draftKey = props.draftKey;
+  const handoffDraft = useBotQuickInvokeDraft(draftKey);
   const [handoffImages, setHandoffImages] = useState<ReadonlyArray<DraftComposerImageAttachment>>(
     [],
   );
   const [pickingImages, setPickingImages] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const mountedRef = useRef(true);
+  const latestDraftKeyRef = useRef(draftKey);
   const unsentImagesRef = useRef<ReadonlyArray<DraftComposerImageAttachment>>([]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deletes staged local image files if unmounted without handing off
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the latest migrated draftKey across async ensureBot
+  useEffect(() => {
+    latestDraftKeyRef.current = draftKey;
+  }, [draftKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deletes staged local image files if unmounted without handing off and prunes expired quick-invoke drafts on open
   useEffect(() => {
     mountedRef.current = true;
+    pruneExpiredBotQuickInvokeDrafts();
     return () => {
       mountedRef.current = false;
       for (const image of unsentImagesRef.current) {
@@ -1085,6 +1100,7 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
     (handoffDraft.trim() !== "" || handoffImages.length > 0) && !handoffBusy && !pickingImages;
 
   const submitHandoff = async () => {
+    const submittedDraftKey = draftKey;
     const trimmed = handoffDraft.trim();
     const stagedImages = handoffImages;
     if ((trimmed === "" && stagedImages.length === 0) || handoffBusy || pickingImages) return;
@@ -1110,13 +1126,19 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
       }
       botThreadId = ensured.value.threadId;
     }
-    const draftKey = scopedThreadKey({ environmentId: targetEnvId, threadId: botThreadId });
+    const targetThreadDraftKey = scopedThreadKey({
+      environmentId: targetEnvId,
+      threadId: botThreadId,
+    });
     if (trimmed !== "") {
-      const existing = getComposerDraftSnapshot(draftKey).text;
-      appendComposerDraftText(draftKey, existing.trim() === "" ? trimmed : `\n\n${trimmed}`);
+      const existing = getComposerDraftSnapshot(targetThreadDraftKey).text;
+      appendComposerDraftText(
+        targetThreadDraftKey,
+        existing.trim() === "" ? trimmed : `\n\n${trimmed}`,
+      );
     }
     if (stagedImages.length > 0) {
-      const rejected = appendComposerDraftAttachments(draftKey, stagedImages);
+      const rejected = appendComposerDraftAttachments(targetThreadDraftKey, stagedImages);
       if (rejected > 0) {
         Dialog.alert(
           gt`Too many attachments`,
@@ -1126,7 +1148,14 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
     }
     unsentImagesRef.current = [];
     setHandoffImages([]);
-    setHandoffDraft("");
+    clearBotQuickInvokeDraft(submittedDraftKey);
+    const latestDraftKey = latestDraftKeyRef.current;
+    if (
+      submittedDraftKey.startsWith("env:") &&
+      latestDraftKey.startsWith(`thread:${submittedDraftKey.slice(4)}:`)
+    ) {
+      clearBotQuickInvokeDraft(latestDraftKey);
+    }
     props.onDispatched(targetEnvId);
   };
 
@@ -1251,7 +1280,7 @@ export function BotQuickHandoffBar(props: BotQuickHandoffBarProps) {
           <AppTextInput
             accessibilityLabel={gt`Quick task handoff`}
             value={handoffDraft}
-            onChangeText={setHandoffDraft}
+            onChangeText={(next) => setBotQuickInvokeDraft(draftKey, next)}
             editable={!handoffBusy}
             multiline
             scrollEnabled

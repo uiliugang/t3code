@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import { pruneExpiredBotQuickInvokeDrafts } from "./botQuickInvokeDraftStore";
+
 export type BotAmbientTab = "decisions" | "active" | "todos";
 
 interface BotAmbientState {
@@ -30,6 +32,7 @@ function getSnapshot(): BotAmbientState {
 }
 
 function openBotAmbientSheet(options?: { readonly tab?: BotAmbientTab | undefined }): void {
+  pruneExpiredBotQuickInvokeDrafts();
   state = {
     ...state,
     open: true,

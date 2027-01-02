@@ -210,6 +210,18 @@ describe("deriveCommittedServerUserMessageIds", () => {
       ]),
     ]).toEqual([MessageId.make("message:user-1"), MessageId.make("message:mention-1")]);
   });
+
+  it("includes Bot mention receipts supplied separately when conversation rows omit notices", () => {
+    const receiptIds = deriveBotMentionReceiptMessageIds([
+      projectedTurnItem(botMentionReceiptItem),
+    ]);
+    expect([
+      ...deriveCommittedServerUserMessageIds(
+        [projectedTurnItem(serverUserMessageItem)],
+        receiptIds,
+      ),
+    ]).toEqual([MessageId.make("message:user-1"), MessageId.make("message:mention-1")]);
+  });
 });
 
 describe("deriveBotMentionReceiptMessageIds", () => {

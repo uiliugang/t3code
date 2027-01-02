@@ -47,6 +47,16 @@ export function parseBotMentionReceiptMessageId(turnItemId: string): string | nu
   return messageId.length > 0 ? messageId : null;
 }
 
+/** The acknowledged message id of a `system_notice` Bot mention receipt item, or `null`. */
+export function botMentionReceiptMessageId(item: {
+  readonly id: string;
+  readonly type: string;
+  readonly botMentionReceipt?: unknown;
+}): string | null {
+  if (item.type !== "system_notice" || item.botMentionReceipt === undefined) return null;
+  return parseBotMentionReceiptMessageId(item.id);
+}
+
 const LEADING_MARKDOWN_LINK = /^@?\[[^[\]\n]{0,512}\]\(([^\s)]{1,240})\)/;
 const LEADING_SEPARATOR = /^[\s,:：，]+/;
 

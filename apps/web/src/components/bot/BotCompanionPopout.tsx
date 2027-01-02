@@ -15,6 +15,7 @@ import { PortalContainerContext } from "../ui/portal-container";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { BotAmbientPanelContent } from "./BotAmbientSheet";
 import { closeBotAmbientSheet, toggleBotAmbientSheet } from "./botAmbientStore";
+import { pruneExpiredBotQuickInvokeDrafts } from "./botQuickInvokeDraftStore";
 
 const BOT_COMPANION_POPOUT_NAME = "t3-bot-companion";
 
@@ -71,6 +72,7 @@ function handleToggleBotPanelAction(): void {
 }
 
 export async function openBotCompanionPopout(): Promise<boolean> {
+  pruneExpiredBotQuickInvokeDrafts();
   if (activePopout !== null && !activePopout.window.closed) {
     void window.desktopBridge?.revealThreadPopout(BOT_COMPANION_POPOUT_NAME);
     activePopout.window.focus();

@@ -1,6 +1,7 @@
+import { botQuickInvokeDraftKey } from "@t3tools/client-runtime/bot-quick-invoke-drafts";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,6 +13,7 @@ import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { useActiveBotTargets, useAllConnectedBotOverviews } from "../../state/bot";
+import { migrateBotQuickInvokeDraft } from "../../state/botQuickInvokeDrafts";
 import { useProjects, useQuietThreadShells } from "../../state/entities";
 import {
   filterVisibleEnvironments,
@@ -60,6 +62,19 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
   const [handoffEnvironmentId, setHandoffEnvironmentId] = useState<EnvironmentId | null>(
     props.activeEnvironmentId,
   );
+  const currentThreadId = props.currentThreadId ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- migrates any env-scoped draft once ensureBot resolves the Bot thread id, whether while open or after reopen
+  useEffect(() => {
+    if (props.activeEnvironmentId === null || currentThreadId === null) return;
+    migrateBotQuickInvokeDraft(
+      botQuickInvokeDraftKey({ environmentId: props.activeEnvironmentId }),
+      botQuickInvokeDraftKey({
+        environmentId: props.activeEnvironmentId,
+        threadId: currentThreadId,
+      }),
+    );
+  }, [props.activeEnvironmentId, currentThreadId]);
 
   const isMultiMachine = targets.length >= 2;
   const validFilterEnvId =
@@ -287,6 +302,10 @@ export function BotBriefSheet(props: BotBriefSheetProps) {
         </SheetScrollView>
 
         <BotQuickHandoffBar
+          draftKey={botQuickInvokeDraftKey({
+            environmentId: props.activeEnvironmentId,
+            threadId: props.currentThreadId,
+          })}
           targets={targets}
           dispatchTarget={dispatchTarget}
           onSelectTargetEnvironment={(environmentId) => setHandoffEnvironmentId(environmentId)}

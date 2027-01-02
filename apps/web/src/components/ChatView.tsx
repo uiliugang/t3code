@@ -601,12 +601,10 @@ function hasUncommittedQueuedTurn(
     readonly id: MessageId;
     readonly inputIntent?: string | undefined;
   }>,
-  committedMessages: ThreadStructure["messages"] | undefined,
+  acknowledgedMessageIds: ReadonlySet<MessageId>,
 ): boolean {
   return optimisticUserMessages.some(
-    (message) =>
-      message.inputIntent === "queued_turn" &&
-      !committedMessages?.some((committed) => committed.id === message.id),
+    (message) => message.inputIntent === "queued_turn" && !acknowledgedMessageIds.has(message.id),
   );
 }
 
@@ -1007,7 +1005,10 @@ export default function ChatView(props: ChatViewProps) {
     };
   })() as MessagesTimelineHistoryControls | undefined;
   const botMentionReceiptMessageIds = deriveBotMentionReceiptMessageIds(botMentionReceiptRows);
-  const committedServerMessageIds = deriveCommittedServerUserMessageIds(serverConversationRows);
+  const committedServerMessageIds = deriveCommittedServerUserMessageIds(
+    serverConversationRows,
+    botMentionReceiptMessageIds,
+  );
   // Queued messages have no turn item until starting, so cancellation must retire their optimistic rows
   // separately.
   const serverAcknowledgedUserMessageIds = deriveServerAcknowledgedUserMessageIds(
@@ -1620,7 +1621,9 @@ export default function ChatView(props: ChatViewProps) {
   }
   const timelineAnchorMessageId = timelineAnchor.messageId;
   // LegendList never recomputes anchored end-space geometry, leaving phantom scroll range after content fits.
-  const anchorRunSettled = isAnchorRunSettled(serverProjection, timelineAnchorMessageId);
+  const anchorRunSettled =
+    isAnchorRunSettled(serverProjection, timelineAnchorMessageId) ||
+    (timelineAnchorMessageId !== null && botMentionReceiptMessageIds.has(timelineAnchorMessageId));
   if (anchorRunSettled) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
@@ -2270,6 +2273,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     threadId,
     serverVisibleTurnItems: serverConversationRows,
+    botMentionReceiptMessageIds,
     handoff: optimisticState.handoff,
     blobPreviews: optimisticBlobPreviews,
     setOptimisticUserMessages: setHeldOptimisticUserMessages,
@@ -4484,7 +4488,7 @@ export default function ChatView(props: ChatViewProps) {
   // something, by its own rule: an optimistic message stops counting once the server has it.
   const hasQueuedTurns =
     queuedRunCount > 0 ||
-    hasUncommittedQueuedTurn(optimisticUserMessages, serverProjection?.messages);
+    hasUncommittedQueuedTurn(optimisticUserMessages, serverAcknowledgedUserMessageIds);
   const threadOwesWorkStable = useStableCallback(
     () => hasQueuedTurns || backgroundWorkHoldsCompletion(pendingBackgroundTasks),
   );

@@ -466,6 +466,7 @@ vi.mock("./BotPetIcon", () => ({
   ),
 }));
 
+import { resetBotQuickInvokeDraftStoreForTest } from "../../state/botQuickInvokeDrafts";
 import { BotBriefHomeScreen } from "./BotBriefHomeScreen";
 import { BotBriefSheet } from "./BotBriefSheet";
 
@@ -497,6 +498,7 @@ beforeEach(() => {
   mocks.configuredTargets = undefined;
   mocks.excludedEnvironmentIds = new Set();
   mocks.clearEnvironmentFilter.mockClear();
+  resetBotQuickInvokeDraftStoreForTest();
   mocks.targets = [
     {
       environmentId: ENV_A,
@@ -728,6 +730,153 @@ describe("BotBriefSheet", () => {
     expect(mocks.appendDraft).toHaveBeenCalledWith(`${ENV_A}:${BOT_A}`, "Ask user about scope.");
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenThread).not.toHaveBeenCalled();
+  });
+
+  it("persists quick handoff drafts per invoking thread across reopen and clears after submit", async () => {
+    const THREAD_B = ThreadId.make("thread-b");
+    const handoffValue = () =>
+      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Quick task handoff"]')
+        ?.value;
+
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_A}
+          currentThreadId={THREAD_A}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    await typeHandoff("Draft for thread A");
+    act(() => root.render(null));
+
+    // Reopen on thread A -> restored
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_A}
+          currentThreadId={THREAD_A}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(handoffValue()).toBe("Draft for thread A");
+
+    // Open on thread B -> independent empty draft
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_A}
+          currentThreadId={THREAD_B}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(handoffValue()).toBe("");
+    await typeHandoff("Draft for thread B");
+
+    // Return to thread A and submit -> clears thread A while keeping thread B
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_A}
+          currentThreadId={THREAD_A}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(handoffValue()).toBe("Draft for thread A");
+    await act(async () => buttonByAria("Send")!.click());
+
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_A}
+          currentThreadId={THREAD_A}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(handoffValue()).toBe("");
+
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_A}
+          currentThreadId={THREAD_B}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(handoffValue()).toBe("Draft for thread B");
+  });
+
+  it("clears the migrated thread draft when ensureBot resolves currentThreadId during submit", async () => {
+    let resolveEnsure!: (value: { _tag: "Success"; value: { threadId: ThreadId } }) => void;
+    mocks.commands.ensureBot = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_B}
+          currentThreadId={null}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    await typeHandoff("Draft typed before ensureBot");
+
+    const submitPromise = act(async () => {
+      buttonByAria("Send")!.click();
+    });
+
+    // While ensureBot is in flight, currentThreadId resolves and migrates env:ENV_B -> thread:ENV_B:BOT_B.
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_B}
+          currentThreadId={BOT_B}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Quick task handoff"]')
+        ?.value,
+    ).toBe("Draft typed before ensureBot");
+
+    resolveEnsure({ _tag: "Success", value: { threadId: BOT_B } });
+    await submitPromise;
+
+    // Reopening with the resolved Bot thread must start empty (migrated key was cleared).
+    act(() => root.render(null));
+    act(() =>
+      root.render(
+        <BotBriefSheet
+          activeEnvironmentId={ENV_B}
+          currentThreadId={BOT_B}
+          onClose={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      ),
+    );
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Quick task handoff"]')
+        ?.value,
+    ).toBe("");
   });
 });
 
