@@ -71,6 +71,8 @@ interface TransformersModule {
 interface CachedPipeline {
   readonly rawModel: string;
   readonly extractor: FeatureExtractionPipeline;
+  activeUses: number;
+  disposeRequested: boolean;
 }
 
 class EmbeddingBackendError extends Schema.TaggedError<
@@ -280,6 +282,39 @@ const make = Effect.gen(function* () {
   );
   const installLock = yield* Semaphore.make(1);
   let cachedPipeline: CachedPipeline | null = null;
+  let serviceDisposed = false;
+
+  const disposeEntryNow = (entry: CachedPipeline) =>
+    Effect.tryPromise({
+      try: () => entry.extractor.dispose?.() ?? Promise.resolve(),
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
+
+  const releasePipeline = (entry: CachedPipeline) =>
+    Effect.suspend(() => {
+      entry.activeUses = Math.max(0, entry.activeUses - 1);
+      if (entry.disposeRequested && entry.activeUses === 0) {
+        return disposeEntryNow(entry);
+      }
+      return Effect.void;
+    });
+
+  // Never block behind `installLock` (npm install / model download can take minutes) and defer
+  // native ONNX disposal until in-flight inference finishes.
+  const disposeCachedPipeline = Effect.suspend(() => {
+    if (cachedPipeline === null) return Effect.void;
+    const previous = cachedPipeline;
+    cachedPipeline = null;
+    previous.disposeRequested = true;
+    return previous.activeUses === 0 ? disposeEntryNow(previous) : Effect.void;
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      serviceDisposed = true;
+      return disposeCachedPipeline;
+    }),
+  );
 
   const snapshotRef = yield* Ref.make<BotMemoryEmbeddingRuntimeSnapshot>({
     mode: "off",
@@ -324,6 +359,9 @@ const make = Effect.gen(function* () {
   const getRuntimeSnapshot = Effect.fn("BotMemoryEmbeddingService.getRuntimeSnapshot")(
     function* () {
       const config = yield* getActiveConfig();
+      if (config.mode !== "local_onnx") {
+        yield* disposeCachedPipeline;
+      }
       if (config.mode === "off") {
         return { mode: "off", modelId: null, state: "disabled", lastError: null } as const;
       }
@@ -481,39 +519,73 @@ const make = Effect.gen(function* () {
     config: BotMemoryEmbeddingConfig,
     rawModel: string,
     allowInstall: boolean,
+    leaseForUse: boolean,
+    restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
   ) {
-    return yield* installLock.withPermit(
-      Effect.gen(function* () {
-        if (cachedPipeline !== null && cachedPipeline.rawModel === rawModel) {
-          return cachedPipeline.extractor;
-        }
-        if (cachedPipeline !== null) {
-          const previous = cachedPipeline;
-          cachedPipeline = null;
-          yield* Effect.tryPromise({
-            try: () => previous.extractor.dispose?.() ?? Promise.resolve(),
-            catch: () => undefined,
-          }).pipe(Effect.ignore);
-        }
+    return yield* Effect.acquireUseRelease(
+      restore(installLock.take(1)),
+      () =>
+        Effect.gen(function* () {
+          if (cachedPipeline !== null && cachedPipeline.rawModel === rawModel) {
+            if (leaseForUse) cachedPipeline.activeUses += 1;
+            return cachedPipeline;
+          }
+          yield* disposeCachedPipeline;
 
-        const mod = yield* loadTransformersModule(config, allowInstall);
-        if (mod.env !== undefined) {
-          mod.env.cacheDir = modelsCacheDir;
-        }
-        yield* setSnapshot(config, "downloading", null);
-        const extractor = yield* Effect.tryPromise({
-          try: () => mod.pipeline("feature-extraction", rawModel, { dtype: "q8" }),
-          catch: (cause) =>
-            new EmbeddingBackendError({
-              detail: `Failed to initialize local embedding model ${rawModel}.`,
-              cause,
+          const mod = yield* restore(loadTransformersModule(config, allowInstall));
+          if (mod.env !== undefined) {
+            mod.env.cacheDir = modelsCacheDir;
+          }
+          yield* setSnapshot(config, "downloading", null);
+          const extractor = yield* restore(
+            Effect.tryPromise({
+              try: () => mod.pipeline("feature-extraction", rawModel, { dtype: "q8" }),
+              catch: (cause) =>
+                new EmbeddingBackendError({
+                  detail: `Failed to initialize local embedding model ${rawModel}.`,
+                  cause,
+                }),
             }),
-        });
-        cachedPipeline = { rawModel, extractor };
-        return extractor;
-      }),
+          );
+          const entry: CachedPipeline = {
+            rawModel,
+            extractor,
+            activeUses: leaseForUse ? 1 : 0,
+            disposeRequested: false,
+          };
+          const latestConfig = yield* restore(getActiveConfig()).pipe(
+            Effect.onInterrupt(() => disposeEntryNow(entry)),
+          );
+          if (
+            serviceDisposed ||
+            latestConfig.mode !== "local_onnx" ||
+            latestConfig.rawModel !== rawModel
+          ) {
+            entry.disposeRequested = true;
+            if (!leaseForUse) {
+              yield* disposeEntryNow(entry);
+            }
+            return entry;
+          }
+          cachedPipeline = entry;
+          return entry;
+        }),
+      () => installLock.release(1),
     );
   });
+
+  const withLocalPipeline = <A, E>(
+    config: BotMemoryEmbeddingConfig,
+    rawModel: string,
+    allowInstall: boolean,
+    use: (extractor: FeatureExtractionPipeline) => Effect.Effect<A, E>,
+  ) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const entry = yield* ensureLocalPipeline(config, rawModel, allowInstall, true, restore);
+        return yield* restore(use(entry.extractor)).pipe(Effect.ensuring(releasePipeline(entry)));
+      }),
+    );
 
   const embedOpenAiCompatible = Effect.fn("BotMemoryEmbeddingService.embedOpenAiCompatible")(
     function* (
@@ -635,6 +707,9 @@ const make = Effect.gen(function* () {
     allowInstall: boolean,
   ) {
     const { settings, config } = yield* readSettingsWithConfig();
+    if (config.mode !== "local_onnx") {
+      yield* disposeCachedPipeline;
+    }
     if (config.mode === "off" || config.modelId === null || config.rawModel === null) {
       return null;
     }
@@ -669,15 +744,16 @@ const make = Effect.gen(function* () {
       }
       embeddings = vectors.map((vector) => quantizeEmbeddingInt8(vector));
     } else {
-      const extractor = yield* ensureLocalPipeline(config, config.rawModel, allowInstall);
-      const output = yield* Effect.tryPromise({
-        try: () => extractor(preparedTexts, { pooling: "mean", normalize: true }),
-        catch: (cause) =>
-          new EmbeddingBackendError({
-            detail: "Local embedding inference failed.",
-            cause,
-          }),
-      });
+      const output = yield* withLocalPipeline(config, config.rawModel, allowInstall, (extractor) =>
+        Effect.tryPromise({
+          try: () => extractor(preparedTexts, { pooling: "mean", normalize: true }),
+          catch: (cause) =>
+            new EmbeddingBackendError({
+              detail: "Local embedding inference failed.",
+              cause,
+            }),
+        }),
+      );
       const rows = yield* Effect.try({
         try: () => extractEmbeddingRows(output, texts.length),
         catch: (cause) =>
@@ -718,6 +794,9 @@ const make = Effect.gen(function* () {
       return { mode: "off", modelId: null, state: "disabled", lastError: null } as const;
     }
     const { config } = loaded.value;
+    if (config.mode !== "local_onnx") {
+      yield* disposeCachedPipeline;
+    }
     if (config.mode === "off" || config.modelId === null || config.rawModel === null) {
       yield* setSnapshot(config, "disabled", null);
       return yield* Ref.get(snapshotRef);
@@ -726,8 +805,11 @@ const make = Effect.gen(function* () {
       yield* setSnapshot(config, "ready", null);
       return yield* Ref.get(snapshotRef);
     }
+    const rawModel = config.rawModel;
     const allowInstall = options?.allowInstall ?? false;
-    yield* ensureLocalPipeline(config, config.rawModel, allowInstall).pipe(
+    yield* Effect.uninterruptibleMask((restore) =>
+      ensureLocalPipeline(config, rawModel, allowInstall, false, restore),
+    ).pipe(
       Effect.andThen(setSnapshot(config, "ready", null)),
       Effect.catch((error) => handleEmbedError(error)),
       Effect.catchDefect((defect) => handleEmbedError(defect)),

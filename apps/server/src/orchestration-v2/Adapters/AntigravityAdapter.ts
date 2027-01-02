@@ -523,6 +523,9 @@ export function makeAntigravityAcpAdapterFlavor(
     },
     extractElicitationForm: extractAntigravityElicitationForm,
     normalizeToolCall: normalizeAntigravityToolCall,
+    // Antigravity emits a ~3 ms `running -> pending -> running` bounce around auto-approved
+    // `session/request_permission` checks; hold unchanged foreground regressions briefly before projecting.
+    coalesceTransientPendingRegression: "50 millis",
     extractSubagentUpdate: extractAntigravitySubagentUpdate,
     supportsImagePrompts: true,
     compactViaAdvertisedCommand: true,

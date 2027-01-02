@@ -498,6 +498,31 @@ describe("Bot ambient entry anchors", () => {
       );
       expect(sprite?.getAttribute("data-sprite-mode")).toBe("working");
       expect(sprite?.getAttribute("data-sprite-row")).toBe("7");
+
+      // Blurring the window stops the frame loop and resets to the resting frame; focus resumes it.
+      const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      try {
+        await act(() => {
+          window.dispatchEvent(new Event("blur"));
+        });
+        expect(sprite?.getAttribute("data-sprite-col")).toBe("0");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(sprite?.getAttribute("data-sprite-col")).toBe("0");
+
+        hasFocusSpy.mockReturnValue(true);
+        await act(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+        const colOnFocus = sprite?.getAttribute("data-sprite-col");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(sprite?.getAttribute("data-sprite-col")).not.toBe(colOnFocus);
+      } finally {
+        hasFocusSpy.mockRestore();
+      }
     }
 
     // Restore idle before hover gesture assertion.

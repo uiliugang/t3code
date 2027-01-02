@@ -658,7 +658,12 @@ describe("composerDraftStore context persistence", () => {
   it("asks the desktop app to commit a draft once it is saved", async () => {
     const storage = createMemoryStorage();
     const committed: unknown[] = [];
+    let failNextFlush = false;
     const flushLocalStorage = async () => {
+      if (failNextFlush) {
+        failNextFlush = false;
+        throw new Error("flush failed");
+      }
       committed.push(storage.getItem(COMPOSER_DRAFT_STORAGE_KEY));
     };
     vi.stubGlobal("localStorage", storage);
@@ -674,6 +679,25 @@ describe("composerDraftStore context persistence", () => {
       store.getState().setPrompt(threadRef, "the new text");
       await vi.advanceTimersByTimeAsync(300);
       expect(committed.at(-1)).toContain("the new text");
+      const commitsAfterFirstSave = committed.length;
+
+      // Re-saving unchanged persisted content must not rewrite storage or flush again.
+      store.getState().setPrompt(threadRef, "temporary");
+      store.getState().setPrompt(threadRef, "the new text");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(committed).toHaveLength(commitsAfterFirstSave);
+
+      // A failed flush stays pending so a subsequent unchanged save still retries the flush.
+      failNextFlush = true;
+      store.getState().setPrompt(threadRef, "needs retry");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(committed).toHaveLength(commitsAfterFirstSave);
+
+      store.getState().setPrompt(threadRef, "transient");
+      store.getState().setPrompt(threadRef, "needs retry");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(committed).toHaveLength(commitsAfterFirstSave + 1);
+      expect(committed.at(-1)).toContain("needs retry");
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
