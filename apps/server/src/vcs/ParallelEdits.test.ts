@@ -166,7 +166,7 @@ it.live(
       );
       assert.lengthOf(
         peerReads.filter((call) => call.args.includes("config")),
-        1,
+        0,
       );
       assert.lengthOf(
         peerReads.filter((call) => call.args.includes("diff") || call.args.includes("ls-files")),
@@ -325,6 +325,52 @@ it.live(
             call.args[dashDash - 2] !== "-z"
           );
         }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "skips ancestor probes when worktree start commits differ and uses shared start commits when they match",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, wtA, wtB, recorded, runGit, insertThread, scanOnce } = yield* makeHarness;
+      const baseSha = (yield* runGit(wtA, ["rev-parse", "HEAD"])).stdout.trim();
+
+      yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-a\nline3\nline4\n");
+      yield* runGit(wtA, ["add", "a.txt"]);
+      yield* runGit(wtA, ["commit", "-m", "commit a"]);
+      const headA = (yield* runGit(wtA, ["rev-parse", "HEAD"])).stdout.trim();
+
+      yield* fs.writeFileString(path.join(wtB, "a.txt"), "line1\npeer-b\nline3\nline4\n");
+      yield* runGit(wtB, ["add", "a.txt"]);
+      yield* runGit(wtB, ["commit", "-m", "commit b"]);
+
+      yield* runGit(wtA, ["config", "--local", "branch.branch-a.t3-worktree-start-sha", headA]);
+      yield* runGit(wtB, ["config", "--local", "branch.branch-b.t3-worktree-start-sha", baseSha]);
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-b", "Thread B", "branch-b", wtB);
+
+      recorded.length = 0;
+      const mismatched = yield* scanOnce(ThreadId.make("thread-a"));
+      assert.isFalse(mismatched.limited);
+      assert.equal(mismatched.edits[0]?.base, baseSha);
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--is-ancestor")),
+        0,
+      );
+
+      yield* runGit(wtA, ["config", "--local", "branch.branch-a.t3-worktree-start-sha", baseSha]);
+      recorded.length = 0;
+      const matched = yield* scanOnce(ThreadId.make("thread-a"));
+      assert.isFalse(matched.limited);
+      assert.equal(matched.edits[0]?.base, baseSha);
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--is-ancestor")),
+        2,
+      );
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--all")),
+        0,
       );
     }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
 );

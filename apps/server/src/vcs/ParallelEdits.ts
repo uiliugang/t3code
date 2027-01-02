@@ -357,7 +357,7 @@ const make = Effect.gen(function* () {
           ),
       });
       const loadPackedHeadRefs = (commonDir: string) => Cache.get(packedHeadRefsCache, commonDir);
-      const resolveRevision = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
+      const resolveHead = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
         const fastHead = yield* resolveWorktreeHeadFastPath(c, { loadPackedHeadRefs }).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
@@ -365,8 +365,27 @@ const make = Effect.gen(function* () {
         const head =
           fastHead?.commitSha ??
           (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
-        if (!head || !sha.test(head)) return null;
-        const start =
+        return head && sha.test(head) ? head : null;
+      });
+      const headInputs = new Map<string, Checkout>();
+      const headCache = yield* Cache.make({
+        capacity: 512,
+        timeToLive: Duration.infinity,
+        lookup: (key: string) => {
+          const checkout = headInputs.get(key);
+          if (!checkout) return Effect.succeed(null);
+          return resolveHead(checkout);
+        },
+      });
+      const headOf = (c: Checkout) =>
+        Effect.suspend(() => {
+          const key = [c.checkoutRoot, c.gitDir, c.commonDir].join("\0");
+          if (!headInputs.has(key)) headInputs.set(key, c);
+          return Cache.get(headCache, key);
+        });
+      // Shares the enclosing ParallelEdits.compare span; skips git config when not needed.
+      const startOf = Effect.fnUntraced(function* (c: Checkout) {
+        const candidate =
           c.start ??
           (c.branch
             ? (yield* text(c.checkoutRoot, [
@@ -376,35 +395,19 @@ const make = Effect.gen(function* () {
                 worktreeStartShaConfigKey(c.branch),
               ]))?.trim()
             : null);
-        if (
-          start &&
-          sha.test(start) &&
-          (start === head ||
-            (yield* run(c.checkoutRoot, ["merge-base", "--is-ancestor", start, head]))?.exitCode ===
-              0)
-        ) {
-          return { start, head };
-        }
-        return { start: null, head };
+        return candidate && sha.test(candidate) ? candidate : null;
       });
-      const revisionInputs = new Map<string, Checkout>();
-      const revisionCache = yield* Cache.make({
-        capacity: 512,
-        timeToLive: Duration.infinity,
-        lookup: (key: string) => {
-          const checkout = revisionInputs.get(key);
-          if (!checkout) return Effect.succeed(null);
-          return resolveRevision(checkout);
-        },
+      // Shares the enclosing ParallelEdits.compare span; runs only when both worktrees share a start SHA.
+      const isAncestor = Effect.fnUntraced(function* (
+        cwd: string,
+        ancestor: string,
+        descendant: string,
+      ) {
+        if (ancestor === descendant) return true;
+        return (
+          (yield* run(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]))?.exitCode === 0
+        );
       });
-      const revision = (c: Checkout) =>
-        Effect.suspend(() => {
-          const key = [c.checkoutRoot, c.gitDir, c.commonDir, c.branch ?? "", c.start ?? ""].join(
-            "\0",
-          );
-          if (!revisionInputs.has(key)) revisionInputs.set(key, c);
-          return Cache.get(revisionCache, key);
-        });
       // Shares the enclosing ParallelEdits.list span while avoiding repeated full working-tree scans.
       const trackedChanges = Effect.fnUntraced(function* (
         cwd: string,
@@ -569,30 +572,37 @@ const make = Effect.gen(function* () {
           result.limited = true;
           prior.forEach((f) => retain(f));
         };
-        const [left, right] = yield* Effect.all([revision(a), revision(b)], { concurrency: 2 });
-        if (!left || !right) return unavailable();
-        const common =
-          left.start && left.start === right.start
-            ? left.start
-            : left.head === right.head
-              ? left.head
-              : null;
-        const merge = common
-          ? null
-          : yield* run(cwd, ["merge-base", "--all", left.head, right.head]);
+        const [leftHead, rightHead] = yield* Effect.all([headOf(a), headOf(b)], {
+          concurrency: 2,
+        });
+        if (!leftHead || !rightHead) return unavailable();
+        let sharedStart: string | null = null;
+        const leftStart = yield* startOf(a);
+        if (leftStart !== null) {
+          const rightStart = yield* startOf(b);
+          if (rightStart === leftStart) {
+            const [leftOk, rightOk] = yield* Effect.all(
+              [isAncestor(cwd, leftStart, leftHead), isAncestor(peerCwd, rightStart, rightHead)],
+              { concurrency: 2 },
+            );
+            if (leftOk && rightOk) sharedStart = leftStart;
+          }
+        }
+        const common = sharedStart ?? (leftHead === rightHead ? leftHead : null);
+        const merge = common ? null : yield* run(cwd, ["merge-base", "--all", leftHead, rightHead]);
         if (!common && (!merge || merge.exitCode > 1 || merge.stdoutTruncated))
           return unavailable();
         const candidate = common ?? merge?.stdout.trim();
         const base = candidate && sha.test(candidate) ? candidate : null;
         if (!base) result.limited = true;
-        const local = yield* list(cwd, left.head, base ?? left.head);
+        const local = yield* list(cwd, leftHead, base ?? leftHead);
         if (!local) return unavailable();
         if (base && local.size === 0) return;
         const localPaths =
           local.size > 0 && local.size <= MAX_SCOPED_PATHSPECS
             ? [...local.keys()].sort()
             : undefined;
-        const remote = yield* list(peerCwd, right.head, base ?? right.head, localPaths);
+        const remote = yield* list(peerCwd, rightHead, base ?? rightHead, localPaths);
         if (!remote) return unavailable();
         if (!base) prior.forEach((f) => retain(f, "baseline"));
         for (const [original, file] of local) {
