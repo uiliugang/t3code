@@ -1168,6 +1168,67 @@ describe("WorktreeReuseService", () => {
               .length,
             1,
           );
+          yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = 'tx-recreated'`;
+
+          // A `cleaning_metadata` row whose checkout unexpectedly exists at `target_path` on a
+          // recreated `target_branch` must never downgrade back to `rolling_back` or delete it.
+          const movedBackToTarget = path.join(harness.worktreesDir, "repo", "cand-ambiguous-clean");
+          yield* fs.makeDirectory(path.dirname(movedBackToTarget), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "move", "--", canonicalOld, movedBackToTarget],
+          });
+          const canonicalAmbiguousTarget = yield* fs.realPath(movedBackToTarget);
+          yield* git.execute({
+            operation: "test",
+            cwd: canonicalAmbiguousTarget,
+            args: ["checkout", "t3/recreated-branch"],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["config", "branch.t3/recreated-branch.t3-merge-base", "main"],
+          });
+          const ambiguousIdentity = yield* resolver.inspect(canonicalAmbiguousTarget);
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-ambiguous-cleaning', ${oldThreadId}, 'new-ambiguous', ${canonicalOld}, ${canonicalAmbiguousTarget},
+              't3/rec-old', ${firstCommit}, 't3/recreated-branch', ${firstCommit},
+              ${ambiguousIdentity.commonDir}, ${ambiguousIdentity.gitDir},
+              ${JSON.stringify(ambiguousIdentity.commonDirIdentity)},
+              ${JSON.stringify(ambiguousIdentity.gitDirIdentity)},
+              NULL, NULL, 'cleaning_metadata', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          const ambiguousRow = yield* sql<{ readonly stage: string }>`
+            SELECT stage FROM worktree_reuse_transfers WHERE transfer_id = 'tx-ambiguous-cleaning'
+          `;
+          assert.equal(ambiguousRow[0]?.stage, "cleaning_metadata");
+          assert.isTrue(yield* fs.exists(canonicalAmbiguousTarget));
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: canonicalAmbiguousTarget,
+              args: ["symbolic-ref", "--short", "HEAD"],
+            })).stdout.trim(),
+            "t3/recreated-branch",
+          );
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: harness.repoDir,
+              args: ["config", "--get", "branch.t3/recreated-branch.t3-merge-base"],
+            })).stdout.trim(),
+            "main",
+          );
 
           // Verify a clean repository whose `git ls-files -v` exceeds 64 KiB still reuses cleanly.
           const largeRepo = path.join(harness.temp, "large-index-repo");

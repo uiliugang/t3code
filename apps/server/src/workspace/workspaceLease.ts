@@ -116,6 +116,7 @@ const workspaceLease = makeKeyedLease();
 const checkoutLease = makeKeyedLease();
 const terminalLease = makeKeyedLease();
 const turnStartLease = makeKeyedLease();
+const repositoryBranchLease = makeKeyedLease();
 
 /** Exclusive over the folder: for work that removes, recreates or rewrites it. */
 export const withWorkspaceLease = <A, E, R>(
@@ -210,6 +211,12 @@ export const withGitWorktreeRegistrationLeases = <A, E, R>(
     commonDirs.map((directory) => `git-worktree-registration:${directory}`),
     effect,
   );
+
+/** Exclusive over a repository's branch creation and transfer-owned branch metadata lifecycle. */
+export const withRepositoryBranchLease = <A, E, R>(
+  commonDir: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => repositoryBranchLease.acquire(commonDir, EXCLUSIVE, effect);
 
 // A restore rewrites files under its directory, so it must exclude provider
 // startup in any overlapping workspace: symlink aliases, parents, and children.

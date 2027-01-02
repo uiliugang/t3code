@@ -54,6 +54,8 @@ import { sameDirectoryIdentity } from "./directoryIdentity.ts";
 import * as WorkspaceRepositoryResolver from "./WorkspaceRepositoryResolver.ts";
 import {
   withCheckpointRestoreReservation,
+  withGitWorktreeRegistrationLeases,
+  withRepositoryBranchLease,
   withWorkspaceLease,
   withWorkspaceLeases,
   workspaceKey,
@@ -474,6 +476,7 @@ const make = Effect.gen(function* () {
           cwd: commonDir,
           args: ["--git-dir", commonDir, "config", "--unset-all", key],
           allowNonZeroExit: true,
+          writesSharedConfig: true,
         })
         .pipe(
           Effect.map((res) => res.exitCode === 0 || res.exitCode === 5),
@@ -529,63 +532,69 @@ const make = Effect.gen(function* () {
 
     return yield* withWorkspaceLease(
       commonDir,
-      Effect.gen(function* () {
-        const refState = yield* checkRefState();
-        if (refState === "error") return false;
+      withRepositoryBranchLease(
+        commonDir,
+        withGitWorktreeRegistrationLeases(
+          [commonDir],
+          Effect.gen(function* () {
+            const refState = yield* checkRefState();
+            if (refState === "error") return false;
 
-        if (refState === "present") {
-          // Once deletion intent was already journaled, a present ref is ambiguous; never delete it.
-          if (stage === "cleaning_metadata") {
-            return false;
-          }
-          const worktrees = yield* git
-            .execute({
-              operation: "WorktreeReuseService.checkBranchWorktreeUse",
-              cwd: commonDir,
-              args: ["--git-dir", commonDir, "worktree", "list", "--porcelain"],
-              allowNonZeroExit: true,
-              routine: true,
-            })
-            .pipe(Effect.option);
-          if (
-            Option.isNone(worktrees) ||
-            worktrees.value.exitCode !== 0 ||
-            worktrees.value.stdoutTruncated
-          ) {
-            return false;
-          }
-          const checkedOutElsewhere = worktrees.value.stdout
-            .split(/\r?\n/)
-            .some((line) => line.trim() === `branch ${fullRef}`);
-          if (checkedOutElsewhere) {
-            return false;
-          }
-          // Persist deletion intent BEFORE mutating Git refs so an interrupted delete never
-          // deletes a subsequently recreated branch on restart.
-          if (!(yield* markCleaningMetadata())) {
-            return false;
-          }
-          const deleted = yield* git
-            .execute({
-              operation: "WorktreeReuseService.deleteCreatedBranch",
-              cwd: commonDir,
-              args: ["--git-dir", commonDir, "update-ref", "-d", fullRef, expectedCommit],
-              allowNonZeroExit: true,
-            })
-            .pipe(
-              Effect.map((res) => res.exitCode === 0),
-              Effect.orElseSucceed(() => false),
-            );
-          if (!deleted) return false;
-          if ((yield* checkRefState()) !== "absent") return false;
-        } else {
-          if (!(yield* markCleaningMetadata())) {
-            return false;
-          }
-        }
+            if (refState === "present") {
+              // Once deletion intent was already journaled, a present ref is ambiguous; never delete it.
+              if (stage === "cleaning_metadata") {
+                return false;
+              }
+              const worktrees = yield* git
+                .execute({
+                  operation: "WorktreeReuseService.checkBranchWorktreeUse",
+                  cwd: commonDir,
+                  args: ["--git-dir", commonDir, "worktree", "list", "--porcelain"],
+                  allowNonZeroExit: true,
+                  routine: true,
+                })
+                .pipe(Effect.option);
+              if (
+                Option.isNone(worktrees) ||
+                worktrees.value.exitCode !== 0 ||
+                worktrees.value.stdoutTruncated
+              ) {
+                return false;
+              }
+              const checkedOutElsewhere = worktrees.value.stdout
+                .split(/\r?\n/)
+                .some((line) => line.trim() === `branch ${fullRef}`);
+              if (checkedOutElsewhere) {
+                return false;
+              }
+              // Persist deletion intent BEFORE mutating Git refs so an interrupted delete never
+              // deletes a subsequently recreated branch on restart.
+              if (!(yield* markCleaningMetadata())) {
+                return false;
+              }
+              const deleted = yield* git
+                .execute({
+                  operation: "WorktreeReuseService.deleteCreatedBranch",
+                  cwd: commonDir,
+                  args: ["--git-dir", commonDir, "update-ref", "-d", fullRef, expectedCommit],
+                  allowNonZeroExit: true,
+                })
+                .pipe(
+                  Effect.map((res) => res.exitCode === 0),
+                  Effect.orElseSucceed(() => false),
+                );
+              if (!deleted) return false;
+              if ((yield* checkRefState()) !== "absent") return false;
+            } else {
+              if (!(yield* markCleaningMetadata())) {
+                return false;
+              }
+            }
 
-        return yield* unsetTransferBranchMetadataLocked(commonDir, branch);
-      }),
+            return yield* unsetTransferBranchMetadataLocked(commonDir, branch);
+          }),
+        ),
+      ),
     );
   });
 
@@ -915,6 +924,16 @@ const make = Effect.gen(function* () {
         }
       }
 
+      if (row.stage === "cleaning_metadata") {
+        yield* Effect.logWarning("worktree_reuse_recovered", {
+          transferId: row.transfer_id,
+          action: "retained_ambiguous_cleaning_metadata_transfer",
+          sourcePath,
+          targetPath,
+        });
+        return;
+      }
+
       if (!(yield* matchesTransferIdentity(targetPath, row))) {
         yield* Effect.logWarning("worktree_reuse_recovered", {
           transferId: row.transfer_id,
@@ -967,7 +986,7 @@ const make = Effect.gen(function* () {
         const markedRollingBack = yield* sql<{ readonly transfer_id: string }>`
           UPDATE worktree_reuse_transfers
           SET stage = 'rolling_back'
-          WHERE transfer_id = ${row.transfer_id}
+          WHERE transfer_id = ${row.transfer_id} AND stage != 'cleaning_metadata'
           RETURNING transfer_id
         `.pipe(
           Effect.map((rows) => rows.length === 1),
@@ -2449,43 +2468,56 @@ const make = Effect.gen(function* () {
                       }
 
                       // Never use `-f` or `reset --hard`, and refuse overwriting ignored files.
-                      const checkedOut = yield* restore(
-                        withWorkspaceLease(
+                      // Hold repository branch lease across checkout + metadata writes so concurrent
+                      // rollback cleanup cannot race on branch refs or transfer-owned config keys.
+                      const checkedOutAndRecorded = yield* withWorkspaceLease(
+                        targetCommonDir,
+                        withRepositoryBranchLease(
                           targetCommonDir,
-                          git
-                            .execute({
-                              operation: "WorktreeReuseService.checkoutNewBranch",
-                              cwd: allocatedTargetPath,
-                              args: [
-                                "checkout",
-                                "--no-overwrite-ignore",
-                                "-b",
-                                targetBranch,
-                                targetBaseCommit,
-                              ],
-                              env: { LANGUAGE: "C" },
-                            })
-                            .pipe(
-                              Effect.as(true),
+                          Effect.gen(function* () {
+                            const checkedOut = yield* restore(
+                              git
+                                .execute({
+                                  operation: "WorktreeReuseService.checkoutNewBranch",
+                                  cwd: allocatedTargetPath,
+                                  args: [
+                                    "checkout",
+                                    "--no-overwrite-ignore",
+                                    "-b",
+                                    targetBranch,
+                                    targetBaseCommit,
+                                  ],
+                                  env: { LANGUAGE: "C" },
+                                })
+                                .pipe(
+                                  Effect.as(true),
+                                  Effect.orElseSucceed(() => false),
+                                ),
+                            );
+                            if (!checkedOut) return false;
+
+                            const markedCheckedOut = yield* sql<{ readonly transfer_id: string }>`
+                              UPDATE worktree_reuse_transfers
+                              SET stage = 'checked_out'
+                              WHERE transfer_id = ${transferId} AND stage = 'moved'
+                              RETURNING transfer_id
+                            `.pipe(
+                              Effect.map((rows) => rows.length === 1),
                               Effect.orElseSucceed(() => false),
-                            ),
+                            );
+                            if (!markedCheckedOut) return false;
+
+                            yield* writeNewBranchMetadata({
+                              repositoryCwd: input.repositoryCwd,
+                              branch: targetBranch,
+                              startSha: targetBaseCommit,
+                              baseRefName: input.baseRefName,
+                            });
+                            return true;
+                          }),
                         ),
                       );
-                      if (!checkedOut) {
-                        yield* rollbackCurrentTransfer;
-                        return { ok: false as const, reason: "checkout_failed" as const };
-                      }
-
-                      const markedCheckedOut = yield* sql<{ readonly transfer_id: string }>`
-                        UPDATE worktree_reuse_transfers
-                        SET stage = 'checked_out'
-                        WHERE transfer_id = ${transferId} AND stage = 'moved'
-                        RETURNING transfer_id
-                      `.pipe(
-                        Effect.map((rows) => rows.length === 1),
-                        Effect.orElseSucceed(() => false),
-                      );
-                      if (!markedCheckedOut) {
+                      if (!checkedOutAndRecorded) {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
@@ -2496,13 +2528,6 @@ const make = Effect.gen(function* () {
                         allocatedTargetPath,
                         untrackedSetupMarkers,
                       );
-
-                      yield* writeNewBranchMetadata({
-                        repositoryCwd: input.repositoryCwd,
-                        branch: targetBranch,
-                        startSha: targetBaseCommit,
-                        baseRefName: input.baseRefName,
-                      });
 
                       yield* removeEmptyWorkspaceContainer(sourcePath, managedRoots);
 
