@@ -35,6 +35,7 @@ import {
   resolveDraftAgentWorkspaceMode,
   type CatalogAgentEntry,
 } from "../../lib/agentDraft";
+import { useProjects } from "../../state/entities";
 import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { useLinkedEnvironments, usePeerModelCatalog } from "../../state/peerLinks";
 import { serverEnvironment } from "../../state/server";
@@ -43,6 +44,76 @@ import { skillAtoms } from "../../state/skills";
 interface ManagedSkillEntry {
   readonly skillId: string;
   readonly names: ReadonlyArray<string>;
+}
+
+interface ObservedEnvSkillsSnapshot {
+  readonly versionKey: string;
+  readonly envAvailableSkills: ReadonlyArray<string>;
+  readonly providerAvailableSkills: Readonly<Record<string, ReadonlyArray<string>>>;
+}
+
+interface ObservedDraftSkillsCache {
+  readonly scopeKey: string;
+  readonly byEnv: Readonly<Record<string, ObservedEnvSkillsSnapshot>>;
+}
+
+function sameStringArray(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function sameObservedEnvSkills(
+  left: ObservedEnvSkillsSnapshot | undefined,
+  right: ObservedEnvSkillsSnapshot,
+): boolean {
+  if (left === undefined || left.versionKey !== right.versionKey) return false;
+  if (!sameStringArray(left.envAvailableSkills, right.envAvailableSkills)) return false;
+  const leftKeys = Object.keys(left.providerAvailableSkills);
+  const rightKeys = Object.keys(right.providerAvailableSkills);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of rightKeys) {
+    const leftVal = left.providerAvailableSkills[key];
+    const rightVal = right.providerAvailableSkills[key];
+    if (leftVal === undefined || rightVal === undefined || !sameStringArray(leftVal, rightVal)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function computeObservedEnvSkillsVersionKey(input: {
+  readonly projectId: string;
+  readonly workspaceRoot: string;
+  readonly disabledSkills: ReadonlyArray<string>;
+  readonly disabledManagedSkillIds: ReadonlyArray<string>;
+  readonly managedEntries: ReadonlyArray<ManagedSkillEntry>;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}): string {
+  const disabledSkillsPart = [...input.disabledSkills].sort().join("\u001f");
+  const disabledManagedPart = [...input.disabledManagedSkillIds].sort().join("\u001f");
+  const managedPart = [...input.managedEntries]
+    .map((entry) => `${entry.skillId}:${[...entry.names].sort().join(",")}`)
+    .sort()
+    .join("\u001f");
+  const providerPart = [...input.providers]
+    .map((provider) => {
+      const workspaceSkills = input.workspaceRoot
+        ? provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === input.workspaceRoot)
+            ?.skills
+        : undefined;
+      const effectiveSkills = (workspaceSkills ?? provider.skills)
+        .filter((skill) => skill.enabled !== false)
+        .map((skill) => skill.name)
+        .sort()
+        .join(",");
+      return `${provider.instanceId}:${workspaceSkills ? "ws" : "global"}:${effectiveSkills}`;
+    })
+    .sort()
+    .join("\u001f");
+  return `${input.projectId}\0${input.workspaceRoot}\0${disabledSkillsPart}\0${disabledManagedPart}\0${managedPart}\0${providerPart}`;
 }
 
 const MANAGED_SKILL_ENTRIES_ATOM = Atom.family((environmentIdsKey: string) =>
@@ -259,6 +330,7 @@ export function useDraftAgentRoute(input: {
     activeManagedSkillNames,
   } = input;
   const { environments } = useEnvironments();
+  const allProjects = useProjects();
   const providersByEnv = useEnvironmentProviders();
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const peerCatalog = usePeerModelCatalog(environmentId, linkedEnvironments.size > 0);
@@ -351,6 +423,30 @@ export function useDraftAgentRoute(input: {
     fallbackNowMs: latestQuotaSnapshotMs,
   });
 
+  const agentSnapshotForScope = agentEntry
+    ? buildAgentSnapshotFromAgent(agentEntry.ref, agentEntry.agent)
+    : null;
+  const logicalProjectScopeKey = activeProjectIsScratch
+    ? "scratch"
+    : logicalProjectEnvironments
+        .map((option) => `${option.environmentId}:${option.projectId ?? ""}`)
+        .sort()
+        .join(",");
+  const observedScopeKey =
+    draftThread && agentEntry && agentSnapshotForScope
+      ? `${draftId ?? ""}\0${agentEntry.ref.ownerEnvironmentId}\0${agentEntry.ref.agentId}\0${agentSnapshotForScope.revision}\0${logicalProjectScopeKey}`
+      : "";
+  const [observedSkillsCache, setObservedSkillsCache] = useState<ObservedDraftSkillsCache>(() => ({
+    scopeKey: observedScopeKey,
+    byEnv: {},
+  }));
+  const activeObservedByEnv =
+    observedSkillsCache.scopeKey === observedScopeKey ? observedSkillsCache.byEnv : {};
+  let pendingCurrentObservation: {
+    readonly envId: EnvironmentId;
+    readonly snapshot: ObservedEnvSkillsSnapshot;
+  } | null = null;
+
   let route: ResolveAgentRouteResult | null = null;
   if (draftThread && agentEntry && strategy !== null) {
     const logicalByEnv = new Map(
@@ -378,9 +474,38 @@ export function useDraftAgentRoute(input: {
       const enabledManagedNames = managedEntries.flatMap((entry) =>
         disabledManagedSkillIdSet.has(entry.skillId) ? [] : entry.names,
       );
+      const matchedProjectRecord =
+        isCurrentEnvironment && activeProject
+          ? activeProject
+          : matchedProject?.projectId
+            ? allProjects.find(
+                (project) =>
+                  project.environmentId === candidateEnvId &&
+                  project.id === matchedProject.projectId,
+              )
+            : undefined;
+      const matchedWorkspaceRoot = matchedProjectRecord?.workspaceRoot ?? "";
 
       const directProviders = providersByEnv.get(candidateEnvId);
       const usageLimitSources = connectedEnv?.serverConfig?.usageLimitSources ?? [];
+      const envVersionKey = directProviders
+        ? computeObservedEnvSkillsVersionKey({
+            projectId: matchedProject?.projectId ?? "",
+            workspaceRoot: matchedWorkspaceRoot,
+            disabledSkills: resolvedProject?.disabledSkills ?? [],
+            disabledManagedSkillIds: resolvedProject?.disabledManagedSkillIds ?? [],
+            managedEntries,
+            providers: directProviders,
+          })
+        : "";
+      const cachedObservation =
+        directProviders && !isCurrentEnvironment ? activeObservedByEnv[candidateEnvId] : undefined;
+      const reusableObservation =
+        cachedObservation !== undefined && cachedObservation.versionKey === envVersionKey
+          ? cachedObservation
+          : undefined;
+      const currentProviderAvailableSkills: Record<string, ReadonlyArray<string>> = {};
+
       if (directProviders) {
         for (const provider of directProviders) {
           const settings = connectedEnv?.serverConfig?.settings;
@@ -403,23 +528,28 @@ export function useDraftAgentRoute(input: {
             usageLimitSources,
             nowMs: quotaNowMs,
           });
-          // Only current-environment providers have full workspace/tag skill context; remote
-          // direct environments defer required-skill checks to target launch.
-          const providerSkills = isCurrentEnvironment
-            ? [
-                ...new Set([
-                  ...(
-                    provider.workspaceSnapshots?.find(
-                      (snapshot) => snapshot.cwd === activeProject?.workspaceRoot,
-                    )?.skills ?? provider.skills
-                  )
-                    .filter((skill) => skill.enabled !== false)
-                    .map((skill) => skill.name),
-                  ...enabledManagedNames,
-                  ...(activeManagedSkillNames ?? []),
-                ]),
-              ]
-            : undefined;
+          // Current environment has full project/tag skill context; remote direct environments
+          // reuse previously observed draft skills while unchanged (preventing A<->B oscillation)
+          // and otherwise remain unknown until switched or launched.
+          let providerSkills: ReadonlyArray<string> | undefined;
+          if (isCurrentEnvironment) {
+            providerSkills = [
+              ...new Set([
+                ...(
+                  provider.workspaceSnapshots?.find(
+                    (snapshot) => snapshot.cwd === matchedWorkspaceRoot,
+                  )?.skills ?? provider.skills
+                )
+                  .filter((skill) => skill.enabled !== false)
+                  .map((skill) => skill.name),
+                ...enabledManagedNames,
+                ...(activeManagedSkillNames ?? []),
+              ]),
+            ];
+            currentProviderAvailableSkills[provider.instanceId] = providerSkills;
+          } else if (reusableObservation !== undefined) {
+            providerSkills = reusableObservation.providerAvailableSkills[provider.instanceId];
+          }
           providers[provider.instanceId] = {
             ready,
             models: provider.models.map((model) => model.slug),
@@ -446,26 +576,34 @@ export function useDraftAgentRoute(input: {
       }
 
       const load = loadMap.get(candidateEnvId);
-      // Remote direct and peer environments lack full target project/tag skill context, so
-      // keep their availableSkills unknown and defer authoritative checks to target launch.
-      const availableSkills =
-        directProviders && isCurrentEnvironment
-          ? [
-              ...new Set([
-                ...directProviders.flatMap((provider) =>
-                  (
-                    provider.workspaceSnapshots?.find(
-                      (snapshot) => snapshot.cwd === activeProject?.workspaceRoot,
-                    )?.skills ?? provider.skills
-                  )
-                    .filter((skill) => skill.enabled !== false)
-                    .map((skill) => skill.name),
-                ),
-                ...enabledManagedNames,
-                ...(activeManagedSkillNames ?? []),
-              ]),
-            ]
-          : undefined;
+      let availableSkills: ReadonlyArray<string> | undefined;
+      if (directProviders && isCurrentEnvironment) {
+        availableSkills = [
+          ...new Set([
+            ...directProviders.flatMap((provider) =>
+              (
+                provider.workspaceSnapshots?.find(
+                  (snapshot) => snapshot.cwd === matchedWorkspaceRoot,
+                )?.skills ?? provider.skills
+              )
+                .filter((skill) => skill.enabled !== false)
+                .map((skill) => skill.name),
+            ),
+            ...enabledManagedNames,
+            ...(activeManagedSkillNames ?? []),
+          ]),
+        ];
+        const nextObservation: ObservedEnvSkillsSnapshot = {
+          versionKey: envVersionKey,
+          envAvailableSkills: availableSkills,
+          providerAvailableSkills: currentProviderAvailableSkills,
+        };
+        if (!sameObservedEnvSkills(activeObservedByEnv[candidateEnvId], nextObservation)) {
+          pendingCurrentObservation = { envId: candidateEnvId, snapshot: nextObservation };
+        }
+      } else if (reusableObservation !== undefined) {
+        availableSkills = reusableObservation.envAvailableSkills;
+      }
       const availableMcpServers = resolvedProject
         ? Object.entries(resolvedProject.mcpServers)
             .filter(([, server]) => server.enabled)
@@ -521,6 +659,23 @@ export function useDraftAgentRoute(input: {
       mcpScope: agentEntry.agent.mcp,
       selectionCursor: hashDraftCursor(draftId),
       nowMs: quotaNowMs,
+    });
+  }
+
+  if (observedSkillsCache.scopeKey !== observedScopeKey) {
+    setObservedSkillsCache({
+      scopeKey: observedScopeKey,
+      byEnv: pendingCurrentObservation
+        ? { [pendingCurrentObservation.envId]: pendingCurrentObservation.snapshot }
+        : {},
+    });
+  } else if (pendingCurrentObservation !== null) {
+    setObservedSkillsCache({
+      scopeKey: observedScopeKey,
+      byEnv: {
+        ...activeObservedByEnv,
+        [pendingCurrentObservation.envId]: pendingCurrentObservation.snapshot,
+      },
     });
   }
 

@@ -10031,6 +10031,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             readonly wrapProviderRegistry?: McpServiceOverrides["wrapProviderRegistry"];
             readonly remoteCalls?: Array<{
               readonly envId: EnvironmentId;
+              readonly providerInstanceId?: ProviderInstanceId | undefined;
+              readonly model?: string | undefined;
               readonly sourceProjectId: ProjectId | undefined;
               readonly remoteProjectId: ProjectId | undefined;
               readonly targetProjectId: ProjectId | undefined;
@@ -10130,6 +10132,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                         remoteAttempt += 1;
                         remoteDispatched.push({
                           envId: input.target.environmentId,
+                          providerInstanceId: input.target.providerInstanceId,
+                          model: input.target.model,
                           sourceProjectId: extra?.sourceProjectId,
                           remoteProjectId: extra?.remoteProjectId,
                           targetProjectId: input.target.projectId,
@@ -10283,6 +10287,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           const remoteMapAgentId = AgentId.make("agent-remote-map");
           const mappedRemoteCalls: Array<{
             readonly envId: EnvironmentId;
+            readonly providerInstanceId?: ProviderInstanceId | undefined;
+            readonly model?: string | undefined;
             readonly sourceProjectId: ProjectId | undefined;
             readonly remoteProjectId: ProjectId | undefined;
             readonly targetProjectId: ProjectId | undefined;
@@ -10316,12 +10322,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 assert.deepEqual(mappedRemoteCalls, [
                   {
                     envId: peerA,
+                    providerInstanceId: codexInstanceId,
+                    model: "gpt-remote",
                     sourceProjectId: localProjectId,
                     remoteProjectId: remoteProjA,
                     targetProjectId: remoteProjA,
                   },
                   {
                     envId: peerB,
+                    providerInstanceId: codexInstanceId,
+                    model: "gpt-remote",
                     sourceProjectId: localProjectId,
                     remoteProjectId: remoteProjB,
                     targetProjectId: remoteProjB,
@@ -10384,6 +10394,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           const localFailoverAgentId = AgentId.make("agent-local-failover");
           const failoverRemoteCalls: Array<{
             readonly envId: EnvironmentId;
+            readonly providerInstanceId?: ProviderInstanceId | undefined;
+            readonly model?: string | undefined;
             readonly sourceProjectId: ProjectId | undefined;
             readonly remoteProjectId: ProjectId | undefined;
             readonly targetProjectId: ProjectId | undefined;
@@ -10438,6 +10450,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 assert.deepEqual(failoverRemoteCalls, [
                   {
                     envId: peerB,
+                    providerInstanceId: codexInstanceId,
+                    model: "gpt-remote",
                     sourceProjectId: localProjectId,
                     remoteProjectId: remoteProjB,
                     targetProjectId: remoteProjB,
@@ -10515,6 +10529,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           }> = [];
           const lockProfileRemote: Array<{
             readonly envId: EnvironmentId;
+            readonly providerInstanceId?: ProviderInstanceId | undefined;
+            readonly model?: string | undefined;
             readonly sourceProjectId: ProjectId | undefined;
             readonly remoteProjectId: ProjectId | undefined;
             readonly targetProjectId: ProjectId | undefined;
@@ -10585,6 +10601,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 });
                 assert.lengthOf(lockProfileRemote, 1);
                 assert.equal(lockProfileRemote[0]?.envId, peerA);
+                assert.equal(lockProfileRemote[0]?.providerInstanceId, codexInstanceId);
+                assert.equal(lockProfileRemote[0]?.model, "gpt-remote");
               }),
           });
 
