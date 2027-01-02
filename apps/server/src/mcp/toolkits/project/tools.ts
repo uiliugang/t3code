@@ -1,6 +1,5 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
-  AgentSnapshot,
   clampedPositiveInt,
   GitRefName,
   NonBlankString,
@@ -252,8 +251,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       Schema.Literals(["auto", "remote-repo-only", "attach-local-diff"]),
     ),
     notifyOnCompletion: Schema.optional(Schema.Boolean),
-    /** Optional frozen agent snapshot captured by the caller. */
-    agent: Schema.optional(AgentSnapshot),
+    /** Optional frozen agent snapshot captured by the caller (decoded as AgentSnapshot in handler). */
+    agent: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */

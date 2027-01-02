@@ -1,5 +1,5 @@
 import {
-  type AgentSnapshot,
+  AgentSnapshot,
   canonicalJsonDigest,
   CommandId,
   type DelegatedTaskAttachedLocalDiff,
@@ -41,6 +41,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
@@ -58,6 +59,8 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
+
+const encodeAgentSnapshot = Schema.encodeEffect(AgentSnapshot);
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import { needsRemoteStop } from "../orchestration-v2/remoteDelegatedTask.ts";
 import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
@@ -631,6 +634,23 @@ const make = Effect.gen(function* () {
             );
         }
       }
+      const encodedAgent =
+        extra?.agent === undefined
+          ? undefined
+          : ((yield* encodeAgentSnapshot(extra.agent).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("Failed to encode agent snapshot for remote delegation", {
+                  cause,
+                }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "Invalid agent snapshot.",
+                  }),
+              ),
+            )) as Record<string, Schema.Json>);
       const launched = yield* forwarding
         .call(launchScope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
@@ -641,7 +661,7 @@ const make = Effect.gen(function* () {
           ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
-          ...(extra?.agent === undefined ? {} : { agent: extra.agent }),
+          ...(encodedAgent === undefined ? {} : { agent: encodedAgent }),
           message: remoteMessage,
           clientRequestId: remoteLaunchKey,
           // The thread there shows it is this thread's subagent, with a way back.

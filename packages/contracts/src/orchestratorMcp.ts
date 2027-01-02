@@ -218,8 +218,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     description: "Agent profile id, slug, or name; explicit target overrides.",
   }),
   agentRef: Schema.optional(AgentRef).annotate({
-    description:
-      "Optional server-owned agent reference to apply instructions, tool scopes, and model routing.",
+    description: "Server agent ref.",
   }),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.

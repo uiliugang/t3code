@@ -151,6 +151,7 @@ describe("V2 preview upgrade", () => {
           [242, "VerificationBlindReview"],
           [243, "VerificationParallelTracks"],
           [244, "CoordinationBoards"],
+          [245, "ScheduledTaskAgentRef"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -273,6 +274,7 @@ describe("V2 preview upgrade", () => {
             { name: "VerificationBlindReview" },
             { name: "VerificationParallelTracks" },
             { name: "CoordinationBoards" },
+            { name: "ScheduledTaskAgentRef" },
           ],
         );
         assert.deepStrictEqual(
@@ -411,6 +413,7 @@ describe("V2 preview upgrade", () => {
                 [242, "VerificationBlindReview"],
                 [243, "VerificationParallelTracks"],
                 [244, "CoordinationBoards"],
+                [245, "ScheduledTaskAgentRef"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -517,6 +520,7 @@ describe("V2 preview upgrade", () => {
                 [242, "VerificationBlindReview"],
                 [243, "VerificationParallelTracks"],
                 [244, "CoordinationBoards"],
+                [245, "ScheduledTaskAgentRef"],
               ],
         );
         assert.deepStrictEqual(
@@ -627,6 +631,7 @@ describe("V2 preview upgrade", () => {
             { name: "VerificationBlindReview" },
             { name: "VerificationParallelTracks" },
             { name: "CoordinationBoards" },
+            { name: "ScheduledTaskAgentRef" },
           ],
         );
         assert.deepStrictEqual(
@@ -838,6 +843,7 @@ describe("V2 preview upgrade", () => {
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
         [244, "CoordinationBoards"],
+        [245, "ScheduledTaskAgentRef"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1110,6 +1116,7 @@ describe("V2 preview upgrade", () => {
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
         [244, "CoordinationBoards"],
+        [245, "ScheduledTaskAgentRef"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

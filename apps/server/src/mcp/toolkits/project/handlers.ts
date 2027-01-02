@@ -1,4 +1,5 @@
 import {
+  AgentSnapshot,
   CommandId,
   type EnvironmentId,
   GitRefName,
@@ -78,6 +79,8 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+
+const decodeAgentSnapshot = Schema.decodeUnknownEffect(AgentSnapshot);
 import * as LaunchNotices from "../../LaunchNotices.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -1414,6 +1417,21 @@ const launchesThread = McpToolAccess.startsThreads(
             }
           }
         }
+        const decodedAgent =
+          input.agent === undefined
+            ? undefined
+            : yield* decodeAgentSnapshot(input.agent).pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("Invalid agent snapshot in t3_thread_launch", { cause }),
+                ),
+                Effect.mapError(
+                  () =>
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: "Invalid agent snapshot.",
+                    }),
+                ),
+              );
         const launchedFrom = McpInvocationContext.callerThread(scope);
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
@@ -1446,7 +1464,7 @@ const launchesThread = McpToolAccess.startsThreads(
               }),
           createdBy: "agent",
           creationSource: "mcp",
-          ...(input.agent === undefined ? {} : { agent: input.agent }),
+          ...(decodedAgent === undefined ? {} : { agent: decodedAgent }),
           ...(linkOrigin === undefined ? {} : { linkOrigin }),
           // Kept only alongside linkOrigin: thread.create drops it otherwise.
           ...(input.delegatedFrom === undefined
