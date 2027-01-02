@@ -4468,6 +4468,7 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().setThreadPanelOpen(activeThreadRef, "popover", false);
   });
   const botPanelHostsBackgroundWork =
+    detailsCardThread !== null &&
     (botPage || isActiveBot) &&
     inlineDetailsPanelOpen &&
     botDetailsVisibility.lineage &&

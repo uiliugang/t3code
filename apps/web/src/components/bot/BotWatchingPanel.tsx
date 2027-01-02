@@ -201,7 +201,7 @@ export function BotWatchingProvider({
   const m = useMessages();
   const navigate = useNavigate();
 
-  const nowMs = Date.parse(useNowMinute());
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
   const [selectedTodoProjectId, setSelectedTodoProjectId] = useState<ProjectId | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
