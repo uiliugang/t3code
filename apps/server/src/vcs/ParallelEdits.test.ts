@@ -157,8 +157,15 @@ it.live(
       const peerReads = recorded.filter(
         (call) => call.cwd === wtB && call.args.includes("--literal-pathspecs"),
       );
+      const localReads = recorded.filter(
+        (call) => call.cwd === wtA && call.args.includes("--literal-pathspecs"),
+      );
       assert.lengthOf(
-        peerReads.filter((call) => call.args.includes("rev-parse")),
+        [...localReads, ...peerReads].filter((call) => call.args.includes("rev-parse")),
+        0,
+      );
+      assert.lengthOf(
+        peerReads.filter((call) => call.args.includes("config")),
         1,
       );
       assert.lengthOf(

@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -30,6 +31,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { readPackedHeadRefs, resolveWorktreeHeadFastPath } from "./linkedWorktreeFastPath.ts";
 import { trackFindings, type Finding } from "./parallelEditFindings.ts";
 import { focus, overlaps, parseBlocks } from "./parallelEditRanges.ts";
 import { worktreeStartShaConfigKey } from "./worktreeBranchConfig.ts";
@@ -166,6 +168,7 @@ const make = Effect.gen(function* () {
   const repositories = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
   const folders = yield* TaskFolderStore.TaskFolderStore;
   const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const settings = yield* ServerSettings.ServerSettingsService;
   const secrets = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
@@ -344,8 +347,24 @@ const make = Effect.gen(function* () {
         run(cwd, args).pipe(
           Effect.map((r) => (r && !r.stdoutTruncated && r.exitCode === 0 ? r.stdout : null)),
         );
-      const revision = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
-        const head = (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
+      const packedHeadRefsCache = yield* Cache.make({
+        capacity: 64,
+        timeToLive: Duration.infinity,
+        lookup: (commonDir: string) =>
+          readPackedHeadRefs(commonDir).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          ),
+      });
+      const loadPackedHeadRefs = (commonDir: string) => Cache.get(packedHeadRefsCache, commonDir);
+      const resolveRevision = Effect.fn("ParallelEdits.revision")(function* (c: Checkout) {
+        const fastHead = yield* resolveWorktreeHeadFastPath(c, { loadPackedHeadRefs }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        const head =
+          fastHead?.commitSha ??
+          (yield* text(c.checkoutRoot, ["rev-parse", "--verify", "HEAD"]))?.trim();
         if (!head || !sha.test(head)) return null;
         const start =
           c.start ??
@@ -368,6 +387,24 @@ const make = Effect.gen(function* () {
         }
         return { start: null, head };
       });
+      const revisionInputs = new Map<string, Checkout>();
+      const revisionCache = yield* Cache.make({
+        capacity: 512,
+        timeToLive: Duration.infinity,
+        lookup: (key: string) => {
+          const checkout = revisionInputs.get(key);
+          if (!checkout) return Effect.succeed(null);
+          return resolveRevision(checkout);
+        },
+      });
+      const revision = (c: Checkout) =>
+        Effect.suspend(() => {
+          const key = [c.checkoutRoot, c.gitDir, c.commonDir, c.branch ?? "", c.start ?? ""].join(
+            "\0",
+          );
+          if (!revisionInputs.has(key)) revisionInputs.set(key, c);
+          return Cache.get(revisionCache, key);
+        });
       // Shares the enclosing ParallelEdits.list span while avoiding repeated full working-tree scans.
       const trackedChanges = Effect.fnUntraced(function* (
         cwd: string,
