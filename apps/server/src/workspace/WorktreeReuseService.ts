@@ -296,6 +296,10 @@ const make = Effect.gen(function* () {
 
   // Prevents concurrent launches from queuing on the same candidate path.
   const inFlightSourcePaths = new Set<string>();
+  // Tracks live in-process transfers between `tryAcquire` and `confirmTransfer`/`abortTransfer`
+  // so concurrent `ensurePathFreeOfTransfers` calls fail closed instead of rolling back or
+  // clearing an active launch's transfer out from under it.
+  const activeTransferIds = new Set<string>();
   // Defers untracked `.t3/setup-*` marker cleanup until durable binding is confirmed so
   // cancellations/rollbacks preserve the source checkout's original setup markers.
   const pendingSetupMarkerCleanups = new Map<
@@ -594,6 +598,8 @@ const make = Effect.gen(function* () {
       worktreeStartShaConfigKey(branch),
       `branch.${branch}.t3-merge-base`,
       `branch.${branch}.t3-merge-base-ref`,
+      `branch.${branch}.remote`,
+      `branch.${branch}.merge`,
     ] as const;
     for (const key of keys) {
       const ok = yield* git
@@ -1625,32 +1631,46 @@ const make = Effect.gen(function* () {
             withWorkspaceLeases(leasePaths, confirmTransferUnderLocks(row)),
           ),
         );
-      }).pipe(Effect.orElseSucceed(() => false)),
+      }).pipe(
+        Effect.orElseSucceed(() => false),
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeTransferIds.delete(transferId);
+          }),
+        ),
+      ),
     );
   });
 
   const abortTransfer: WorktreeReuseService["Service"]["abortTransfer"] = Effect.fn(
     "WorktreeReuseService.abortTransfer",
   )(function* (transferId) {
-    pendingSetupMarkerCleanups.delete(transferId);
-    const rows = yield* sql<TransferRow>`
-      SELECT
-        transfer_id, source_thread_id, target_thread_id, source_path, target_path,
-        source_branch, source_head_sha, target_branch, target_base_commit,
-        expected_common_dir, expected_git_dir,
-        expected_common_dir_identity_json, expected_git_dir_identity_json,
-        recovery_group_id, recovery_ref, stage
-      FROM worktree_reuse_transfers
-      WHERE transfer_id = ${transferId}
-      LIMIT 1
-    `.pipe(
-      NodeSqliteClient.readOnly,
-      Effect.orElseSucceed((): ReadonlyArray<TransferRow> => []),
-    );
-    const row = rows[0];
-    if (row === undefined) return;
-    yield* Effect.uninterruptible(
-      reconcileTransferRow(row, { allowBoundCheck: true }).pipe(Effect.ignore({ log: true })),
+    yield* Effect.ensuring(
+      Effect.gen(function* () {
+        pendingSetupMarkerCleanups.delete(transferId);
+        const rows = yield* sql<TransferRow>`
+          SELECT
+            transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+            source_branch, source_head_sha, target_branch, target_base_commit,
+            expected_common_dir, expected_git_dir,
+            expected_common_dir_identity_json, expected_git_dir_identity_json,
+            recovery_group_id, recovery_ref, stage
+          FROM worktree_reuse_transfers
+          WHERE transfer_id = ${transferId}
+          LIMIT 1
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.orElseSucceed((): ReadonlyArray<TransferRow> => []),
+        );
+        const row = rows[0];
+        if (row === undefined) return;
+        yield* Effect.uninterruptible(
+          reconcileTransferRow(row, { allowBoundCheck: true }).pipe(Effect.ignore({ log: true })),
+        );
+      }),
+      Effect.sync(() => {
+        activeTransferIds.delete(transferId);
+      }),
     );
   });
 
@@ -1669,6 +1689,7 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed((): ReadonlyArray<TransferRow> => []),
       );
       for (const row of rows) {
+        activeTransferIds.delete(row.transfer_id);
         yield* reconcileTransferRow(row, { allowBoundCheck: true }).pipe(
           Effect.ignore({ log: true }),
         );
@@ -1711,6 +1732,9 @@ const make = Effect.gen(function* () {
       if (initialOpt.value.length === 0) return true;
 
       for (const row of initialOpt.value) {
+        if (activeTransferIds.has(row.transfer_id)) {
+          return false;
+        }
         yield* reconcileTransferRow(row, { allowBoundCheck: true }).pipe(
           Effect.ignore({ log: true }),
         );
@@ -1747,6 +1771,116 @@ const make = Effect.gen(function* () {
       try: () => NodeFSP.rmdir(parent),
       catch: () => undefined,
     }).pipe(Effect.ignore);
+  });
+
+  const inspectWorkingTreeEligibility = Effect.fnUntraced(function* (
+    cwd: string,
+    options?: { readonly sourceHead?: string; readonly targetBaseCommit?: string },
+  ): Effect.fn.Return<
+    { readonly ok: true } | { readonly ok: false; readonly reason: "dirty" | "ignored_files" }
+  > {
+    // Check working tree cleanliness: allow only disposable tool-owned ignored entries,
+    // rejecting arbitrary ignored symlinks (e.g. `.env -> ../../prod.env`) and hidden tracked edits.
+    const statusResult = yield* git
+      .execute({
+        operation: "WorktreeReuseService.status",
+        cwd,
+        args: [
+          "--no-optional-locks",
+          "status",
+          "--porcelain",
+          "-z",
+          "--no-renames",
+          "--untracked-files=normal",
+          "--ignored",
+          "--ignore-submodules=none",
+        ],
+        appendTruncationMarker: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(statusResult) || statusResult.value.stdoutTruncated) {
+      return { ok: false, reason: "dirty" };
+    }
+    const entries = statusResult.value.stdout.split("\0").filter(Boolean);
+    let hasIgnoredEntries = false;
+    for (const entry of entries) {
+      if (entry.startsWith("!! ")) {
+        hasIgnoredEntries = true;
+        const relEntry = entry.slice(3);
+        const normalized = relEntry.replace(/\/+$/, "");
+        if (normalized === "") return { ok: false, reason: "ignored_files" };
+        const entryStat = yield* fs
+          .lstat(path.join(cwd, normalized))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (entryStat === null) return { ok: false, reason: "ignored_files" };
+        if (
+          entryStat.type === "SymbolicLink" &&
+          !DISPOSABLE_IGNORED_DIRECTORY_PATTERN.test(relEntry)
+        ) {
+          return { ok: false, reason: "ignored_files" };
+        }
+        const disposable = yield* isDisposableIgnoredEntry(cwd, relEntry).pipe(
+          Effect.orElseSucceed(() => false),
+        );
+        if (!disposable) {
+          return { ok: false, reason: "ignored_files" };
+        }
+        continue;
+      }
+      return { ok: false, reason: "dirty" };
+    }
+
+    // If retained ignored artifacts exist and `.gitignore` changed between commits, those files
+    // could become visible untracked content after checkout; reject reuse before touching disk.
+    if (
+      hasIgnoredEntries &&
+      options?.sourceHead !== undefined &&
+      options.targetBaseCommit !== undefined &&
+      options.sourceHead !== options.targetBaseCommit
+    ) {
+      const gitignoreDiff = yield* git
+        .execute({
+          operation: "WorktreeReuseService.checkGitignoreDiff",
+          cwd,
+          args: [
+            "diff",
+            "--name-only",
+            "-z",
+            options.sourceHead,
+            options.targetBaseCommit,
+            "--",
+            ".gitignore",
+            ":(glob)**/.gitignore",
+          ],
+          allowNonZeroExit: true,
+          appendTruncationMarker: true,
+          routine: true,
+        })
+        .pipe(Effect.option);
+      if (
+        Option.isNone(gitignoreDiff) ||
+        gitignoreDiff.value.exitCode !== 0 ||
+        gitignoreDiff.value.stdoutTruncated ||
+        gitignoreDiff.value.stdout.length > 0
+      ) {
+        return { ok: false, reason: "ignored_files" };
+      }
+    }
+
+    const hiddenChange = yield* hiddenTrackedChange(cwd).pipe(
+      Effect.orElseSucceed(() => "hidden tracked check failed"),
+    );
+    if (hiddenChange !== null) {
+      return { ok: false, reason: "dirty" };
+    }
+    // Reject even clean files carrying assume-unchanged / skip-worktree index flags because a
+    // same-commit branch switch preserves them and can hide subsequent edits by the new task.
+    const indexFlagged = yield* hasHiddenIndexFlags(cwd).pipe(Effect.orElseSucceed(() => true));
+    if (indexFlagged) {
+      return { ok: false, reason: "dirty" };
+    }
+    return { ok: true };
   });
 
   // Require source HEAD to be an ancestor of `targetBaseCommit` so commits pushed to an unmerged
@@ -2222,103 +2356,12 @@ const make = Effect.gen(function* () {
     const sourceHead = head.headSha;
     const sourceBranch = head.branch;
 
-    // Check working tree cleanliness: allow only disposable tool-owned ignored entries,
-    // rejecting arbitrary ignored symlinks (e.g. `.env -> ../../prod.env`) and hidden tracked edits.
-    const statusResult = yield* git
-      .execute({
-        operation: "WorktreeReuseService.status",
-        cwd: sourcePath,
-        args: [
-          "--no-optional-locks",
-          "status",
-          "--porcelain",
-          "-z",
-          "--no-renames",
-          "--untracked-files=normal",
-          "--ignored",
-          "--ignore-submodules=none",
-        ],
-        appendTruncationMarker: true,
-        routine: true,
-      })
-      .pipe(Effect.option);
-    if (Option.isNone(statusResult) || statusResult.value.stdoutTruncated) {
-      return { ok: false, reason: "dirty" };
-    }
-    const entries = statusResult.value.stdout.split("\0").filter(Boolean);
-    let hasIgnoredEntries = false;
-    for (const entry of entries) {
-      if (entry.startsWith("!! ")) {
-        hasIgnoredEntries = true;
-        const relEntry = entry.slice(3);
-        const normalized = relEntry.replace(/\/+$/, "");
-        if (normalized === "") return { ok: false, reason: "ignored_files" };
-        const entryStat = yield* fs
-          .lstat(path.join(sourcePath, normalized))
-          .pipe(Effect.orElseSucceed(() => null));
-        if (entryStat === null) return { ok: false, reason: "ignored_files" };
-        if (
-          entryStat.type === "SymbolicLink" &&
-          !DISPOSABLE_IGNORED_DIRECTORY_PATTERN.test(relEntry)
-        ) {
-          return { ok: false, reason: "ignored_files" };
-        }
-        const disposable = yield* isDisposableIgnoredEntry(sourcePath, relEntry).pipe(
-          Effect.orElseSucceed(() => false),
-        );
-        if (!disposable) {
-          return { ok: false, reason: "ignored_files" };
-        }
-        continue;
-      }
-      return { ok: false, reason: "dirty" };
-    }
-
-    // If retained ignored artifacts exist and `.gitignore` changed between commits, those files
-    // could become visible untracked content after checkout; reject reuse before touching disk.
-    if (hasIgnoredEntries && sourceHead !== targetBaseCommit) {
-      const gitignoreDiff = yield* git
-        .execute({
-          operation: "WorktreeReuseService.checkGitignoreDiff",
-          cwd: sourcePath,
-          args: [
-            "diff",
-            "--name-only",
-            "-z",
-            sourceHead,
-            targetBaseCommit,
-            "--",
-            ".gitignore",
-            ":(glob)**/.gitignore",
-          ],
-          allowNonZeroExit: true,
-          appendTruncationMarker: true,
-          routine: true,
-        })
-        .pipe(Effect.option);
-      if (
-        Option.isNone(gitignoreDiff) ||
-        gitignoreDiff.value.exitCode !== 0 ||
-        gitignoreDiff.value.stdoutTruncated ||
-        gitignoreDiff.value.stdout.length > 0
-      ) {
-        return { ok: false, reason: "ignored_files" };
-      }
-    }
-
-    const hiddenChange = yield* hiddenTrackedChange(sourcePath).pipe(
-      Effect.orElseSucceed(() => "hidden tracked check failed"),
-    );
-    if (hiddenChange !== null) {
-      return { ok: false, reason: "dirty" };
-    }
-    // Reject even clean files carrying assume-unchanged / skip-worktree index flags because a
-    // same-commit branch switch preserves them and can hide subsequent edits by the new task.
-    const indexFlagged = yield* hasHiddenIndexFlags(sourcePath).pipe(
-      Effect.orElseSucceed(() => true),
-    );
-    if (indexFlagged) {
-      return { ok: false, reason: "dirty" };
+    const treeEligibility = yield* inspectWorkingTreeEligibility(sourcePath, {
+      sourceHead,
+      targetBaseCommit,
+    });
+    if (!treeEligibility.ok) {
+      return treeEligibility;
     }
 
     const mergedIntoBase = yield* isSourceCommitMergedIntoBase(
@@ -2568,8 +2611,35 @@ const make = Effect.gen(function* () {
     readonly repositoryCwd: string;
     readonly branch: string;
     readonly startSha: string;
+    readonly startPoint?: string | undefined;
     readonly baseRefName?: string | undefined;
   }) {
+    const rawStartPoint = input.startPoint?.trim();
+    if (rawStartPoint) {
+      const startPoint = rawStartPoint === "-" ? "@{-1}" : rawStartPoint;
+      const startRef = yield* git
+        .execute({
+          operation: "WorktreeReuseService.resolveStartPoint",
+          cwd: input.repositoryCwd,
+          args: ["rev-parse", "--symbolic-full-name", startPoint],
+          allowNonZeroExit: true,
+          routine: true,
+        })
+        .pipe(
+          Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() : "")),
+          Effect.orElseSucceed(() => ""),
+        );
+      if (startRef.startsWith("refs/remotes/")) {
+        yield* git
+          .execute({
+            operation: "WorktreeReuseService.trackStartPoint",
+            cwd: input.repositoryCwd,
+            args: ["branch", `--set-upstream-to=${startRef}`, "--", input.branch],
+            writesSharedConfig: true,
+          })
+          .pipe(Effect.ignore({ log: true }));
+      }
+    }
     yield* git
       .writeConfigValue({
         cwd: input.repositoryCwd,
@@ -2995,6 +3065,7 @@ const make = Effect.gen(function* () {
                     if (!inserted) {
                       return { ok: false as const, reason: "lease_conflict" as const };
                     }
+                    activeTransferIds.add(transferId);
 
                     let completed = false;
                     const rollbackCurrentTransfer = reconcileTransferUnderLocks(transferRow, {
@@ -3054,6 +3125,13 @@ const make = Effect.gen(function* () {
                             ) {
                               return false;
                             }
+                            const preMoveTree = yield* inspectWorkingTreeEligibility(sourcePath, {
+                              sourceHead: transferRow.source_head_sha,
+                              targetBaseCommit,
+                            });
+                            if (!preMoveTree.ok) {
+                              return false;
+                            }
                             return yield* git
                               .execute({
                                 operation: "WorktreeReuseService.moveWorktree",
@@ -3108,6 +3186,16 @@ const make = Effect.gen(function* () {
                             ) {
                               return false;
                             }
+                            const preCheckoutTree = yield* inspectWorkingTreeEligibility(
+                              allocatedTargetPath,
+                              {
+                                sourceHead: transferRow.source_head_sha,
+                                targetBaseCommit,
+                              },
+                            );
+                            if (!preCheckoutTree.ok) {
+                              return false;
+                            }
                             const checkedOut = yield* restore(
                               git
                                 .execute({
@@ -3144,6 +3232,7 @@ const make = Effect.gen(function* () {
                               repositoryCwd: input.repositoryCwd,
                               branch: targetBranch,
                               startSha: targetBaseCommit,
+                              startPoint: input.targetBaseRef,
                               baseRefName: input.baseRefName,
                             });
                             return true;
@@ -3155,15 +3244,17 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      // Reverify branch, commit, cleanliness, and hidden index flags BEFORE handing
-                      // off so a zero-exit post-checkout hook cannot silently detach/switch HEAD,
-                      // leave dirty files, or hide tracked edits via assume-unchanged/skip-worktree.
+                      // Reverify branch, commit, cleanliness, ignored-file eligibility, and hidden
+                      // index flags BEFORE handing off so a post-checkout hook or concurrent write
+                      // cannot detach/switch HEAD or introduce private ignored files / hidden edits.
                       const verifiedCheckout = yield* readHeadBranchAndSha(allocatedTargetPath);
+                      const postCheckoutTree =
+                        yield* inspectWorkingTreeEligibility(allocatedTargetPath);
                       if (
                         verifiedCheckout === null ||
                         verifiedCheckout.branch !== targetBranch ||
                         verifiedCheckout.headSha !== targetBaseCommit ||
-                        !(yield* isWorkingTreeClean(allocatedTargetPath))
+                        !postCheckoutTree.ok
                       ) {
                         yield* rollbackCurrentTransfer;
                         return { ok: false as const, reason: "checkout_failed" as const };
@@ -3209,6 +3300,13 @@ const make = Effect.gen(function* () {
                       return { ok: true as const, acquisition };
                     }).pipe(
                       Effect.onInterrupt(() => (completed ? Effect.void : rollbackCurrentTransfer)),
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          if (!completed) {
+                            activeTransferIds.delete(transferId);
+                          }
+                        }),
+                      ),
                     );
                   }),
                 );

@@ -1284,6 +1284,18 @@ const make = Effect.gen(function* () {
         workspaceThread?.workspaceConfiguration === undefined
       ) {
         const existingWorktreePath = input.workspaceStrategy.worktreePath;
+        if (
+          Option.isSome(worktreeReuse) &&
+          !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(existingWorktreePath))
+        ) {
+          return yield* mapError(
+            input,
+            "provision-worktree",
+            threadId,
+          )(
+            `Cannot use the worktree at ${existingWorktreePath}; an unresolved worktree reuse transfer still references this path.`,
+          );
+        }
         const hasWorktreeMetadata = yield* fileSystem
           .exists(path.join(existingWorktreePath, ".git"))
           .pipe(Effect.orElseSucceed(() => true));

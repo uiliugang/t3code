@@ -1738,6 +1738,15 @@ describe("WorktreeReuseService", () => {
           assert.isFalse(yield* fs.exists(escapedOutside));
           assert.isTrue(acquiredConfirm!.worktreePath.startsWith(canonicalWorktreesDir));
           assert.notEqual(acquiredConfirm!.worktreePath, danglingTarget);
+          // While a transfer is still live in-process (before confirmTransfer/abortTransfer),
+          // concurrent `ensurePathFreeOfTransfers` must fail closed without rolling back or deleting it.
+          assert.isFalse(yield* reuse.ensurePathFreeOfTransfers(acquiredConfirm!.worktreePath));
+          assert.isTrue(yield* fs.exists(acquiredConfirm!.worktreePath));
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredConfirm!.transferId}`)
+              .length,
+            1,
+          );
           // Detaching HEAD before confirmation must be rejected without deleting markers or clearing journal,
           // including on crash recovery even when the target thread binding was already persisted.
           const replacedConfirmPath = acquiredConfirm!.worktreePath;
@@ -1861,6 +1870,55 @@ describe("WorktreeReuseService", () => {
               .length,
             0,
           );
+
+          // Reusing with an explicit remote base (`origin/main`) configures upstream tracking.
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["remote", "add", "origin", "https://example.invalid/confirm.git"],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["update-ref", "refs/remotes/origin/main", confirmBase],
+          });
+          const remoteWt = path.join(harness.worktreesDir, "confirm-guard-repo", "cand-remote");
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["worktree", "add", "-b", "t3/remote-old", remoteWt, confirmBase],
+          });
+          const canonicalRemoteWt = yield* fs.realPath(remoteWt);
+          const remoteOldThreadId = ThreadId.make("thread-remote-old");
+          yield* insertThreadProjection({
+            threadId: remoteOldThreadId,
+            projectId: confirmProjectId,
+            worktreePath: canonicalRemoteWt,
+            branch: "t3/remote-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: remoteOldThreadId,
+            origin: "bot-launch",
+            projectId: confirmProjectId,
+          });
+          const acquiredRemote = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-remote-new"),
+            projectId: confirmProjectId,
+            repositoryCwd: confirmRepo,
+            targetBaseRef: "origin/main",
+            baseRefName: "origin/main",
+            newBranch: "t3/remote-new",
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredRemote);
+          const upstream = (yield* git.execute({
+            operation: "test",
+            cwd: acquiredRemote!.worktreePath,
+            args: ["rev-parse", "--symbolic-full-name", "@{upstream}"],
+          })).stdout.trim();
+          assert.equal(upstream, "refs/remotes/origin/main");
+          assert.isTrue(yield* reuse.confirmTransfer(acquiredRemote!.transferId));
 
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
