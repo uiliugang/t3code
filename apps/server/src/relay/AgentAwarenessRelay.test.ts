@@ -3260,6 +3260,207 @@ describe("phone alert hold", () => {
       }),
   );
 
+  it.effect(
+    "resets the 5s confirmation deadline when a normal completed run replaces another without running",
+    () =>
+      Effect.gen(function* () {
+        const { show, pass, phases } = yield* atDesk();
+        yield* show(finished("run-1", yield* DateTime.now));
+        yield* pass("4 seconds");
+        yield* show(finished("run-2", yield* DateTime.now, { title: "Second" }));
+        // run-2 has only been completed for 1 second, so it must not confirm yet.
+        yield* pass("1 second");
+        yield* show(shell({ latestRunId: RunId.make("run-3"), title: "Third" }));
+        yield* pass("5 seconds");
+        yield* show(
+          finished("run-3", yield* DateTime.now, {
+            title: "Third",
+            latestRunQuiet: true,
+            settledOverride: "settled",
+          }),
+        );
+        for (const step of ["5 seconds", "5 minutes"] as const) {
+          yield* pass(step);
+        }
+        assert.deepEqual(phases(), ["running", "running", null]);
+      }),
+  );
+
+  it.effect.each([
+    { name: "without visit during run-2", visitedDuringRun2: false },
+    { name: "with visit during run-2", visitedDuringRun2: true },
+  ])(
+    "preserves held recovery context across restart while run-2 is running and then settles non-quiet ($name)",
+    ({ visitedDuringRun2 }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("30 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([
+          computer(yield* DateTime.now),
+        ]);
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        yield* Ref.set(
+          after.currentShell,
+          shell({ latestRunId: RunId.make("run-2"), title: "Next" }),
+        );
+        yield* after.relay.start();
+        yield* Queue.take(pulls);
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+
+        let visitedAt: DateTime.Utc | null = null;
+        if (visitedDuringRun2) {
+          yield* TestClock.adjust("4 seconds");
+          visitedAt = yield* DateTime.now;
+          yield* Ref.set(
+            after.currentShell,
+            shell({ latestRunId: RunId.make("run-2"), title: "Next", lastVisitedAt: visitedAt }),
+          );
+          yield* Queue.offer(events, visit(visitedAt));
+          yield* Queue.take(pulls);
+          yield* after.relay.drain;
+          yield* TestClock.adjust("3 seconds");
+        } else {
+          yield* TestClock.adjust("7 seconds");
+        }
+        const run2At = yield* DateTime.now;
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: "Next",
+            lastVisitedAt: visitedAt,
+            settledOverride: "settled",
+          }),
+        );
+        yield* after.relay.publishThread(THREAD_ID);
+        if (visitedDuringRun2) {
+          yield* TestClock.adjust("119 seconds");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running"],
+          );
+          yield* TestClock.adjust("1 second");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running", "completed"],
+          );
+          assert.equal(after.publications[1]?.state?.threadTitle, "Next");
+          assert.equal(
+            after.publications[1]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(run2At, { minutes: 2 })),
+          );
+        } else {
+          yield* TestClock.adjust("81 seconds");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running"],
+          );
+          yield* TestClock.adjust("1 second");
+          yield* after.relay.drain;
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["running", "completed"],
+          );
+          assert.equal(after.publications[1]?.state?.threadTitle, "Next");
+          assert.equal(
+            after.publications[1]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(run1At, { minutes: 2 })),
+          );
+        }
+        yield* TestClock.adjust("5 seconds");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed", null],
+        );
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
+  it.effect.each([
+    { name: "unread", read: false },
+    { name: "read", read: true },
+  ])("recovers a non-quiet settled successor seen first after restart ($name)", ({ read }) =>
+    Effect.gen(function* () {
+      const sharedSecrets = yield* makeSharedSecrets();
+      let run1At = yield* DateTime.now;
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* atDesk({ sharedSecrets });
+          run1At = yield* DateTime.now;
+          yield* before.show(finished("run-1", run1At));
+          yield* before.pass("30 seconds");
+          assert.deepEqual(before.phases(), ["running"]);
+        }),
+      );
+
+      yield* TestClock.adjust("8 seconds");
+      const run2At = yield* DateTime.now;
+      yield* TestClock.adjust("22 seconds");
+      const after = yield* makeTestRelay({ sharedSecrets });
+      yield* Ref.set(
+        after.currentShell,
+        finished("run-2", run2At, {
+          title: "Next",
+          updatedAt: run2At,
+          lastVisitedAt: read ? run2At : null,
+          settledOverride: "settled",
+        }),
+      );
+      yield* after.relay.start();
+      for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+        yield* TestClock.adjust(step);
+        yield* after.relay.drain;
+      }
+      assert.deepEqual(
+        after.publications.map((publication) => publication.state?.phase ?? null),
+        read ? [null] : ["completed", null],
+      );
+      if (!read) {
+        assert.equal(after.publications[0]?.state?.threadTitle, "Next");
+      }
+      const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+      if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+      const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+        threads: string[];
+        heldCompletions?: unknown[];
+      };
+      assert.deepStrictEqual(decoded.threads, []);
+      assert.isUndefined(decoded.heldCompletions);
+    }),
+  );
+
   it.effect.each([
     { case: "unread", mode: "unread" as const, waitBeforeStart: "30 seconds" as const },
     { case: "read", mode: "read" as const, waitBeforeStart: "30 seconds" as const },

@@ -1290,12 +1290,39 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       threadShell !== null &&
       threadShell.archivedAt === null &&
       (threadShell.latestRunQuiet === true || isHeartbeatPhase(snapshot.state?.phase));
+    const keepsPersistedForSettledSuccessor =
+      persistedHeld !== undefined &&
+      persistedHeld.read !== true &&
+      persistedHeld.state !== undefined &&
+      threadShell !== null &&
+      threadShell.archivedAt === null &&
+      threadShell.settledOverride === "settled" &&
+      threadShell.latestRunQuiet !== true;
     if (
       persistedHeld !== undefined &&
       persistedHeld.runId !== latestRunId &&
-      !keepsPersistedForQuietFollowUp
+      !keepsPersistedForQuietFollowUp &&
+      !keepsPersistedForSettledSuccessor
     ) {
       yield* setPersistedHeldCompletion(threadId, null);
+    }
+    if (
+      keepsPersistedForQuietFollowUp &&
+      isHeartbeatPhase(snapshot.state?.phase) &&
+      !heldCompletions.has(threadId) &&
+      Option.isSome(thread) &&
+      persistedHeld.runId !== latestRunId &&
+      persistedHeld.state !== undefined
+    ) {
+      heldCompletions.set(threadId, {
+        runId: persistedHeld.runId,
+        projectId: persistedHeld.projectId ?? thread.value.projectId,
+        state: persistedHeld.state,
+        resultAtMs: persistedHeld.resultAtMs,
+        restarted: true,
+        confirmed: true,
+        dueMs: persistedHeld.resultAtMs + PHONE_ALERT_HOLD_MS,
+      });
     }
     // A timer or queued event can be the first to observe a switch. It cannot
     // remove a row the new publisher has never created.
@@ -1386,6 +1413,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         Option.isSome(thread) &&
         held?.runId !== latestRunId
       ) {
+        const previousHeld = held;
         held = holdCompletion(
           thread.value,
           snapshot.projectId,
@@ -1396,6 +1424,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           persisted?.runId === latestRunId && persisted.state !== undefined,
         );
         heldCompletions.set(threadId, held);
+        if (previousHeld !== undefined) publishConfirmDeadlines.delete(threadId);
       } else if (
         snapshot.state === null &&
         held === undefined &&
@@ -1408,6 +1437,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         const quietFollowUp =
           persisted.runId !== latestRunId &&
           thread.value.latestRunQuiet === true &&
+          persisted.state !== undefined;
+        const nonQuietSettledSuccessor =
+          persisted.runId !== latestRunId &&
+          thread.value.latestRunQuiet !== true &&
+          thread.value.settledOverride === "settled" &&
           persisted.state !== undefined;
         if (sameRunSettled || quietFollowUp) {
           if (
@@ -1453,6 +1487,34 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
               dueMs: null,
             };
             heldCompletions.set(threadId, held);
+          }
+        } else if (nonQuietSettledSuccessor) {
+          const unsettled = resolveAgentAwarenessRelayPublishSnapshot({
+            environmentId,
+            thread: Option.some({ ...thread.value, settledOverride: null }),
+            project,
+            pendingSubagentRequest: null,
+          });
+          if (unsettled.state?.phase === "completed") {
+            const previous: HeldCompletion = {
+              runId: persisted.runId,
+              projectId: persisted.projectId ?? thread.value.projectId,
+              state: persisted.state,
+              resultAtMs: persisted.resultAtMs,
+              restarted: true,
+              confirmed: true,
+              dueMs: persisted.resultAtMs + PHONE_ALERT_HOLD_MS,
+            };
+            held = holdCompletion(
+              thread.value,
+              unsettled.projectId,
+              unsettled.state,
+              previous,
+              nowMs,
+            );
+            heldCompletions.set(threadId, held);
+          } else {
+            yield* setPersistedHeldCompletion(threadId, null);
           }
         }
       }
@@ -1723,6 +1785,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         : DateTime.toEpochMillis(thread.latestRunCompletedAt);
     const fromBackground = backgroundRuns.get(thread.id) === thread.latestRunId;
     const restarted = !fromBackground && completedAtMs <= startedAt;
+    const previousDueMs = previous?.holdUntilMs ?? (previous?.confirmed ? previous.dueMs : null);
     return {
       runId: thread.latestRunId,
       projectId,
@@ -1735,9 +1798,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       restarted,
       confirmed: persistedConfirmed,
       dueMs:
-        previous?.holdUntilMs === undefined || resultReadSince(thread, previous.resultAtMs)
+        previous === undefined ||
+        previousDueMs === null ||
+        resultReadSince(thread, previous.resultAtMs)
           ? null
-          : previous.holdUntilMs,
+          : previousDueMs,
     };
   };
 
