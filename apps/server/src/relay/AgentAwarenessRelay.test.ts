@@ -5910,4 +5910,251 @@ describe("phone alert hold", () => {
         assert.equal(recoveredCard?.updatedAt, originalUpdatedAt);
       }),
   );
+
+  it.effect(
+    "does not resurrect a cleared completed card after hourly official compatibility probe legacy null returns 503",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.makeUnsafe(NOW).epochMilliseconds);
+        let probeNullFailed = false;
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          relayUrl: "https://relay.t3.codes/",
+          holdPhoneAlerts: false,
+          respond: (_attempt, url) => {
+            if (url.endsWith("/wake")) {
+              return new Response(null, { status: 404 });
+            }
+            const wakeCount = publications.filter((p) => p.protocol === "wake").length;
+            if (wakeCount >= 2 && !probeNullFailed) {
+              probeNullFailed = true;
+              return new Response("unavailable", { status: 503 });
+            }
+            return Response.json({ ok: true, deliveries: [] });
+          },
+        });
+
+        // Initial wake 404 enters the 1-hour official compatibility cooldown.
+        yield* Ref.set(currentShell, shell({ latestRunId: RunId.make("run-1") }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => ({ protocol: p.protocol, phase: p.state?.phase ?? null })),
+          [
+            { protocol: "wake", phase: "running" },
+            { protocol: "legacy", phase: "running" },
+          ],
+        );
+
+        // At minute 59, complete run-1 and publish completed via legacy.
+        yield* TestClock.adjust("59 minutes");
+        const run1At = yield* DateTime.now;
+        yield* Ref.set(currentShell, finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.at(-1)?.protocol, "legacy");
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+
+        // Settle the thread and clear the card via legacy null.
+        const settledAt = yield* DateTime.now;
+        yield* Ref.set(
+          currentShell,
+          finished("run-1", run1At, {
+            settledOverride: "settled",
+            settledAt,
+            lastVisitedAt: null,
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.at(-1)?.protocol, "legacy");
+        assert.equal(publications.at(-1)?.state, null);
+
+        // Unsettle and rename: must keep local activity empty without resurrecting the card.
+        yield* Ref.set(
+          currentShell,
+          finished("run-1", run1At, {
+            title: "Renamed after clear",
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(yield* relay.readActivity(), []);
+
+        const countBeforeProbe = publications.length;
+        // Advance to minute 60 to trigger the hourly probe: wake 404 -> legacy null 503 -> retry 200.
+        yield* TestClock.adjust("50 seconds");
+        yield* relay.drain;
+        assert.isTrue(probeNullFailed);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        const afterProbe = publications.slice(countBeforeProbe);
+        assert.deepEqual(
+          afterProbe.filter((p) => p.state?.phase === "completed"),
+          [],
+        );
+        assert.isAtLeast(
+          afterProbe.filter((p) => p.protocol === "legacy" && p.state === null).length,
+          2,
+        );
+        assert.deepEqual(yield* relay.readActivity(), []);
+      }),
+  );
+
+  it.effect.each([
+    { label: "first attempt succeeds", failApprovalOnce: false },
+    { label: "approval fails with 503 then succeeds on retry", failApprovalOnce: true },
+  ])(
+    "recovers completed card immediately without rewriting updatedAt after same-run subagent approval ($label) with holdPhoneAlerts enabled",
+    ({ failApprovalOnce }) =>
+      Effect.gen(function* () {
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([]);
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ latestRunId: RunId.make("run-1") })],
+            [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications, secrets } = yield* makeTestRelay({
+          holdPhoneAlerts: true,
+          leases,
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+          respond: (attempt) =>
+            failApprovalOnce && attempt === 3
+              ? new Response("unavailable", { status: 503 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("1 second");
+        const run1At = yield* DateTime.now;
+        yield* setShell(finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((publication) => publication.state?.phase ?? null),
+          ["running", "completed"],
+        );
+        const originalUpdatedAt = (yield* relay.readActivity())[0]!.updatedAt;
+
+        // Computer becomes active, then same run enters subagent approval which succeeds (directly or on retry).
+        yield* TestClock.adjust("2 seconds");
+        yield* Ref.set(leases, [computer(yield* DateTime.now)]);
+        yield* setShell(waitingChild());
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        if (failApprovalOnce) {
+          yield* TestClock.adjust("5 seconds");
+          yield* relay.drain;
+        }
+        assert.equal((yield* relay.readActivity())[0]?.phase, "waiting_for_approval");
+        const approvalPublications = publications.length;
+
+        // Approval clears; parent returns to the same completed run-1 with a newer updatedAt.
+        const recoveredAt = yield* DateTime.now;
+        yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
+        yield* setShell(finished("run-1", run1At, { updatedAt: recoveredAt }));
+        assert.notEqual(DateTime.formatIso(recoveredAt), originalUpdatedAt);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAbove(publications.length, approvalPublications);
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(publications.at(-1)?.state?.updatedAt, originalUpdatedAt);
+        const recoveredCard = (yield* relay.readActivity())[0];
+        assert.equal(recoveredCard?.phase, "completed");
+        assert.equal(recoveredCard?.updatedAt, originalUpdatedAt);
+
+        const saved = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isSome(saved)) {
+          const decoded = JSON.parse(new TextDecoder().decode(saved.value)) as {
+            heldCompletions?: ReadonlyArray<unknown>;
+          };
+          assert.isEmpty(decoded.heldCompletions ?? []);
+        }
+      }),
+  );
+
+  it.effect(
+    "recovers official compatibility completed card immediately after same-run background running 503 then retry success with holdPhoneAlerts enabled",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.makeUnsafe(NOW).epochMilliseconds);
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([]);
+        const { relay, currentShell, publications, secrets } = yield* makeTestRelay({
+          relayUrl: "https://relay.t3.codes/",
+          holdPhoneAlerts: true,
+          leases,
+          respond: (attempt, url) =>
+            url.endsWith("/wake")
+              ? new Response(null, { status: 404 })
+              : attempt === 4
+                ? new Response("unavailable", { status: 503 })
+                : Response.json({ ok: true, deliveries: [] }),
+        });
+
+        yield* Ref.set(currentShell, shell({ latestRunId: RunId.make("run-1") }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => p.protocol),
+          ["wake", "legacy"],
+        );
+        yield* TestClock.adjust("1 second");
+        const run1At = yield* DateTime.now;
+        yield* Ref.set(currentShell, finished("run-1", run1At));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.deepEqual(
+          publications.map((p) => ({ protocol: p.protocol, phase: p.state?.phase ?? null })),
+          [
+            { protocol: "wake", phase: "running" },
+            { protocol: "legacy", phase: "running" },
+            { protocol: "legacy", phase: "completed" },
+          ],
+        );
+        const originalUpdatedAt = (yield* relay.readActivity())[0]!.updatedAt;
+
+        // Computer becomes active, then same-run background running hits 503 and succeeds on retry.
+        yield* TestClock.adjust("2 seconds");
+        yield* Ref.set(leases, [computer(yield* DateTime.now)]);
+        yield* Ref.set(currentShell, finished("run-1", run1At, inBackground));
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal((yield* relay.readActivity())[0]?.phase, "running");
+        const runningPublications = publications.length;
+
+        // Background task finishes; parent returns to completed run-1 with a newer updatedAt.
+        const recoveredAt = yield* DateTime.now;
+        yield* Ref.set(currentShell, finished("run-1", run1At, { updatedAt: recoveredAt }));
+        assert.notEqual(DateTime.formatIso(recoveredAt), originalUpdatedAt);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+
+        assert.isAbove(publications.length, runningPublications);
+        assert.equal(publications.at(-1)?.protocol, "legacy");
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(publications.at(-1)?.state?.updatedAt, originalUpdatedAt);
+        const recoveredCard = (yield* relay.readActivity())[0];
+        assert.equal(recoveredCard?.phase, "completed");
+        assert.equal(recoveredCard?.updatedAt, originalUpdatedAt);
+
+        const saved = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isSome(saved)) {
+          const decoded = JSON.parse(new TextDecoder().decode(saved.value)) as {
+            heldCompletions?: ReadonlyArray<unknown>;
+          };
+          assert.isEmpty(decoded.heldCompletions ?? []);
+        }
+      }),
+  );
 });
