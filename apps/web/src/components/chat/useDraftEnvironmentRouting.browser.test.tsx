@@ -1395,6 +1395,178 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       expect(observedEnvs2).toEqual([b]);
     }
     unsubscribe2();
+
+    // Case 4 (3-machine repository group): A opens /mono/foo, B opens /mono/bar, C opens both
+    // /mono/foo and /mono/bar. Switching A -> B changes C's matched project (Cfoo -> Cbar), which
+    // must NOT wipe A's observed missing-skill cache or trigger A <-> B oscillation.
+    const c = EnvironmentId.make("machine-c");
+    const repoIdentity = (subdir: string) => ({
+      canonicalKey: "github.com/acme/mono",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/mono.git",
+      },
+      subdirectory: subdir,
+    });
+    const projAFoo: EnvironmentProject = {
+      environmentId: a,
+      id: ProjectId.make("proj-a-foo"),
+      title: "mono/foo",
+      workspaceRoot: "/a/mono/foo",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("foo"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const projBBar: EnvironmentProject = {
+      environmentId: b,
+      id: ProjectId.make("proj-b-bar"),
+      title: "mono/bar",
+      workspaceRoot: "/b/mono/bar",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("bar"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const projCFoo: EnvironmentProject = {
+      environmentId: c,
+      id: ProjectId.make("proj-c-foo"),
+      title: "mono/foo",
+      workspaceRoot: "/c/mono/foo",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("foo"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const projCBar: EnvironmentProject = {
+      environmentId: c,
+      id: ProjectId.make("proj-c-bar"),
+      title: "mono/bar",
+      workspaceRoot: "/c/mono/bar",
+      defaultModelSelection: null,
+      repositoryIdentity: repoIdentity("bar"),
+      scripts: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    };
+    const providerBBarSkill = makeProvider([], { cwd: "/b/mono/bar", skills: ["special-s"] });
+    const providerCNoSkill = makeProvider([]);
+    const envA3 = makeEnvPresentation(a, scratchRootA, providerANoSkill);
+    const envB3 = makeEnvPresentation(b, scratchRootB, providerBBarSkill);
+    const envC3 = makeEnvPresentation(c, "/tmp/scratch-c", providerCNoSkill);
+    resources.projects = [projAFoo, projBBar, projCFoo, projCBar];
+    resources.environments = new Map([
+      [a, envA3],
+      [b, envB3],
+      [c, envC3],
+    ]);
+    resources.agentTestEnvironments = [envA3, envB3, envC3];
+    resources.agentTestProvidersByEnv = new Map([
+      [a, [providerANoSkill]],
+      [b, [providerBBarSkill]],
+      [c, [providerCNoSkill]],
+    ]);
+    store.clearDraftThread(draftId);
+    store.setProjectDraftThreadId(scopeProjectRef(a, projAFoo.id), draftId, {
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: a,
+      envMode: "worktree",
+      startFromOrigin: true,
+    });
+    store.setDraftAgentRef(scopeThreadRef(a, store.getDraftSession(draftId)!.threadId), {
+      ownerEnvironmentId: a,
+      agentId,
+    });
+
+    function ThreeMachineRepoHarness(props: { readonly tick: number }) {
+      const draftThread = useComposerDraftStore((s) => s.getDraftSession(draftId));
+      const currentEnvId = draftThread?.environmentId ?? a;
+      const activeProject = currentEnvId === b ? projBBar : projAFoo;
+      const agentRoute = useDraftAgentRoute({
+        environmentId: currentEnvId,
+        draftId,
+        draftThread,
+        activeProject,
+        activeProjectIsScratch: false,
+        composerHasAttachments: false,
+        crossMachineRoutingAllowed: true,
+      });
+      const logicalEnvs = [
+        {
+          environmentId: a,
+          projectId: projAFoo.id,
+          label: a,
+          isPrimary: true,
+          machine: "desktop" as const,
+        },
+        {
+          environmentId: b,
+          projectId: projBBar.id,
+          label: b,
+          isPrimary: false,
+          machine: "desktop" as const,
+        },
+        {
+          environmentId: c,
+          projectId: currentEnvId === b ? projCBar.id : projCFoo.id,
+          label: c,
+          isPrimary: false,
+          machine: "desktop" as const,
+        },
+      ];
+      useDraftEnvironmentRouting({
+        ...input,
+        activeProjectKey: `${currentEnvId}:${activeProject.workspaceRoot}`,
+        activeProjectIsScratch: false,
+        automaticEnvironment: false,
+        agentRoutingAllowed: true,
+        agentTargetEnvironmentId: agentRoute.resolvedEnvironmentId,
+        composerHasAttachments: false,
+        draftId,
+        draftThread,
+        envLocked: false,
+        environmentById: resources.environments,
+        logicalProjectEnvironments: logicalEnvs,
+        providersByEnvironment: resources.agentTestProvidersByEnv ?? new Map(),
+        activeProviderInstanceId: codex,
+        selectedProvider: ProviderDriverKind.make("codex"),
+      });
+      return (
+        <div
+          data-testid="three-machine-state"
+          data-tick={props.tick}
+          data-env={currentEnvId}
+          data-resolved={agentRoute.resolvedEnvironmentId ?? "none"}
+          data-blocked={agentRoute.blockedText ? "yes" : "no"}
+        />
+      );
+    }
+
+    const observedEnvs3: EnvironmentId[] = [];
+    const unsubscribe3 = useComposerDraftStore.subscribe((state) => {
+      const env = state.getDraftSession(draftId)?.environmentId;
+      if (env && observedEnvs3.at(-1) !== env) observedEnvs3.push(env);
+    });
+    {
+      await using screen3 = await render(<ThreeMachineRepoHarness tick={20} />);
+      await expect
+        .poll(() => screen3.getByTestId("three-machine-state").element().getAttribute("data-env"))
+        .toBe(b);
+      await screen3.rerender(<ThreeMachineRepoHarness tick={21} />);
+      expect(screen3.getByTestId("three-machine-state").element().getAttribute("data-env")).toBe(b);
+      expect(
+        screen3.getByTestId("three-machine-state").element().getAttribute("data-resolved"),
+      ).toBe(b);
+      expect(
+        screen3.getByTestId("three-machine-state").element().getAttribute("data-blocked"),
+      ).toBe("no");
+      expect(observedEnvs3).toEqual([b]);
+    }
+    unsubscribe3();
   } finally {
     resources.agentTestEnvironments = null;
     resources.agentTestProvidersByEnv = null;

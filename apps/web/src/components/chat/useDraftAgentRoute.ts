@@ -426,15 +426,11 @@ export function useDraftAgentRoute(input: {
   const agentSnapshotForScope = agentEntry
     ? buildAgentSnapshotFromAgent(agentEntry.ref, agentEntry.agent)
     : null;
-  const logicalProjectScopeKey = activeProjectIsScratch
-    ? "scratch"
-    : logicalProjectEnvironments
-        .map((option) => `${option.environmentId}:${option.projectId ?? ""}`)
-        .sort()
-        .join(",");
+  // Keep scope invariant across machines in the same logical project (even if a third machine's
+  // matched subdirectory changes); per-environment project/cwd changes invalidate via versionKey.
   const observedScopeKey =
     draftThread && agentEntry && agentSnapshotForScope
-      ? `${draftId ?? ""}\0${agentEntry.ref.ownerEnvironmentId}\0${agentEntry.ref.agentId}\0${agentSnapshotForScope.revision}\0${logicalProjectScopeKey}`
+      ? `${draftId ?? ""}\0${agentEntry.ref.ownerEnvironmentId}\0${agentEntry.ref.agentId}\0${agentSnapshotForScope.revision}\0${activeProjectIsScratch ? "scratch" : "project"}`
       : "";
   const [observedSkillsCache, setObservedSkillsCache] = useState<ObservedDraftSkillsCache>(() => ({
     scopeKey: observedScopeKey,
