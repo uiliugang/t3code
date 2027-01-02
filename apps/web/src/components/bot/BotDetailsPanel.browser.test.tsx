@@ -158,7 +158,14 @@ function setupState(settings: Record<string, unknown>) {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   state.settings = settings;
   state.configs = new Map([
-    [ENV, { settings, environment: { capabilities: { commandOutputStreaming: false } } }],
+    [
+      ENV,
+      {
+        settings,
+        workItems: true,
+        environment: { capabilities: { commandOutputStreaming: false } },
+      },
+    ],
   ]);
   state.threads = [shell("alpha", { title: "Alpha" })];
   state.projects = [];
@@ -210,11 +217,11 @@ it("renders Bot details items independently of regular thread details items", as
   // The Bot card shows its own sections even though the regular details card hides all three.
   await expect.element(page.getByTestId("bot-lineage")).toBeVisible();
   await expect.element(page.getByTestId("bot-machine-load")).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Supervised threads" })).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Inbox & work items" })).toBeVisible();
-  await expect.element(page.getByRole("region", { name: "Memory" })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: /Supervised threads/ })).toBeVisible();
+  await expect.element(page.getByRole("region", { name: /Todos & deliveries/ })).toBeVisible();
+  expect(page.getByRole("region", { name: "Memory" }).query()).toBeNull();
   expect(page.getByRole("region", { name: "Standing instructions" }).query()).toBeNull();
-  await expect.element(page.getByRole("button", { name: /Customize/ })).toBeVisible();
+  expect(page.getByRole("button", { name: /Choose what to show/ }).query()).toBeNull();
 
   const card = document.querySelector("[data-thread-details-card]");
   await act(async () => {
@@ -224,21 +231,21 @@ it("renders Bot details items independently of regular thread details items", as
   });
 
   for (const name of [
-    "Standing instructions",
-    "Inbox & work items",
     "Supervised threads",
-    "Lineage",
-    "Memory",
+    "Todos & deliveries",
+    "Subagents & lineage",
+    "Automations",
     "Agent tasks",
-    "Machine load",
+    "Context & machine load",
   ]) {
     await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
   }
   await expect.element(page.getByRole("menuitem", { name: "Reset to default" })).toBeVisible();
-  expect(page.getByRole("menuitemcheckbox", { name: "Automations" }).query()).toBeNull();
+  expect(page.getByRole("menuitemcheckbox", { name: "Memory" }).query()).toBeNull();
+  expect(page.getByRole("menuitemcheckbox", { name: "Standing instructions" }).query()).toBeNull();
 });
 
-it("offers Customize when every Bot item is hidden and restores one", async () => {
+it("offers Choose what to show when every Bot item is hidden and restores one", async () => {
   setupState({
     ...DEFAULT_SERVER_SETTINGS,
     botEnabled: true,
@@ -246,11 +253,10 @@ it("offers Customize when every Bot item is hidden and restores one", async () =
   });
   setClientSettings({
     botDetailsItems: {
-      instructions: false,
       inbox: false,
       supervisedThreads: false,
       lineage: false,
-      memory: false,
+      automations: false,
       tasks: false,
       machineLoad: false,
     },
@@ -258,11 +264,11 @@ it("offers Customize when every Bot item is hidden and restores one", async () =
 
   await using _screen = await renderBotDetailsPanel();
 
-  const choose = page.getByRole("button", { name: "Customize" });
+  const choose = page.getByRole("button", { name: "Choose what to show" });
   await expect.element(choose).toBeVisible();
   await choose.click();
 
-  const lineage = page.getByRole("menuitemcheckbox", { name: "Lineage" });
+  const lineage = page.getByRole("menuitemcheckbox", { name: "Subagents & lineage" });
   await expect.element(lineage).not.toBeChecked();
   await lineage.click();
 
@@ -365,10 +371,8 @@ it("merges Bot self-check and the Watchdog entry into the supervised threads sec
   await expect.element(section).toBeVisible();
   // No separate Watchdog section survives the merge.
   expect(page.getByRole("region", { name: "Watchdog" }).query()).toBeNull();
-  await expect.element(section.getByText("Bot", { exact: true })).toBeVisible();
-  await expect.element(section.getByRole("button", { name: /Bot Healthy/ })).toBeVisible();
 
-  const watchdogButton = section.getByRole("button", { name: "Watchdog" });
+  const watchdogButton = section.getByRole("button", { name: "Healthy" });
   await expect.element(watchdogButton).toBeVisible();
   await watchdogButton.click();
   expect(state.navigate).toHaveBeenCalledWith({

@@ -5,32 +5,27 @@ import { msg } from "gt-react";
 // Ids are stored in client settings, so never rename one.
 export const BOT_DETAILS_ITEMS = [
   {
-    id: "inbox",
-    label: msg({
-      context: "bot details item: pending decisions, updates and work items",
-    })`Inbox & work items`,
-    defaultVisible: true,
-  },
-  {
     id: "supervisedThreads",
     label: msg({ context: "bot details item: threads supervised by Bot" })`Supervised threads`,
     defaultVisible: true,
   },
   {
-    id: "memory",
-    label: msg({ context: "bot details item: persistent MEMORY.md notes" })`Memory`,
+    id: "inbox",
+    label: msg({
+      context: "bot details item: todos and active deliveries",
+    })`Todos & deliveries`,
     defaultVisible: true,
   },
   {
-    id: "instructions",
+    id: "lineage",
     label: msg({
-      context: "bot details item: standing instructions and policy",
-    })`Standing instructions`,
+      context: "bot details item: subagents and derived threads",
+    })`Subagents & lineage`,
     defaultVisible: false,
   },
   {
-    id: "lineage",
-    label: msg({ context: "thread details item: parent and child agents" })`Lineage`,
+    id: "automations",
+    label: msg("Automations"),
     defaultVisible: false,
   },
   {
@@ -40,7 +35,9 @@ export const BOT_DETAILS_ITEMS = [
   },
   {
     id: "machineLoad",
-    label: msg({ context: "thread details item: CPU, memory and disk use" })`Machine load`,
+    label: msg({
+      context: "bot details item: context window and host resource usage",
+    })`Context & machine load`,
     defaultVisible: false,
   },
 ] as const;

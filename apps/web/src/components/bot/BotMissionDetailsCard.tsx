@@ -1,62 +1,25 @@
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import type { ComponentProps, RefObject } from "react";
+import { useState, type ComponentProps, type RefObject } from "react";
 
-import { useClientSettings } from "../../hooks/useSettings";
+import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsCard } from "../chat/ThreadDetailsCard";
 import { THREAD_DETAILS_CARD_GAP } from "../chat/threadDetailsCardLayout";
 import { Popover, PopoverCreateHandle, PopoverPopup } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
-import { resolveBotDetailsVisibility } from "./botDetailsItems";
-import { BotMemoryInstructionsPanel, type BotMemoryTab } from "./BotMemoryInstructionsPanel";
-import { BotWatchingPanel, type BotWatchingRuntime } from "./BotWatchingPanel";
-
-export type BotMissionDetailsView = "mission" | "memory";
+import {
+  BotDetailsContextMenu,
+  BotDetailsPanel,
+  BotDetailsPanelBody,
+  shouldOpenBotDetailsContextMenu,
+} from "./BotDetailsPanel";
+import type { BotPanelBackgroundWork } from "./BotSupervisedThreadsPanel";
+import type { BotWatchingRuntime } from "./BotWatchingPanel";
 
 export interface BotMissionDetailsState {
   readonly runtime: BotWatchingRuntime;
-  readonly view: BotMissionDetailsView;
-  readonly memoryTab: BotMemoryTab;
-  readonly onViewChange: (view: BotMissionDetailsView) => void;
-  readonly onMemoryTabChange: (tab: BotMemoryTab) => void;
   readonly onOpenWatchdog?: (() => void) | undefined;
-}
-
-function BotMissionDetailsBody({
-  environmentId,
-  details,
-  onHandoffStarted,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly details: BotMissionDetailsState;
-  readonly onHandoffStarted?: (() => void) | undefined;
-}) {
-  const visible = useClientSettings(resolveBotDetailsVisibility);
-  const showMemory = visible.memory;
-  const showInstructions = visible.instructions;
-  const showMemoryEntry = showMemory || showInstructions;
-
-  if (details.view === "memory" && showMemoryEntry) {
-    return (
-      <BotMemoryInstructionsPanel
-        environmentId={environmentId}
-        activeTab={details.memoryTab}
-        onTabChange={details.onMemoryTabChange}
-        onBack={() => details.onViewChange("mission")}
-        showMemory={showMemory}
-        showInstructions={showInstructions}
-      />
-    );
-  }
-
-  return (
-    <BotWatchingPanel
-      environmentId={environmentId}
-      {...details.runtime}
-      onOpenWatchdog={details.onOpenWatchdog ?? (() => {})}
-      onHandoffStarted={onHandoffStarted}
-    />
-  );
 }
 
 interface BotMissionDetailsCardProps extends Pick<
@@ -66,45 +29,44 @@ interface BotMissionDetailsCardProps extends Pick<
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly details: BotMissionDetailsState;
+  readonly taskList?: TaskListPlan | null | undefined;
+  readonly backgroundWork?: BotPanelBackgroundWork | null | undefined;
+  readonly contextWindow?: ContextWindowSnapshot | null | undefined;
   readonly onHandoffStarted?: (() => void) | undefined;
 }
 
-/** Slim `/bot` Watching rail and Memory/Instructions inspector. */
+/** Unified `/bot` chat details card driven by `botDetailsItems` and `botDetailsOrder`. */
 export function BotMissionDetailsCard({
   environmentId,
   threadId,
   anchor,
   handle,
   details,
+  taskList = null,
+  backgroundWork = null,
+  contextWindow = null,
   onHandoffStarted,
 }: BotMissionDetailsCardProps) {
-  const visible = useClientSettings(resolveBotDetailsVisibility);
-  const effectiveView =
-    details.view === "memory" && !visible.memory && !visible.instructions
-      ? "mission"
-      : details.view;
-
   return (
-    <ThreadDetailsCard
-      threadRef={{ environmentId, threadId }}
+    <BotDetailsPanel
+      environmentId={environmentId}
+      threadId={threadId}
       anchor={anchor}
       handle={handle}
-      contentKey={`bot-watching:${effectiveView}:${details.memoryTab}`}
-    >
-      {() => (
-        <BotMissionDetailsBody
-          environmentId={environmentId}
-          details={details}
-          onHandoffStarted={onHandoffStarted}
-        />
-      )}
-    </ThreadDetailsCard>
+      taskList={taskList}
+      backgroundWork={backgroundWork}
+      contextWindow={contextWindow}
+      runtime={details.runtime}
+      onOpenWatchdog={details.onOpenWatchdog}
+      onHandoffStarted={onHandoffStarted}
+    />
   );
 }
 
 /** Fallback details popover on `/bot` while the Bot chat is popped out or not yet mounted. */
 export function BotMissionFallbackPopover({
   environmentId,
+  threadId = null,
   anchor,
   handle,
   open,
@@ -113,6 +75,7 @@ export function BotMissionFallbackPopover({
   onHandoffStarted,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null | undefined;
   readonly anchor: RefObject<Element | null>;
   readonly handle?: ReturnType<typeof PopoverCreateHandle> | undefined;
   readonly open: boolean;
@@ -121,11 +84,25 @@ export function BotMissionFallbackPopover({
   readonly onHandoffStarted?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
+
   return (
     <Popover
       handle={handle}
       open={open}
       onOpenChange={(nextOpen, eventDetails) => {
+        if (
+          !nextOpen &&
+          eventDetails.reason === "escape-key" &&
+          eventDetails.event.target instanceof Element &&
+          eventDetails.event.target.closest(
+            "[aria-roledescription='sortable'][aria-pressed='true']",
+          )
+        ) {
+          eventDetails.cancel();
+          eventDetails.allowPropagation();
+          return;
+        }
         const target =
           eventDetails.reason === "focus-out"
             ? (eventDetails.event as FocusEvent).relatedTarget
@@ -159,15 +136,28 @@ export function BotMissionFallbackPopover({
           <div
             className="grid max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border/80 bg-popover/96 text-popover-foreground shadow-lg shadow-black/20 dark:shadow-xl dark:shadow-black/55"
             data-thread-details-card
+            onContextMenu={(event) => {
+              if (!shouldOpenBotDetailsContextMenu(event)) return;
+              event.preventDefault();
+              setMenuPosition({ x: event.clientX, y: event.clientY });
+            }}
           >
             <ScrollArea scrollFade className="min-h-0">
-              <BotMissionDetailsBody
+              <BotDetailsPanelBody
                 environmentId={environmentId}
-                details={details}
+                threadId={threadId}
+                density="full"
+                runtime={details.runtime}
+                onOpenWatchdog={details.onOpenWatchdog}
                 onHandoffStarted={onHandoffStarted}
+                onOpenCustomizeMenu={setMenuPosition}
               />
             </ScrollArea>
           </div>
+          <BotDetailsContextMenu
+            menuPosition={menuPosition}
+            onClose={() => setMenuPosition(null)}
+          />
         </div>
       </PopoverPopup>
     </Popover>

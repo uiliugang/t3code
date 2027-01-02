@@ -103,11 +103,25 @@ function parseScopeValue(value: string): {
   return { scopeKind, scopeKey };
 }
 
-export function BotMemoryPanel({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  return <BotMemoryPanelContent key={environmentId} environmentId={environmentId} />;
+export function BotMemoryPanel({
+  environmentId,
+  variant = "panel",
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly variant?: "panel" | "settings" | undefined;
+}) {
+  return (
+    <BotMemoryPanelContent key={environmentId} environmentId={environmentId} variant={variant} />
+  );
 }
 
-function BotMemoryPanelContent({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function BotMemoryPanelContent({
+  environmentId,
+  variant,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly variant: "panel" | "settings";
+}) {
   const gt = useGT();
   const m = useMessages();
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
@@ -650,96 +664,324 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
     },
   ];
 
-  return (
-    <>
-      <ThreadDetailsSection
-        headingId="bot-details-memory-heading"
-        title={gt({ context: "bot details item: persistent MEMORY.md notes" })`Memory`}
-        data-bot-memory-panel
-        actions={
-          canUpdate ? (
-            <div className="flex items-center gap-0.5">
-              <SharedTooltipTrigger
-                label={gt`Add memory note`}
-                side="left"
-                render={
-                  <ThreadDetailsControl
-                    size="icon-xs"
-                    variant="ghost"
-                    part="icon"
-                    aria-label={gt`Add memory note`}
-                    onClick={() => setAdding((value) => !value)}
-                  >
-                    <PlusIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                  </ThreadDetailsControl>
-                }
-              />
-              {hasStructured && canMutate && structuredItems.length > 0 ? (
-                <SharedTooltipTrigger
-                  label={gt`Consolidate memories`}
-                  side="left"
-                  render={
-                    <ThreadDetailsControl
-                      size="icon-xs"
-                      variant="ghost"
-                      part="icon"
-                      disabled={dreaming}
-                      aria-label={gt`Consolidate memories`}
-                      onClick={() => void handleConsolidate()}
-                    >
-                      {dreaming ? (
-                        <Spinner size="xs" />
-                      ) : (
-                        <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                      )}
-                    </ThreadDetailsControl>
-                  }
-                />
-              ) : null}
-              <SharedTooltipTrigger
-                label={gt`Edit MEMORY.md`}
-                side="left"
-                render={
-                  <ThreadDetailsControl
-                    size="icon-xs"
-                    variant="ghost"
-                    part="icon"
-                    disabled={snapshot === null}
-                    aria-label={gt`Edit MEMORY.md`}
-                    onClick={openEditor}
-                  >
-                    <PencilIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
-                  </ThreadDetailsControl>
-                }
-              />
-            </div>
-          ) : null
-        }
-      >
-        <div className="flex flex-col gap-2 px-2.5 pb-0.5">
-          {adding ? (
-            <form onSubmit={(event) => void handleQuickAdd(event)} className="flex flex-col gap-2">
-              <Input
-                size="sm"
-                value={quickEntry}
+  const memoryBody = (
+    <div
+      className={
+        variant === "settings" ? "flex flex-col gap-2.5" : "flex flex-col gap-2 px-2.5 pb-0.5"
+      }
+    >
+      {adding ? (
+        <form onSubmit={(event) => void handleQuickAdd(event)} className="flex flex-col gap-2">
+          <Input
+            size="sm"
+            value={quickEntry}
+            disabled={saving}
+            maxLength={hasStructured ? BOT_MEMORY_SUMMARY_MAX_CHARS : 500}
+            placeholder={gt`Remember a preference, convention, or constraint…`}
+            aria-label={gt`New memory note`}
+            onChange={(event) => setQuickEntry(event.target.value)}
+          />
+          {hasStructured ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              <Select
+                value={quickScopeValue}
                 disabled={saving}
-                maxLength={hasStructured ? BOT_MEMORY_SUMMARY_MAX_CHARS : 500}
-                placeholder={gt`Remember a preference, convention, or constraint…`}
-                aria-label={gt`New memory note`}
-                onChange={(event) => setQuickEntry(event.target.value)}
-              />
-              {hasStructured ? (
+                onValueChange={(value) => {
+                  if (value !== null) setQuickScopeValue(value);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Memory scope`}>
+                  <SelectValue data-privacy="project">
+                    {resolveScopeOptionLabel(quickScopeValue)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="global:global">
+                    {gt({ context: "bot memory scope" })`Global`}
+                  </SelectItem>
+                  <SelectItem value="env:local">
+                    {gt({ context: "bot memory scope" })`Local`}
+                  </SelectItem>
+                  {projectScopeOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value} data-privacy="project">
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                  {tagScopeOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value} data-privacy="project">
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <Select
+                value={quickKind}
+                disabled={saving}
+                onValueChange={(value) => {
+                  if (isBotMemoryKind(value)) setQuickKind(value);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Memory kind`}>
+                  <SelectValue>{formatKindLabel(quickKind)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {BOT_MEMORY_KINDS.map((kind) => (
+                    <SelectItem key={kind} value={kind}>
+                      {formatKindLabel(kind)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          ) : null}
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={saving}
+              onClick={() => {
+                setAdding(false);
+                setQuickEntry("");
+              }}
+            >
+              {gt`Cancel`}
+            </Button>
+            <Button
+              type="submit"
+              size="xs"
+              variant="default"
+              disabled={saving || quickEntry.trim().length === 0}
+            >
+              {saving ? <Spinner size="xs" /> : null}
+              {gt({ context: "verb, add a memory note" })`Add`}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+
+      {hasStructured &&
+      ((structuredData?.totalActive ?? 0) > 0 ||
+        structuredItems.length > 0 ||
+        searchQuery.length > 0) ? (
+        <InputGroup>
+          <InputGroupAddon align="inline-start">
+            <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden strokeWidth={1.5} />
+          </InputGroupAddon>
+          <InputGroupInput
+            size="sm"
+            data-privacy="message"
+            value={searchQuery}
+            maxLength={200}
+            placeholder={gt`Search memories…`}
+            aria-label={gt`Search memories`}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+          {searchQuery.length > 0 ? (
+            <InputGroupAddon align="inline-end">
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt`Clear search`}
+                onClick={() => setSearchQuery("")}
+              >
+                <XIcon className="size-3" aria-hidden strokeWidth={1.5} />
+              </Button>
+            </InputGroupAddon>
+          ) : null}
+        </InputGroup>
+      ) : null}
+
+      {hasStructured && ((structuredData?.totalActive ?? 0) > 0 || structuredItems.length > 0) ? (
+        <div
+          className="flex flex-wrap items-center gap-1"
+          role="tablist"
+          aria-label={gt`Filter memories by scope`}
+        >
+          {scopeFilters.map((filter) => {
+            if (filter.id !== "all" && filter.count === 0 && scopeFilter !== filter.id) {
+              return null;
+            }
+            const active = scopeFilter === filter.id;
+            return (
+              <button
+                key={filter.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setScopeFilter(filter.id)}
+                className={
+                  active
+                    ? "rounded-md bg-foreground/10 px-2 py-0.5 text-2xs font-medium text-foreground"
+                    : "rounded-md px-2 py-0.5 text-2xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
+                }
+              >
+                {filter.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {suggestedSkills.length > 0 ? (
+        <div className="flex flex-col gap-1.5 border-y border-border/60 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-2xs font-medium text-foreground">
+              {gt`Suggested skills (${{ count: suggestedSkills.length }})`}
+            </span>
+            <Button size="micro" variant="ghost-muted" onClick={() => setSuggestedSkills([])}>
+              {gt`Dismiss`}
+            </Button>
+          </div>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {(() => {
+              const seen = new Map<string, number>();
+              return suggestedSkills.map((skill) => {
+                const baseKey = `${skill.title}\0${skill.sourceMemoryIds.join(",")}\0${skill.summary}`;
+                const count = (seen.get(baseKey) ?? 0) + 1;
+                seen.set(baseKey, count);
+                return (
+                  <li key={`${baseKey}#${count}`} className="flex flex-col gap-0.5">
+                    <span data-privacy="message" className="text-xs font-medium text-foreground">
+                      {skill.title}
+                    </span>
+                    <span data-privacy="message" className="text-2xs text-muted-foreground">
+                      {skill.summary}
+                    </span>
+                  </li>
+                );
+              });
+            })()}
+          </ul>
+        </div>
+      ) : null}
+
+      {showEmbeddingStatus ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-2xs text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="tabular-nums">
+              {gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }}`}
+            </span>
+            {embeddingStatus.state === "downloading" ? (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Spinner size="xs" />
+                  {gt`Downloading…`}
+                </span>
+              </>
+            ) : embeddingStatus.state === "indexing" ? (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Spinner size="xs" />
+                  {gt`Indexing…`}
+                </span>
+              </>
+            ) : embeddingStatus.state === "ready" ? (
+              <>
+                <span>·</span>
+                <span>{gt`Ready`}</span>
+              </>
+            ) : embeddingStatus.state === "idle" ? (
+              <>
+                <span>·</span>
+                <span>{gt`Idle`}</span>
+              </>
+            ) : embeddingStatus.state === "error" ? (
+              <>
+                <span>·</span>
+                <span className="min-w-0 break-words text-destructive-foreground">
+                  {embeddingStatus.lastError
+                    ? gt`Error: ${{ error: embeddingStatus.lastError }}`
+                    : gt`Error`}
+                </span>
+              </>
+            ) : null}
+          </div>
+          <Button
+            size="micro"
+            variant="ghost-muted"
+            disabled={
+              reindexing ||
+              !canMutate ||
+              embeddingStatus.state === "downloading" ||
+              embeddingStatus.state === "indexing"
+            }
+            onClick={() => void handleReindex()}
+          >
+            {reindexing ? <Spinner size="xs" /> : null}
+            {gt`Reindex`}
+          </Button>
+        </div>
+      ) : null}
+
+      {loading ? (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Spinner size="xs" />
+          {gt`Loading memory…`}
+        </p>
+      ) : errorMessage !== null ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="min-w-0 break-words text-destructive-foreground">
+            {errorMessage.trim() === "" ? gt`Could not load memory.` : errorMessage}
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              memoryQuery.refresh();
+              structuredQuery.refresh();
+            }}
+          >
+            {gt`Retry`}
+          </Button>
+        </div>
+      ) : hasStructured ? (
+        (() => {
+          const originalScopeVal =
+            editingOriginal !== null ? itemScopeValue(editingOriginal) : null;
+          const needsFallbackScope =
+            originalScopeVal !== null &&
+            originalScopeVal !== "global:global" &&
+            originalScopeVal !== "env:local" &&
+            !projectScopeOptions.some((o) => o.value === originalScopeVal) &&
+            !tagScopeOptions.some((o) => o.value === originalScopeVal);
+          const inlineEditForm =
+            editingOriginal !== null ? (
+              <form
+                onSubmit={(event) => void handleSaveInlineEdit(event)}
+                className="flex flex-col gap-2"
+              >
+                <Input
+                  size="sm"
+                  data-privacy="message"
+                  value={editSummary}
+                  disabled={saving}
+                  maxLength={BOT_MEMORY_SUMMARY_MAX_CHARS}
+                  aria-label={gt`Edit memory summary`}
+                  onChange={(event) => setEditSummary(event.target.value)}
+                />
+                <Textarea
+                  rows={2}
+                  data-privacy="message"
+                  value={editDetail}
+                  disabled={saving}
+                  maxLength={BOT_MEMORY_DETAIL_MAX_CHARS}
+                  placeholder={gt`Optional details or search keywords…`}
+                  aria-label={gt`Edit memory detail`}
+                  onChange={(event) => setEditDetail(event.target.value)}
+                />
                 <div className="grid grid-cols-2 gap-1.5">
                   <Select
-                    value={quickScopeValue}
+                    value={editScopeValue}
                     disabled={saving}
                     onValueChange={(value) => {
-                      if (value !== null) setQuickScopeValue(value);
+                      if (value !== null) setEditScopeValue(value);
                     }}
                   >
                     <SelectTrigger size="sm" aria-label={gt`Memory scope`}>
                       <SelectValue data-privacy="project">
-                        {resolveScopeOptionLabel(quickScopeValue)}
+                        {resolveScopeOptionLabel(editScopeValue)}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
@@ -749,6 +991,11 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
                       <SelectItem value="env:local">
                         {gt({ context: "bot memory scope" })`Local`}
                       </SelectItem>
+                      {needsFallbackScope && originalScopeVal !== null ? (
+                        <SelectItem value={originalScopeVal} data-privacy="project">
+                          {resolveScopeOptionLabel(originalScopeVal)}
+                        </SelectItem>
+                      ) : null}
                       {projectScopeOptions.map((option) => (
                         <SelectItem key={option.value} value={option.value} data-privacy="project">
                           {option.label}
@@ -762,14 +1009,14 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
                     </SelectPopup>
                   </Select>
                   <Select
-                    value={quickKind}
+                    value={editKind}
                     disabled={saving}
                     onValueChange={(value) => {
-                      if (isBotMemoryKind(value)) setQuickKind(value);
+                      if (isBotMemoryKind(value)) setEditKind(value);
                     }}
                   >
                     <SelectTrigger size="sm" aria-label={gt`Memory kind`}>
-                      <SelectValue>{formatKindLabel(quickKind)}</SelectValue>
+                      <SelectValue>{formatKindLabel(editKind)}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       {BOT_MEMORY_KINDS.map((kind) => (
@@ -780,536 +1027,318 @@ function BotMemoryPanelContent({ environmentId }: { readonly environmentId: Envi
                     </SelectPopup>
                   </Select>
                 </div>
-              ) : null}
-              <div className="flex items-center justify-end gap-1.5">
-                <Button
-                  size="xs"
-                  variant="ghost-muted"
-                  disabled={saving}
-                  onClick={() => {
-                    setAdding(false);
-                    setQuickEntry("");
-                  }}
-                >
-                  {gt`Cancel`}
-                </Button>
-                <Button
-                  type="submit"
-                  size="xs"
-                  variant="default"
-                  disabled={saving || quickEntry.trim().length === 0}
-                >
-                  {saving ? <Spinner size="xs" /> : null}
-                  {gt({ context: "verb, add a memory note" })`Add`}
-                </Button>
-              </div>
-            </form>
-          ) : null}
-
-          {hasStructured &&
-          ((structuredData?.totalActive ?? 0) > 0 ||
-            structuredItems.length > 0 ||
-            searchQuery.length > 0) ? (
-            <InputGroup>
-              <InputGroupAddon align="inline-start">
-                <SearchIcon
-                  className="size-3.5 text-muted-foreground"
-                  aria-hidden
-                  strokeWidth={1.5}
-                />
-              </InputGroupAddon>
-              <InputGroupInput
-                size="sm"
-                data-privacy="message"
-                value={searchQuery}
-                maxLength={200}
-                placeholder={gt`Search memories…`}
-                aria-label={gt`Search memories`}
-                onChange={(event) => setSearchQuery(event.target.value)}
-              />
-              {searchQuery.length > 0 ? (
-                <InputGroupAddon align="inline-end">
+                <div className="flex items-center justify-end gap-1.5">
                   <Button
-                    size="icon-xs"
+                    size="xs"
                     variant="ghost-muted"
-                    aria-label={gt`Clear search`}
-                    onClick={() => setSearchQuery("")}
+                    disabled={saving}
+                    onClick={cancelInlineEdit}
                   >
-                    <XIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                    {gt`Cancel`}
                   </Button>
-                </InputGroupAddon>
-              ) : null}
-            </InputGroup>
-          ) : null}
-
-          {hasStructured &&
-          ((structuredData?.totalActive ?? 0) > 0 || structuredItems.length > 0) ? (
-            <div
-              className="flex flex-wrap items-center gap-1"
-              role="tablist"
-              aria-label={gt`Filter memories by scope`}
-            >
-              {scopeFilters.map((filter) => {
-                if (filter.id !== "all" && filter.count === 0 && scopeFilter !== filter.id) {
-                  return null;
-                }
-                const active = scopeFilter === filter.id;
-                return (
-                  <button
-                    key={filter.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setScopeFilter(filter.id)}
-                    className={
-                      active
-                        ? "rounded-md bg-foreground/10 px-2 py-0.5 text-2xs font-medium text-foreground"
-                        : "rounded-md px-2 py-0.5 text-2xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
-                    }
+                  <Button
+                    type="submit"
+                    size="xs"
+                    variant="default"
+                    disabled={saving || editSummary.trim().length === 0}
                   >
-                    {filter.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
+                    {saving ? <Spinner size="xs" /> : null}
+                    {gt`Save`}
+                  </Button>
+                </div>
+              </form>
+            ) : null;
+          const showDetachedEditor =
+            inlineEditForm !== null &&
+            (!isEditingVisibleInList || structuredQueryError !== null || structuredQueryPending);
 
-          {suggestedSkills.length > 0 ? (
-            <div className="flex flex-col gap-1.5 border-y border-border/60 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-2xs font-medium text-foreground">
-                  {gt`Suggested skills (${{ count: suggestedSkills.length }})`}
-                </span>
-                <Button size="micro" variant="ghost-muted" onClick={() => setSuggestedSkills([])}>
-                  {gt`Dismiss`}
-                </Button>
-              </div>
-              <ul className="m-0 flex list-none flex-col gap-1 p-0">
-                {(() => {
-                  const seen = new Map<string, number>();
-                  return suggestedSkills.map((skill) => {
-                    const baseKey = `${skill.title}\0${skill.sourceMemoryIds.join(",")}\0${skill.summary}`;
-                    const count = (seen.get(baseKey) ?? 0) + 1;
-                    seen.set(baseKey, count);
-                    return (
-                      <li key={`${baseKey}#${count}`} className="flex flex-col gap-0.5">
-                        <span
-                          data-privacy="message"
-                          className="text-xs font-medium text-foreground"
+          return (
+            <div className="flex flex-col gap-1.5">
+              {showDetachedEditor ? (
+                <div className="rounded-lg border border-border/60 p-2">{inlineEditForm}</div>
+              ) : null}
+              {structuredQueryError !== null ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="min-w-0 break-words text-destructive-foreground">
+                    {structuredQueryError.trim() === ""
+                      ? gt`Could not load memory.`
+                      : structuredQueryError}
+                  </span>
+                  <Button size="xs" variant="outline" onClick={() => structuredQuery.refresh()}>
+                    {gt`Retry`}
+                  </Button>
+                </div>
+              ) : structuredQueryPending ? (
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Spinner size="xs" />
+                  {gt`Loading memory…`}
+                </p>
+              ) : visibleStructured.length > 0 ? (
+                <>
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
+                    {visibleStructured.map((item) =>
+                      editingItemId === item.id && inlineEditForm !== null ? (
+                        <li key={item.id} className="rounded-lg border border-border/60 p-2">
+                          {inlineEditForm}
+                        </li>
+                      ) : (
+                        <li
+                          key={item.id}
+                          className="group flex items-start justify-between gap-2 rounded-lg px-1.5 py-1 hover:bg-foreground/4"
                         >
-                          {skill.title}
-                        </span>
-                        <span data-privacy="message" className="text-2xs text-muted-foreground">
-                          {skill.summary}
-                        </span>
-                      </li>
-                    );
-                  });
-                })()}
-              </ul>
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span
+                              data-privacy="message"
+                              className={
+                                item.status === "paused"
+                                  ? "min-w-0 break-words text-muted-foreground line-through"
+                                  : "min-w-0 break-words"
+                              }
+                            >
+                              {item.summary}
+                            </span>
+                            {item.detail.trim().length > 0 ? (
+                              <span
+                                data-privacy="message"
+                                className="line-clamp-1 min-w-0 break-words text-2xs text-muted-foreground"
+                              >
+                                {item.detail}
+                              </span>
+                            ) : null}
+                            <span className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+                              <span data-privacy="project">{formatScopeBadge(item)}</span>
+                              <span>·</span>
+                              <span>{formatKindLabel(item.kind)}</span>
+                              {item.pinned ? (
+                                <>
+                                  <span>·</span>
+                                  <span>{gt`Pinned`}</span>
+                                </>
+                              ) : null}
+                              {item.status === "paused" ? (
+                                <>
+                                  <span>·</span>
+                                  <span>{gt`Paused`}</span>
+                                </>
+                              ) : null}
+                            </span>
+                          </div>
+                          {canMutate ? (
+                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                              <ThreadDetailsControl
+                                size="icon-xs"
+                                variant="ghost"
+                                part="icon"
+                                disabled={saving || editingItemId !== null}
+                                aria-label={gt`Edit memory`}
+                                onClick={() => startInlineEdit(item)}
+                              >
+                                <PencilIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                              </ThreadDetailsControl>
+                              <ThreadDetailsControl
+                                size="icon-xs"
+                                variant="ghost"
+                                part="icon"
+                                aria-label={item.pinned ? gt`Unpin memory` : gt`Pin memory`}
+                                onClick={() => void handleTogglePin(item)}
+                              >
+                                {item.pinned ? (
+                                  <PinOffIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                ) : (
+                                  <PinIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                )}
+                              </ThreadDetailsControl>
+                              <ThreadDetailsControl
+                                size="icon-xs"
+                                variant="ghost"
+                                part="icon"
+                                aria-label={
+                                  item.status === "paused" ? gt`Resume memory` : gt`Pause memory`
+                                }
+                                onClick={() => void handleTogglePause(item)}
+                              >
+                                {item.status === "paused" ? (
+                                  <PlayIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                ) : (
+                                  <PauseIcon className="size-3" aria-hidden strokeWidth={1.5} />
+                                )}
+                              </ThreadDetailsControl>
+                              <ThreadDetailsControl
+                                size="icon-xs"
+                                variant="ghost"
+                                part="icon"
+                                aria-label={gt`Delete memory`}
+                                onClick={() => void handleDeleteItem(item)}
+                              >
+                                <Trash2Icon className="size-3" aria-hidden strokeWidth={1.5} />
+                              </ThreadDetailsControl>
+                            </div>
+                          ) : null}
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                  {hiddenStructuredCount > 0 || expanded ? (
+                    <div className="flex justify-start">
+                      <Button
+                        size="micro"
+                        variant="ghost-muted"
+                        onClick={() => setExpanded((value) => !value)}
+                      >
+                        {expanded
+                          ? gt`Show less`
+                          : gt`Show ${{ count: hiddenStructuredCount }} more`}
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              ) : searchQuery.trim().length > 0 ? (
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>{gt`No matching memories.`}</span>
+                  <Button size="micro" variant="ghost-muted" onClick={() => setSearchQuery("")}>
+                    {gt`Clear search`}
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
+              )}
             </div>
-          ) : null}
-
-          {showEmbeddingStatus ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-2xs text-muted-foreground">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="tabular-nums">
-                  {gt`Semantic index: ${{ indexed: embeddingStatus.indexedCount }}/${{ total: embeddingStatus.totalActive }}`}
+          );
+        })()
+      ) : legacyEntries.length > 0 ? (
+        <div className="flex flex-col gap-1">
+          <ol className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
+            {visibleLegacy.map((entry) => (
+              <li key={entry.key} className="grid grid-cols-[1rem_minmax(0,1fr)] gap-1.5">
+                <span className="text-2xs tabular-nums text-muted-foreground">{entry.number}</span>
+                <span data-privacy="message" className="min-w-0 break-words">
+                  {entry.text}
                 </span>
-                {embeddingStatus.state === "downloading" ? (
-                  <>
-                    <span>·</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Spinner size="xs" />
-                      {gt`Downloading…`}
-                    </span>
-                  </>
-                ) : embeddingStatus.state === "indexing" ? (
-                  <>
-                    <span>·</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Spinner size="xs" />
-                      {gt`Indexing…`}
-                    </span>
-                  </>
-                ) : embeddingStatus.state === "ready" ? (
-                  <>
-                    <span>·</span>
-                    <span>{gt`Ready`}</span>
-                  </>
-                ) : embeddingStatus.state === "idle" ? (
-                  <>
-                    <span>·</span>
-                    <span>{gt`Idle`}</span>
-                  </>
-                ) : embeddingStatus.state === "error" ? (
-                  <>
-                    <span>·</span>
-                    <span className="min-w-0 break-words text-destructive-foreground">
-                      {embeddingStatus.lastError
-                        ? gt`Error: ${{ error: embeddingStatus.lastError }}`
-                        : gt`Error`}
-                    </span>
-                  </>
-                ) : null}
-              </div>
+              </li>
+            ))}
+          </ol>
+          {hiddenLegacyCount > 0 || expanded ? (
+            <div className="flex justify-start">
               <Button
                 size="micro"
                 variant="ghost-muted"
-                disabled={
-                  reindexing ||
-                  !canMutate ||
-                  embeddingStatus.state === "downloading" ||
-                  embeddingStatus.state === "indexing"
-                }
-                onClick={() => void handleReindex()}
+                onClick={() => setExpanded((value) => !value)}
               >
-                {reindexing ? <Spinner size="xs" /> : null}
-                {gt`Reindex`}
+                {expanded ? gt`Show less` : gt`Show ${{ count: hiddenLegacyCount }} more`}
               </Button>
             </div>
           ) : null}
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
+      )}
+    </div>
+  );
 
-          {loading ? (
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Spinner size="xs" />
-              {gt`Loading memory…`}
-            </p>
-          ) : errorMessage !== null ? (
-            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="min-w-0 break-words text-destructive-foreground">
-                {errorMessage.trim() === "" ? gt`Could not load memory.` : errorMessage}
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => {
-                  memoryQuery.refresh();
-                  structuredQuery.refresh();
-                }}
-              >
-                {gt`Retry`}
+  return (
+    <>
+      {variant === "settings" ? (
+        <div data-bot-memory-panel className="mt-2 flex flex-col gap-2.5">
+          {canUpdate ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="xs" variant="outline" onClick={() => setAdding((value) => !value)}>
+                <PlusIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                {gt`Add memory note`}
+              </Button>
+              {hasStructured && canMutate && structuredItems.length > 0 ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={dreaming}
+                  onClick={() => void handleConsolidate()}
+                >
+                  {dreaming ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                  )}
+                  {gt`Consolidate memories`}
+                </Button>
+              ) : null}
+              <Button size="xs" variant="outline" disabled={snapshot === null} onClick={openEditor}>
+                <PencilIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                {gt`Edit MEMORY.md`}
               </Button>
             </div>
-          ) : hasStructured ? (
-            (() => {
-              const originalScopeVal =
-                editingOriginal !== null ? itemScopeValue(editingOriginal) : null;
-              const needsFallbackScope =
-                originalScopeVal !== null &&
-                originalScopeVal !== "global:global" &&
-                originalScopeVal !== "env:local" &&
-                !projectScopeOptions.some((o) => o.value === originalScopeVal) &&
-                !tagScopeOptions.some((o) => o.value === originalScopeVal);
-              const inlineEditForm =
-                editingOriginal !== null ? (
-                  <form
-                    onSubmit={(event) => void handleSaveInlineEdit(event)}
-                    className="flex flex-col gap-2"
-                  >
-                    <Input
-                      size="sm"
-                      data-privacy="message"
-                      value={editSummary}
-                      disabled={saving}
-                      maxLength={BOT_MEMORY_SUMMARY_MAX_CHARS}
-                      aria-label={gt`Edit memory summary`}
-                      onChange={(event) => setEditSummary(event.target.value)}
-                    />
-                    <Textarea
-                      rows={2}
-                      data-privacy="message"
-                      value={editDetail}
-                      disabled={saving}
-                      maxLength={BOT_MEMORY_DETAIL_MAX_CHARS}
-                      placeholder={gt`Optional details or search keywords…`}
-                      aria-label={gt`Edit memory detail`}
-                      onChange={(event) => setEditDetail(event.target.value)}
-                    />
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <Select
-                        value={editScopeValue}
-                        disabled={saving}
-                        onValueChange={(value) => {
-                          if (value !== null) setEditScopeValue(value);
-                        }}
-                      >
-                        <SelectTrigger size="sm" aria-label={gt`Memory scope`}>
-                          <SelectValue data-privacy="project">
-                            {resolveScopeOptionLabel(editScopeValue)}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          <SelectItem value="global:global">
-                            {gt({ context: "bot memory scope" })`Global`}
-                          </SelectItem>
-                          <SelectItem value="env:local">
-                            {gt({ context: "bot memory scope" })`Local`}
-                          </SelectItem>
-                          {needsFallbackScope && originalScopeVal !== null ? (
-                            <SelectItem value={originalScopeVal} data-privacy="project">
-                              {resolveScopeOptionLabel(originalScopeVal)}
-                            </SelectItem>
-                          ) : null}
-                          {projectScopeOptions.map((option) => (
-                            <SelectItem
-                              key={option.value}
-                              value={option.value}
-                              data-privacy="project"
-                            >
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                          {tagScopeOptions.map((option) => (
-                            <SelectItem
-                              key={option.value}
-                              value={option.value}
-                              data-privacy="project"
-                            >
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                      <Select
-                        value={editKind}
-                        disabled={saving}
-                        onValueChange={(value) => {
-                          if (isBotMemoryKind(value)) setEditKind(value);
-                        }}
-                      >
-                        <SelectTrigger size="sm" aria-label={gt`Memory kind`}>
-                          <SelectValue>{formatKindLabel(editKind)}</SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {BOT_MEMORY_KINDS.map((kind) => (
-                            <SelectItem key={kind} value={kind}>
-                              {formatKindLabel(kind)}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                    </div>
-                    <div className="flex items-center justify-end gap-1.5">
-                      <Button
-                        size="xs"
-                        variant="ghost-muted"
-                        disabled={saving}
-                        onClick={cancelInlineEdit}
-                      >
-                        {gt`Cancel`}
-                      </Button>
-                      <Button
-                        type="submit"
-                        size="xs"
-                        variant="default"
-                        disabled={saving || editSummary.trim().length === 0}
-                      >
-                        {saving ? <Spinner size="xs" /> : null}
-                        {gt`Save`}
-                      </Button>
-                    </div>
-                  </form>
-                ) : null;
-              const showDetachedEditor =
-                inlineEditForm !== null &&
-                (!isEditingVisibleInList ||
-                  structuredQueryError !== null ||
-                  structuredQueryPending);
-
-              return (
-                <div className="flex flex-col gap-1.5">
-                  {showDetachedEditor ? (
-                    <div className="rounded-lg border border-border/60 p-2">{inlineEditForm}</div>
-                  ) : null}
-                  {structuredQueryError !== null ? (
-                    <div
-                      role="alert"
-                      className="flex flex-wrap items-center justify-between gap-2 text-xs"
-                    >
-                      <span className="min-w-0 break-words text-destructive-foreground">
-                        {structuredQueryError.trim() === ""
-                          ? gt`Could not load memory.`
-                          : structuredQueryError}
-                      </span>
-                      <Button size="xs" variant="outline" onClick={() => structuredQuery.refresh()}>
-                        {gt`Retry`}
-                      </Button>
-                    </div>
-                  ) : structuredQueryPending ? (
-                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Spinner size="xs" />
-                      {gt`Loading memory…`}
-                    </p>
-                  ) : visibleStructured.length > 0 ? (
-                    <>
-                      <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
-                        {visibleStructured.map((item) =>
-                          editingItemId === item.id && inlineEditForm !== null ? (
-                            <li key={item.id} className="rounded-lg border border-border/60 p-2">
-                              {inlineEditForm}
-                            </li>
-                          ) : (
-                            <li
-                              key={item.id}
-                              className="group flex items-start justify-between gap-2 rounded-lg px-1.5 py-1 hover:bg-foreground/4"
-                            >
-                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                <span
-                                  data-privacy="message"
-                                  className={
-                                    item.status === "paused"
-                                      ? "min-w-0 break-words text-muted-foreground line-through"
-                                      : "min-w-0 break-words"
-                                  }
-                                >
-                                  {item.summary}
-                                </span>
-                                {item.detail.trim().length > 0 ? (
-                                  <span
-                                    data-privacy="message"
-                                    className="line-clamp-1 min-w-0 break-words text-2xs text-muted-foreground"
-                                  >
-                                    {item.detail}
-                                  </span>
-                                ) : null}
-                                <span className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-                                  <span data-privacy="project">{formatScopeBadge(item)}</span>
-                                  <span>·</span>
-                                  <span>{formatKindLabel(item.kind)}</span>
-                                  {item.pinned ? (
-                                    <>
-                                      <span>·</span>
-                                      <span>{gt`Pinned`}</span>
-                                    </>
-                                  ) : null}
-                                  {item.status === "paused" ? (
-                                    <>
-                                      <span>·</span>
-                                      <span>{gt`Paused`}</span>
-                                    </>
-                                  ) : null}
-                                </span>
-                              </div>
-                              {canMutate ? (
-                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                                  <ThreadDetailsControl
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    part="icon"
-                                    disabled={saving || editingItemId !== null}
-                                    aria-label={gt`Edit memory`}
-                                    onClick={() => startInlineEdit(item)}
-                                  >
-                                    <PencilIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                                  </ThreadDetailsControl>
-                                  <ThreadDetailsControl
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    part="icon"
-                                    aria-label={item.pinned ? gt`Unpin memory` : gt`Pin memory`}
-                                    onClick={() => void handleTogglePin(item)}
-                                  >
-                                    {item.pinned ? (
-                                      <PinOffIcon
-                                        className="size-3"
-                                        aria-hidden
-                                        strokeWidth={1.5}
-                                      />
-                                    ) : (
-                                      <PinIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                                    )}
-                                  </ThreadDetailsControl>
-                                  <ThreadDetailsControl
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    part="icon"
-                                    aria-label={
-                                      item.status === "paused"
-                                        ? gt`Resume memory`
-                                        : gt`Pause memory`
-                                    }
-                                    onClick={() => void handleTogglePause(item)}
-                                  >
-                                    {item.status === "paused" ? (
-                                      <PlayIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                                    ) : (
-                                      <PauseIcon className="size-3" aria-hidden strokeWidth={1.5} />
-                                    )}
-                                  </ThreadDetailsControl>
-                                  <ThreadDetailsControl
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    part="icon"
-                                    aria-label={gt`Delete memory`}
-                                    onClick={() => void handleDeleteItem(item)}
-                                  >
-                                    <Trash2Icon className="size-3" aria-hidden strokeWidth={1.5} />
-                                  </ThreadDetailsControl>
-                                </div>
-                              ) : null}
-                            </li>
-                          ),
-                        )}
-                      </ul>
-                      {hiddenStructuredCount > 0 || expanded ? (
-                        <div className="flex justify-start">
-                          <Button
-                            size="micro"
-                            variant="ghost-muted"
-                            onClick={() => setExpanded((value) => !value)}
-                          >
-                            {expanded
-                              ? gt`Show less`
-                              : gt`Show ${{ count: hiddenStructuredCount }} more`}
-                          </Button>
-                        </div>
-                      ) : null}
-                    </>
-                  ) : searchQuery.trim().length > 0 ? (
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span>{gt`No matching memories.`}</span>
-                      <Button size="micro" variant="ghost-muted" onClick={() => setSearchQuery("")}>
-                        {gt`Clear search`}
-                      </Button>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
-                  )}
-                </div>
-              );
-            })()
-          ) : legacyEntries.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              <ol className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs leading-relaxed text-foreground/85">
-                {visibleLegacy.map((entry) => (
-                  <li key={entry.key} className="grid grid-cols-[1rem_minmax(0,1fr)] gap-1.5">
-                    <span className="text-2xs tabular-nums text-muted-foreground">
-                      {entry.number}
-                    </span>
-                    <span data-privacy="message" className="min-w-0 break-words">
-                      {entry.text}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-              {hiddenLegacyCount > 0 || expanded ? (
-                <div className="flex justify-start">
-                  <Button
-                    size="micro"
-                    variant="ghost-muted"
-                    onClick={() => setExpanded((value) => !value)}
-                  >
-                    {expanded ? gt`Show less` : gt`Show ${{ count: hiddenLegacyCount }} more`}
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">{gt`No memory notes yet.`}</p>
-          )}
+          ) : null}
+          {memoryBody}
         </div>
-      </ThreadDetailsSection>
+      ) : (
+        <ThreadDetailsSection
+          headingId="bot-details-memory-heading"
+          title={gt({ context: "bot details item: persistent MEMORY.md notes" })`Memory`}
+          data-bot-memory-panel
+          actions={
+            canUpdate ? (
+              <div className="flex items-center gap-0.5">
+                <SharedTooltipTrigger
+                  label={gt`Add memory note`}
+                  side="left"
+                  render={
+                    <ThreadDetailsControl
+                      size="icon-xs"
+                      variant="ghost"
+                      part="icon"
+                      aria-label={gt`Add memory note`}
+                      onClick={() => setAdding((value) => !value)}
+                    >
+                      <PlusIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                    </ThreadDetailsControl>
+                  }
+                />
+                {hasStructured && canMutate && structuredItems.length > 0 ? (
+                  <SharedTooltipTrigger
+                    label={gt`Consolidate memories`}
+                    side="left"
+                    render={
+                      <ThreadDetailsControl
+                        size="icon-xs"
+                        variant="ghost"
+                        part="icon"
+                        disabled={dreaming}
+                        aria-label={gt`Consolidate memories`}
+                        onClick={() => void handleConsolidate()}
+                      >
+                        {dreaming ? (
+                          <Spinner size="xs" />
+                        ) : (
+                          <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                        )}
+                      </ThreadDetailsControl>
+                    }
+                  />
+                ) : null}
+                <SharedTooltipTrigger
+                  label={gt`Edit MEMORY.md`}
+                  side="left"
+                  render={
+                    <ThreadDetailsControl
+                      size="icon-xs"
+                      variant="ghost"
+                      part="icon"
+                      disabled={snapshot === null}
+                      aria-label={gt`Edit MEMORY.md`}
+                      onClick={openEditor}
+                    >
+                      <PencilIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                    </ThreadDetailsControl>
+                  }
+                />
+              </div>
+            ) : null
+          }
+        >
+          {memoryBody}
+        </ThreadDetailsSection>
+      )}
 
       <Dialog
         open={dialogOpen}

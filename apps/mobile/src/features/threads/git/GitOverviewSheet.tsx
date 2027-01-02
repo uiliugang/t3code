@@ -562,7 +562,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         />
       ) : null}
 
-      {repository === undefined || isPinnedRepository ? (
+      {repository === undefined || isPinnedRepository || linkedIssues !== null ? (
         <ListSection>
           {repository === undefined ? (
             <>
@@ -639,12 +639,8 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
               }}
             />
           ) : null}
-          {!issuePreferences.branchIssuesSeparate ? linkedIssues : null}
+          {linkedIssues}
         </ListSection>
-      ) : null}
-
-      {linkedIssues && issuePreferences.branchIssuesSeparate ? (
-        <ListSection>{linkedIssues}</ListSection>
       ) : null}
 
       {repository === undefined && linkedPrLines.length > 0 ? (

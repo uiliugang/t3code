@@ -176,7 +176,7 @@ export interface BotPanelBackgroundWork {
   ) => void;
 }
 
-function BotBackgroundWorkCard({
+export function BotBackgroundWorkCard({
   environmentId,
   work,
 }: {

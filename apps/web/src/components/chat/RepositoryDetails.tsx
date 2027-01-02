@@ -99,9 +99,7 @@ export function RepositoryDetails({
   const showTerminalButton = useClientSettings((settings) => settings.showRepositoryTerminalButton);
   const showIcon = useClientSettings((settings) => settings.showRepositoryIcons);
   const showIssues = useClientSettings(
-    (settings) =>
-      resolveThreadDetailsVisibility(settings).issues &&
-      settings.branchIssuesPlacement === "inline",
+    (settings) => resolveThreadDetailsVisibility(settings).issues,
   );
   const terminals = useThreadTerminalActions({ environmentId, threadId });
   const target = { threadId, workspaceRevisionId: workspace.id, resourceId: resource.id };
