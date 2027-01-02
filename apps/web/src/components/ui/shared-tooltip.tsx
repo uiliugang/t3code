@@ -369,6 +369,9 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
         dismiss(anchor);
         suppressedFocusAnchor.current = anchor;
         anchor.focus();
+        if (suppressedFocusAnchor.current === anchor) {
+          suppressedFocusAnchor.current = null;
+        }
       },
       consumeSuppressedFocus(anchor) {
         if (suppressedFocusAnchor.current !== anchor) return false;
@@ -482,13 +485,36 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
                 api.dismissAndFocus(state.anchor);
                 return;
               }
-              if (event.key === "Tab" && event.shiftKey) {
+              if (event.key === "Tab") {
                 const focusables = popupRef.current?.querySelectorAll<HTMLElement>(
                   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
                 );
-                if (focusables && focusables.length > 0 && event.target === focusables[0]) {
+                if (!focusables || focusables.length === 0) return;
+                if (event.shiftKey && event.target === focusables[0]) {
                   event.preventDefault();
                   api.dismissAndFocus(state.anchor);
+                  return;
+                }
+                if (
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  event.target === focusables[focusables.length - 1]
+                ) {
+                  event.preventDefault();
+                  const anchor = state.anchor;
+                  api.dismissAndFocus(anchor);
+                  // Advance to the next tabbable element after the anchor in document order.
+                  const doc = anchor.ownerDocument;
+                  const all = Array.from(
+                    doc.querySelectorAll<HTMLElement>(
+                      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                    ),
+                  ).filter((el) => !popupRef.current?.contains(el) && el.offsetParent !== null);
+                  const anchorIndex = all.indexOf(anchor);
+                  const next = anchorIndex >= 0 ? all[anchorIndex + 1] : undefined;
+                  if (next) next.focus();
                 }
               }
             }}

@@ -106,6 +106,7 @@ export function SidebarThreadTimeline(props: {
   const shellLatest = buildLatestTimelineRunFromShell(thread);
   const cachedLatestMismatch = (() => {
     if (!shellLatest || timelineQuery.data === null) return false;
+    if (fetchedRuns[0]?.id !== shellLatest.id) return true;
     const match = fetchedRuns.find((run) => run.id === shellLatest.id);
     if (!match) return true;
     return (
