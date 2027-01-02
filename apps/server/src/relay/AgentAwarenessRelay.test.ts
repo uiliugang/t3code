@@ -3576,6 +3576,336 @@ describe("phone alert hold", () => {
   );
 
   it.effect.each([
+    {
+      name: "unread run-2 alerts at run-1's T+120s deadline",
+      visitedAtOffsetSeconds: null,
+      expectedAlertOffsetSeconds: 120,
+    },
+    {
+      name: "visited before restart resets hold to run-2's T+150.5s deadline",
+      visitedAtOffsetSeconds: 25,
+      expectedAlertOffsetSeconds: 150.5,
+    },
+  ])(
+    "preserves or resets hold deadline when restart first observes unsettled ordinary run-2 ($name)",
+    ({ visitedAtOffsetSeconds, expectedAlertOffsetSeconds }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("30 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        const restartAt = yield* DateTime.now;
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([computer(restartAt)]);
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+        });
+        yield* TestClock.adjust("500 millis");
+        const run2At = yield* DateTime.now;
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: "Second",
+            updatedAt: run2At,
+            lastVisitedAt:
+              visitedAtOffsetSeconds === null
+                ? null
+                : DateTime.add(run1At, { seconds: visitedAtOffsetSeconds }),
+          }),
+        );
+        yield* after.relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
+
+        const expectedAlertAt = DateTime.add(run1At, {
+          milliseconds: expectedAlertOffsetSeconds * 1_000,
+        });
+        const remainingMs =
+          DateTime.toEpochMillis(expectedAlertAt) - (yield* DateTime.now).epochMilliseconds;
+        yield* TestClock.adjust(Duration.millis(remainingMs - 1_000));
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["completed"],
+        );
+        assert.equal(after.publications[0]?.state?.threadTitle, "Second");
+        assert.equal(after.publications[0]?.state?.updatedAt, DateTime.formatIso(expectedAlertAt));
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
+  it.effect.each([
+    {
+      name: "direct run-3 completion inside unconfirmed run-2 window",
+      viaRunning: false,
+      visitAtRun2OffsetMs: null,
+      expectedAlertOffsetSeconds: 120,
+    },
+    {
+      name: "run-3 running then completed inside unconfirmed run-2 window",
+      viaRunning: true,
+      visitAtRun2OffsetMs: null,
+      expectedAlertOffsetSeconds: 120,
+    },
+    {
+      name: "visit during unconfirmed run-2 window resets hold to run-3 + 120s",
+      viaRunning: false,
+      visitAtRun2OffsetMs: 1_500,
+      expectedAlertOffsetSeconds: 182,
+    },
+  ])(
+    "tracks unread hold deadline across unconfirmed intermediate run-2 ($name)",
+    ({ viaRunning, visitAtRun2OffsetMs, expectedAlertOffsetSeconds }) =>
+      Effect.gen(function* () {
+        const desk = yield* atDesk();
+        const run1At = yield* DateTime.now;
+        yield* desk.show(finished("run-1", run1At));
+        yield* desk.pass("60 seconds");
+
+        // run-2 completes at T+60s and stays unconfirmed inside its 5s window.
+        const run2At = yield* DateTime.now;
+        yield* desk.show(finished("run-2", run2At, { title: "Second" }));
+        yield* desk.pass("1 second");
+        if (viaRunning) {
+          yield* desk.show(shell({ latestRunId: RunId.make("run-3"), title: "Third" }));
+        }
+        yield* desk.pass("1 second");
+
+        const run3At = yield* DateTime.now;
+        const lastVisitedAt =
+          visitAtRun2OffsetMs === null
+            ? null
+            : DateTime.add(run2At, { milliseconds: visitAtRun2OffsetMs });
+        yield* desk.show(
+          finished("run-3", run3At, {
+            title: "Third",
+            updatedAt: run3At,
+            lastVisitedAt,
+          }),
+        );
+        yield* desk.pass("5 seconds");
+
+        const expectedAlertAt = DateTime.add(run1At, { seconds: expectedAlertOffsetSeconds });
+        const remainingMs =
+          DateTime.toEpochMillis(expectedAlertAt) - (yield* DateTime.now).epochMilliseconds;
+        yield* desk.pass(Duration.millis(remainingMs - 1_000));
+        assert.deepEqual(
+          desk.publications.filter((publication) => publication.state?.phase === "completed"),
+          [],
+        );
+        yield* desk.pass("1 second");
+        const completed = desk.publications.filter(
+          (publication) => publication.state?.phase === "completed",
+        );
+        assert.lengthOf(completed, 1);
+        assert.equal(completed[0]?.state?.threadTitle, "Third");
+        assert.equal(completed[0]?.state?.updatedAt, DateTime.formatIso(expectedAlertAt));
+      }),
+  );
+
+  it.effect(
+    "preserves inherited hold deadline when run-3 completes during settled run-2 confirm window after restart",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("30 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        const run2At = yield* DateTime.now;
+        const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([computer(run2At)]);
+        const after = yield* makeTestRelay({
+          sharedSecrets,
+          holdPhoneAlerts: true,
+          leases,
+        });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: "Second",
+            updatedAt: run2At,
+            settledOverride: "settled",
+          }),
+        );
+        yield* after.relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+
+        // run-3 completes at T+33s, inside run-2's 5s confirmation window (T+31s..T+36s).
+        yield* TestClock.adjust("2 seconds");
+        const run3At = yield* DateTime.now;
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-3", run3At, {
+            title: "Third",
+            updatedAt: run3At,
+          }),
+        );
+        yield* after.relay.publishThread(THREAD_ID);
+
+        // Must alert at T+120s (inherited from run-1), not T+153s (from run-3).
+        const expectedAlertAt = DateTime.add(run1At, { minutes: 2 });
+        const remainingMs =
+          DateTime.toEpochMillis(expectedAlertAt) - (yield* DateTime.now).epochMilliseconds;
+        yield* TestClock.adjust(Duration.millis(remainingMs - 1_000));
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [],
+        );
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["completed"],
+        );
+        assert.equal(after.publications[0]?.state?.threadTitle, "Third");
+        assert.equal(after.publications[0]?.state?.updatedAt, DateTime.formatIso(expectedAlertAt));
+      }),
+  );
+
+  it.effect(
+    "never resurrects an unconfirmed run-2 for a quiet run-3 while keeping run-1 deadline",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+        let run3Quiet: OrchestrationV2ThreadShell = finished("run-3", run1At);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("60 seconds");
+            const run2At = yield* DateTime.now;
+            yield* before.show(finished("run-2", run2At, { title: "Unconfirmed" }));
+            yield* before.pass("1 second");
+            yield* before.show(shell({ latestRunId: RunId.make("run-3"), title: "Checking" }));
+            yield* before.pass("1 second");
+            run3Quiet = finished("run-3", yield* DateTime.now, {
+              title: "Checking",
+              latestRunQuiet: true,
+              settledOverride: "settled",
+            });
+            yield* before.show(run3Quiet);
+            yield* before.pass("5 minutes");
+            assert.equal(
+              before.publications.filter((publication) => publication.state?.phase === "completed")
+                .length,
+              0,
+            );
+          }),
+        );
+
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(after.currentShell, run3Quiet);
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.equal(
+          after.publications.filter((publication) => publication.state?.phase === "completed")
+            .length,
+          0,
+        );
+      }),
+  );
+
+  it.effect.each([
+    {
+      name: "visited 2s after completion and renamed 4s after completion",
+      visitOffsetMs: 2_000,
+      renameOffsetMs: 4_000,
+      startDelayMs: 22_000,
+    },
+    {
+      name: "renamed 305s after completion without visit",
+      visitOffsetMs: null,
+      renameOffsetMs: 305_000,
+      startDelayMs: 312_000,
+    },
+  ])(
+    "uses latestRunCompletedAt for ordinary unsettled run-2 after restart ($name)",
+    ({ visitOffsetMs, renameOffsetMs, startDelayMs }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let run1At = yield* DateTime.now;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            run1At = yield* DateTime.now;
+            yield* before.show(finished("run-1", run1At));
+            yield* before.pass("30 seconds");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        yield* TestClock.adjust("8 seconds");
+        const run2At = yield* DateTime.now;
+        yield* TestClock.adjust(Duration.millis(startDelayMs));
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", run2At, {
+            title: "Renamed",
+            updatedAt: DateTime.add(run2At, { milliseconds: renameOffsetMs }),
+            lastVisitedAt:
+              visitOffsetMs === null ? null : DateTime.add(run2At, { milliseconds: visitOffsetMs }),
+          }),
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [null],
+        );
+      }),
+  );
+
+  it.effect.each([
     { name: "restart first sees run-1 completed (unsettled)", settled: false },
     { name: "restart first sees run-1 completed and settled", settled: true },
   ])("preserves effective dueMs across $name before run-2 starts", ({ settled }) =>
