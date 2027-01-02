@@ -5454,6 +5454,137 @@ it.effect("notifies linked threads when detail changes draft status in either di
   }),
 );
 
+it.effect(
+  "publishes fresh detail summaries for hosts without native stacks and skips cache hits and stale epochs",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      let detailCalls = 0;
+      let hold = false;
+      const detailStarted = yield* Deferred.make<void>();
+      const releaseDetail = yield* Deferred.make<void>();
+      const reference = {
+        projectId: "p1" as ProjectId,
+        host: "git.sankuai.com",
+        repository: "acme/web",
+        number: 1,
+      };
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "web",
+            workspaceRoot: "/a",
+            repository: "acme/web",
+            provider: "meituan",
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getChangeRequest: (input) =>
+              Effect.gen(function* () {
+                detailCalls += 1;
+                if (hold) {
+                  yield* Deferred.succeed(detailStarted, undefined);
+                  yield* Deferred.await(releaseDetail);
+                }
+                return { ...hostedChangeRequest("Body"), number: input.number };
+              }),
+          }),
+        ],
+      });
+      const observed = yield* service.subscribeObservedSummaries;
+      yield* TestClock.setTime(1_000);
+      const read = () => service.detail({ ...reference, allowStale: false });
+      yield* read();
+      expect(detailCalls).toBe(1);
+
+      // A detail cache hit does not republish the same reading.
+      yield* read();
+      expect(detailCalls).toBe(1);
+
+      // A read the epoch invalidated while in flight must not publish its answer.
+      hold = true;
+      yield* TestClock.adjust("61 seconds");
+      const staleRead = yield* Effect.forkChild(read());
+      yield* Deferred.await(detailStarted);
+      yield* service.invalidate({ reference });
+      yield* Deferred.succeed(releaseDetail, undefined);
+      yield* Fiber.join(staleRead);
+      expect(detailCalls).toBe(2);
+
+      hold = false;
+      yield* read();
+      expect(detailCalls).toBe(3);
+
+      // End collection with a second pull request's fresh reading.
+      yield* service.detail({ ...reference, number: 2, allowStale: false });
+      const events = yield* Stream.runCollect(
+        observed.pipe(Stream.takeUntil((event) => event.number === 2, { excludeLast: true })),
+      );
+      expect(events.map((event) => event.number)).toEqual([1, 1]);
+      expect(events.map((event) => event.summary.observedAt)).toEqual([1_000, 62_000]);
+      expect(events[0]).toMatchObject({
+        host: "git.sankuai.com",
+        target: { provider: kind, origin: "https://git.sankuai.com" },
+        repository: "acme/web",
+        number: 1,
+      });
+      expect(events[0]?.credentialFingerprint.length).toBeGreaterThan(0);
+      expect(events[0]?.summary.provider).toBe(kind);
+      expect(events[0]?.summary.title).toBe("Change request 1");
+    }),
+);
+
+it.effect("does not publish detail summaries for hosts with native stacks", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    const github = fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+      getChangeRequest: () => Effect.succeed(hostedChangeRequest("Body")),
+    });
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        project({
+          id: "p2",
+          title: "code",
+          workspaceRoot: "/b",
+          repository: "acme/code",
+          provider: "meituan",
+          host: "git.sankuai.com",
+        }),
+      ],
+      providers: [
+        { ...github, capabilities: { ...github.capabilities, stacks: true } },
+        fakePullRequestProvider(kind, {
+          getChangeRequest: (input) =>
+            Effect.succeed({ ...hostedChangeRequest("Body"), number: input.number }),
+        }),
+      ],
+    });
+    const observed = yield* service.subscribeObservedSummaries;
+    yield* service.detail({
+      projectId: "p1" as ProjectId,
+      host: "github.com",
+      repository: "acme/web",
+      number: 1,
+      allowStale: false,
+    });
+    yield* service.detail({
+      projectId: "p2" as ProjectId,
+      host: "git.sankuai.com",
+      repository: "acme/code",
+      number: 2,
+      allowStale: false,
+    });
+    const events = yield* Stream.runCollect(
+      observed.pipe(Stream.takeUntil((event) => event.number === 2, { excludeLast: true })),
+    );
+    expect(events).toEqual([]);
+  }),
+);
+
 it.effect("deduplicates routed PR reports without dropping draft changes", () =>
   Effect.gen(function* () {
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };

@@ -153,6 +153,11 @@ export interface PullRequestStateChange extends ThreadPullRequestKey {
   readonly isDraft?: boolean;
 }
 
+export interface PullRequestObservedSummary extends ThreadPullRequestKey {
+  readonly credentialFingerprint: string;
+  readonly summary: PullRequestSummary;
+}
+
 const isMeituanPullRequestRef = (ref: Pick<PullRequestRef, "target" | "host">) => {
   const host = ref.host?.trim().toLowerCase();
   return (
@@ -313,6 +318,12 @@ export class PullRequestService extends Context.Service<
     >;
     readonly subscribeStateChanges: Effect.Effect<
       Stream.Stream<PullRequestStateChange>,
+      never,
+      Scope.Scope
+    >;
+    /** Summaries derived from fresh host detail reads on hosts without native stacks. */
+    readonly subscribeObservedSummaries: Effect.Effect<
+      Stream.Stream<PullRequestObservedSummary>,
       never,
       Scope.Scope
     >;
@@ -1156,6 +1167,7 @@ const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A,
 const make = Effect.gen(function* () {
   const mergedPullRequests = yield* PubSub.sliding<PullRequestMergeEvent>(64);
   const stateChanges = yield* PubSub.sliding<PullRequestStateChange>(64);
+  const observedSummaries = yield* PubSub.sliding<PullRequestObservedSummary>(64);
   const pullRequestRefreshEvents = yield* PubSub.sliding<PullRequestRefreshEvent>(64);
   let latestRefreshEvent: PullRequestRefreshEvent | null = null;
   let refreshSequence = 0;
@@ -5585,15 +5597,27 @@ const make = Effect.gen(function* () {
           }),
         ),
         Effect.tap((value: PullRequestDetail) =>
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
-            return shouldReplaceHeldSummary(key, summary)
-              ? putMeituanSummary(summary, {
-                  ref,
-                  refEpoch: readRefEpoch,
-                  generation: readGeneration,
-                })
-              : Effect.void;
+            if (!shouldReplaceHeldSummary(key, summary)) return;
+            yield* putMeituanSummary(summary, {
+              ref,
+              refEpoch: readRefEpoch,
+              generation: readGeneration,
+            });
+            if (refEpoch(ref) !== readRefEpoch || freshSummaryGlobalGeneration !== readGeneration) {
+              return;
+            }
+            const project = yield* requireProject(ref).pipe(Effect.option);
+            if (Option.isNone(project) || project.value.api.capabilities.stacks === true) return;
+            yield* PubSub.publish(observedSummaries, {
+              host: project.value.host,
+              ...(ref.target === undefined ? {} : { target: ref.target }),
+              repository: value.repository,
+              number: value.number,
+              credentialFingerprint: credentialFingerprintOfProject(project.value),
+              summary,
+            });
           }),
         ),
       );
@@ -7021,6 +7045,9 @@ const make = Effect.gen(function* () {
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),
     subscribeStateChanges: PubSub.subscribe(stateChanges).pipe(
+      Effect.map((subscription) => Stream.fromSubscription(subscription)),
+    ),
+    subscribeObservedSummaries: PubSub.subscribe(observedSummaries).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),
     reportState,
