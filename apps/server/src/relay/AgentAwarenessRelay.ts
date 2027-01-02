@@ -238,6 +238,8 @@ interface HeldCompletion {
   readonly resultAtMs: number;
   /** Left unsent by the process before this one, so it has waited already. */
   readonly restarted: boolean;
+  /** Whether the completion passed its initial 5-second confirmation. */
+  confirmed: boolean;
   /** When an earlier unread result of this thread was due, so back-to-back turns still alert. */
   readonly dueMs: number | null;
   /** Set while the alert waits to be read. */
@@ -1339,7 +1341,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       // The next run can end without a word, so a result nobody has read outlives its start.
       const held = heldCompletions.get(threadId);
       const nextRunWorks = held?.runId !== latestRunId && isHeartbeatPhase(snapshot.state?.phase);
-      if (held?.holdUntilMs === undefined || !nextRunWorks) heldCompletions.delete(threadId);
+      if ((!held?.confirmed && held?.holdUntilMs === undefined) || !nextRunWorks)
+        heldCompletions.delete(threadId);
     };
     if (
       publishedStateByThread.get(threadId) === publishIdentity &&
@@ -1390,6 +1393,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           held,
           nowMs,
           persisted?.runId === latestRunId ? persisted.resultAtMs : undefined,
+          persisted?.runId === latestRunId && persisted.state !== undefined,
         );
         heldCompletions.set(threadId, held);
       } else if (
@@ -1431,6 +1435,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
                 state: unsettled.state,
                 resultAtMs: persisted.resultAtMs,
                 restarted: true,
+                confirmed: persisted.state !== undefined,
                 dueMs: null,
               };
               heldCompletions.set(threadId, held);
@@ -1444,6 +1449,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
               state: persisted.state,
               resultAtMs: persisted.resultAtMs,
               restarted: true,
+              confirmed: true,
               dueMs: null,
             };
             heldCompletions.set(threadId, held);
@@ -1453,21 +1459,39 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       // What to alert, which the thread can hide: its next run said nothing, or it was settled. A
       // quiet run usually settles the thread too, so it is checked first.
       // Other queued or silent runs also project to null, and those replace the result.
-      const hidden =
-        snapshot.state !== null || held === undefined || Option.isNone(thread)
-          ? null
-          : (held.holdUntilMs !== undefined || held.restarted) &&
-              held.runId !== latestRunId &&
-              thread.value.latestRunQuiet === true
-            ? held.state
-            : thread.value.settledOverride === "settled"
-              ? resolveAgentAwarenessRelayPublishSnapshot({
-                  environmentId,
-                  thread: Option.some({ ...thread.value, settledOverride: null }),
-                  project,
-                  pendingSubagentRequest: null,
-                }).state
-              : null;
+      let hidden: RelayAgentActivityState | null = null;
+      if (snapshot.state === null && held !== undefined && Option.isSome(thread)) {
+        if (
+          (held.holdUntilMs !== undefined || held.confirmed) &&
+          held.runId !== latestRunId &&
+          thread.value.latestRunQuiet === true
+        ) {
+          hidden = held.state;
+        } else if (thread.value.settledOverride === "settled") {
+          const unsettled = resolveAgentAwarenessRelayPublishSnapshot({
+            environmentId,
+            thread: Option.some({ ...thread.value, settledOverride: null }),
+            project,
+            pendingSubagentRequest: null,
+          });
+          if (unsettled.state?.phase === "completed") {
+            hidden = unsettled.state;
+            if (held.runId !== latestRunId) {
+              held = holdCompletion(
+                thread.value,
+                unsettled.projectId,
+                unsettled.state,
+                held,
+                nowMs,
+                persisted?.runId === latestRunId ? persisted.resultAtMs : undefined,
+                persisted?.runId === latestRunId && persisted.state !== undefined,
+              );
+              heldCompletions.set(threadId, held);
+              publishConfirmDeadlines.delete(threadId);
+            }
+          }
+        }
+      }
       const completion =
         snapshot.state?.phase === "completed"
           ? snapshot.state
@@ -1488,7 +1512,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             hidePendingCompletion();
             yield* setPersistedHeldCompletion(
               threadId,
-              held.holdUntilMs !== undefined || held.runId !== latestRunId
+              held.confirmed || held.holdUntilMs !== undefined
                 ? {
                     runId: held.runId,
                     resultAtMs: held.resultAtMs,
@@ -1519,7 +1543,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             hidePendingCompletion();
             yield* setPersistedHeldCompletion(
               threadId,
-              held.holdUntilMs !== undefined || held.runId !== latestRunId
+              held.confirmed || held.holdUntilMs !== undefined
                 ? {
                     runId: held.runId,
                     resultAtMs: held.resultAtMs,
@@ -1563,6 +1587,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           return false;
         }
         if (wait === "hold") {
+          held.confirmed = true;
           hidePendingCompletion();
           publishConfirmDeadlines.delete(threadId);
           // A restart loses the hold, and the removal list then sends the result.
@@ -1690,6 +1715,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     previous: HeldCompletion | undefined,
     nowMs: number,
     persistedResultAtMs?: number,
+    persistedConfirmed = false,
   ): HeldCompletion => {
     const completedAtMs =
       thread.latestRunCompletedAt == null
@@ -1707,6 +1733,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         persistedResultAtMs ??
         (fromBackground || restarted ? DateTime.toEpochMillis(thread.updatedAt) : completedAtMs),
       restarted,
+      confirmed: persistedConfirmed,
       dueMs:
         previous?.holdUntilMs === undefined || resultReadSince(thread, previous.resultAtMs)
           ? null

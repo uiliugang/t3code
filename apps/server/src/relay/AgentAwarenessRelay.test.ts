@@ -3117,6 +3117,150 @@ describe("phone alert hold", () => {
   );
 
   it.effect.each([
+    {
+      name: "confirmed before restart, run-2 running observed",
+      waitBeforeRestart: "30 seconds" as const,
+      sawRunning: true,
+      expectedPhases: ["running", "completed", null] as ReadonlyArray<
+        RelayAgentActivityState["phase"] | null
+      >,
+    },
+    {
+      name: "confirmed before restart, run-2 coalesced to quiet settled",
+      waitBeforeRestart: "30 seconds" as const,
+      sawRunning: false,
+      expectedPhases: ["completed", null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+    {
+      name: "unconfirmed before restart, run-2 running observed",
+      waitBeforeRestart: "2 seconds" as const,
+      sawRunning: true,
+      expectedPhases: ["running", null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+    {
+      name: "unconfirmed before restart, run-2 coalesced to quiet settled",
+      waitBeforeRestart: "2 seconds" as const,
+      sawRunning: false,
+      expectedPhases: [null] as ReadonlyArray<RelayAgentActivityState["phase"] | null>,
+    },
+  ])(
+    "preserves only confirmed completions across restart confirmation ($name)",
+    ({ waitBeforeRestart, sawRunning, expectedPhases }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let resultAt = yield* DateTime.now;
+        const firstResult = () =>
+          finished("run-1", resultAt, { title: "First result", updatedAt: resultAt });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            resultAt = yield* DateTime.now;
+            yield* before.show(firstResult());
+            yield* before.pass(waitBeforeRestart);
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        yield* TestClock.adjust("30 seconds");
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(after.currentShell, firstResult());
+        yield* after.relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* after.relay.drain;
+
+        yield* TestClock.adjust("1 second");
+        if (sawRunning) {
+          yield* Ref.set(
+            after.currentShell,
+            shell({ latestRunId: RunId.make("run-2"), title: "Checking" }),
+          );
+          yield* after.relay.publishThread(THREAD_ID);
+          yield* TestClock.adjust("1 second");
+        }
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-2", yield* DateTime.now, {
+            title: "Checking",
+            latestRunQuiet: true,
+            settledOverride: "settled",
+          }),
+        );
+        yield* after.relay.publishThread(THREAD_ID);
+        for (const step of ["5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          expectedPhases,
+        );
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
+  it.effect.each([
+    { name: "with visit during run-2", visitedDuringRun2: true },
+    { name: "without visit during run-2", visitedDuringRun2: false },
+  ])(
+    "rebuilds held completion when a non-quiet follow-up settles immediately ($name)",
+    ({ visitedDuringRun2 }) =>
+      Effect.gen(function* () {
+        const { show, pass, phases, publications, send, currentShell } = yield* atDesk();
+        const run1At = yield* DateTime.now;
+        yield* show(finished("run-1", run1At));
+        yield* pass("30 seconds");
+        yield* show(shell({ latestRunId: RunId.make("run-2"), title: "Next" }));
+        yield* pass("5 seconds");
+        const visitedAt = visitedDuringRun2 ? yield* DateTime.now : null;
+        if (visitedAt !== null) {
+          yield* Ref.set(
+            currentShell,
+            shell({ latestRunId: RunId.make("run-2"), title: "Next", lastVisitedAt: visitedAt }),
+          );
+          yield* send(visit(visitedAt));
+        }
+        yield* pass("3 seconds");
+        const run2At = yield* DateTime.now;
+        yield* show(
+          finished("run-2", run2At, {
+            title: "Next",
+            lastVisitedAt: visitedAt,
+            settledOverride: "settled",
+          }),
+        );
+        if (visitedDuringRun2) {
+          yield* pass("119 seconds");
+          assert.deepEqual(phases(), ["running", "running"]);
+          yield* pass("1 second");
+          assert.deepEqual(phases(), ["running", "running", "completed"]);
+          assert.equal(
+            publications[2]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(run2At, { minutes: 2 })),
+          );
+        } else {
+          yield* pass("81 seconds");
+          assert.deepEqual(phases(), ["running", "running"]);
+          yield* pass("1 second");
+          assert.deepEqual(phases(), ["running", "running", "completed"]);
+          assert.equal(
+            publications[2]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(run1At, { minutes: 2 })),
+          );
+        }
+        yield* pass("5 seconds");
+        assert.deepEqual(phases(), ["running", "running", "completed", null]);
+      }),
+  );
+
+  it.effect.each([
     { case: "unread", mode: "unread" as const, waitBeforeStart: "30 seconds" as const },
     { case: "read", mode: "read" as const, waitBeforeStart: "30 seconds" as const },
     { case: "expired", mode: "expired" as const, waitBeforeStart: "245 seconds" as const },
