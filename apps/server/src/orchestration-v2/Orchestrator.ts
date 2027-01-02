@@ -248,6 +248,11 @@ import {
   runOutcome,
 } from "./RestartBackgroundNote.ts";
 import {
+  evaluateThreadSettleState,
+  THREAD_SETTLE_RECORD_FIELDS,
+  THREAD_SETTLE_RECORD_FILTER,
+} from "./threadSettleState.ts";
+import {
   isBufferedProviderNotification,
   isDelegatedResultItem,
   isLaunchCompletion,
@@ -2878,11 +2883,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageRoles: ["user"],
       });
       const deliveryRunId = messages[0]?.runId;
+      // Before dispatch the reservation only needs task IDs. Dispatch reads the results
+      // when it builds the wake message.
+      if (deliveryRunId == null) return { thread, parentRun, runs: [], messages, subagents: [] };
       const { runs, subagents } = yield* projectionStore.getThreadRecords(
         parentThreadId,
         ["runs", "subagents"],
         {
-          runIds: deliveryRunId == null ? [] : [deliveryRunId],
+          runIds: [deliveryRunId],
           subagentIds: [...delivery.taskIds, task.id],
         },
       );
@@ -3035,9 +3043,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             messageId: yield* mapDelegatedCompletionError(
               idAllocator.allocate.message({
                 threadId,
-                ordinal:
-                  (yield* mapDelegatedCompletionError(projectionStore.getMessageCount(threadId))) +
-                  1,
+                ordinal: cohort.nextGeneration,
               }),
             ),
             taskIds: pendingTaskIds,
@@ -5901,12 +5907,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           entry.checksPendingBefore !== undefined &&
           link?.watch?.checksPending === undefined,
       );
+      // Recording a merged autoMergeOutcome right after thread.settle / closeAfterRun cleared the
+      // watch keeps the persisted outcome faithful to what settlement actually did without letting
+      // stale cancellations overwrite an explicit user stop on an open thread.
+      const threadClosedForAutoMerge =
+        thread.settledOverride === "settled" ||
+        thread.settledAt !== null ||
+        thread.archivedAt !== null;
+      const recordingPostSettleOutcome =
+        wake === undefined &&
+        entries.length === 1 &&
+        entries[0]!.entry.watch === null &&
+        command.autoMergeOutcome?.status === "merged" &&
+        threadClosedForAutoMerge &&
+        entries[0]!.link?.watch === undefined &&
+        entries[0]!.link?.endedWatch?.startedAt === entries[0]!.entry.startedAt &&
+        entries[0]!.link?.autoMergeOutcome === undefined;
       if (
-        entries.some(
-          ({ entry, link }) =>
-            link?.watch?.startedAt !== entry.startedAt ||
-            (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
-        ) ||
+        (!recordingPostSettleOutcome &&
+          entries.some(
+            ({ entry, link }) =>
+              link?.watch?.startedAt !== entry.startedAt ||
+              (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
+          )) ||
         (wake && (inactive || raced)) ||
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
@@ -6432,15 +6455,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.settle") {
       const projection = yield* loadProjectionForCommand(
         command,
-        ["runs", "runtimeRequests", "providerThreads", "turnItems"],
-        {
-          // Background work ignores rolled-back runs, so it has to see them.
-          runStatuses: ["preparing", "starting", "running", "waiting", "queued", "rolled_back"],
-          latestRunLimit: 1,
-          runtimeRequestStatuses: ["pending"],
-          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-          turnItemStatuses: ["pending", "running", "waiting"],
-        },
+        THREAD_SETTLE_RECORD_FIELDS,
+        THREAD_SETTLE_RECORD_FILTER,
       );
       if (
         command.expectedLatestRunId !== undefined &&
@@ -6469,48 +6485,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queuedRuns.map((run) => run.userMessageId),
         )
         .pipe(mapDispatchError(command));
-      const automaticMessageIds = new Set(
-        [...queuedMessages.values()]
-          .filter(
-            (message) =>
-              message.role === "user" &&
-              (message.createdBy !== "user" ||
-                message.scheduledTaskId !== undefined ||
-                message.notification !== undefined ||
-                message.delegatedCompletion !== undefined),
-          )
-          .map((message) => message.id),
-      );
-      const automaticQueuedRuns = projection.runs.filter(
-        (run) => run.status === "queued" && automaticMessageIds.has(run.userMessageId),
-      );
-      const runningRunExists = projection.runs.some((run) =>
-        ["preparing", "starting", "running", "waiting"].includes(run.status),
-      );
-      const queuedMessageExists = projection.runs.some(
-        (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
-      );
-      const pendingRequests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending",
-      );
-      const blockingRequestExists = pendingRequests.some(
-        (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
-      );
-      // Settling detaches the provider session, which ends the work running inside it. Hold for
-      // the work auto-settle waits on. Delegated tasks run in their own thread and survive.
-      const awaitedSessionWorkExists =
-        !runningRunExists &&
-        backgroundWorkHoldsCompletion(
-          derivePendingBackgroundWork({
-            latestRun: latestStartedRun,
-            providerThreads: projection.providerThreads,
-            turnItems: projection.turnItems.filter(
-              (item) => item.type !== "subagent" || item.origin !== "app_owned",
-            ),
-            activeProviderThreadId: projection.thread.activeProviderThreadId,
-            runs: projection.runs,
-          }),
-        );
+      const {
+        pendingRequests,
+        automaticQueuedRuns,
+        blockingRequestExists,
+        runningRunExists,
+        queuedMessageExists,
+        awaitedSessionWorkExists,
+      } = evaluateThreadSettleState({
+        runs: projection.runs,
+        latestStartedRun,
+        queuedMessages,
+        runtimeRequests: projection.runtimeRequests,
+        providerThreads: projection.providerThreads,
+        turnItems: projection.turnItems,
+        activeProviderThreadId: projection.thread.activeProviderThreadId,
+      });
       const blocker = blockingRequestExists
         ? "is waiting on an approval or question. Answer it before settling."
         : runningRunExists
@@ -7561,6 +7551,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       conflicting: false,
                       checksPending: command.checksPending ?? true,
                       ...(command.checksPending !== false ? { checksAwaitedSince: startedAt } : {}),
+                      ...(command.type === "thread.pull-request.watch" &&
+                        command.checksUnknown && { checksUnknown: true }),
                       remarksThrough: startedAt,
                       remarkIds: [],
                       wakes: 0,
@@ -7624,7 +7616,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !isConditionalPullRequestWatchStop(command) &&
             existing.watch === undefined &&
             isRewatchableAutoMergeCancellation(existing);
-          if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
+          const recordingAutoMergeOutcome =
+            command.type === "thread.pull-request-watch.sync" &&
+            watch === undefined &&
+            command.autoMergeOutcome?.status === "merged" &&
+            (thread.settledOverride === "settled" ||
+              thread.settledAt !== null ||
+              thread.archivedAt !== null) &&
+            existing.watch === undefined &&
+            existing.endedWatch?.startedAt === command.startedAt &&
+            existing.autoMergeOutcome === undefined;
+          if (
+            watch === existing.watch &&
+            links === linked &&
+            !clearingRewatchableAutoMergeCancel &&
+            !recordingAutoMergeOutcome
+          ) {
             return thread;
           }
           if (
@@ -10258,9 +10265,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // keeps that name instead of a title generated from a terse prompt such as "work on this".
     const seedsUntitledThread =
       command.titleSeed !== undefined &&
-      (yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command))) ===
-        0 &&
-      !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);
+      !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed) &&
+      !(yield* projectionStore.hasMessages(command.threadId).pipe(mapDispatchError(command)));
     if (
       !isNativeMaintenanceCommand(command) &&
       (seedsUntitledThread ||
@@ -18004,10 +18010,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ((child.thread.forkedFrom?.type === "node" &&
           child.thread.forkedFrom.nodeId === subagent.id) ||
           (yield* projectionStore
-            .getThreadRecords(childThreadId, ["runs"])
-            .pipe(Effect.mapError(projectionError))).runs.some(
-            (childRun) => childRun.delegatedTaskId === subagent.id,
-          ))
+            .hasRunForDelegatedTask(childThreadId, subagent.id)
+            .pipe(Effect.mapError(projectionError))))
       )
         return;
       const records = yield* loadProjectionForCommand(command, ["nodes", "turnItems"], {
@@ -19667,10 +19671,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const messageId = yield* mapDelegatedCompletionError(
       idAllocator.allocate.message({
         threadId: input.parentRun.threadId,
-        ordinal:
-          (yield* mapDelegatedCompletionError(
-            projectionStore.getMessageCount(input.parentRun.threadId),
-          )) + 1,
+        ordinal: generation,
       }),
     );
     const nextCohort = {
@@ -20514,10 +20515,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             messageId: yield* mapDelegatedCompletionError(
               idAllocator.allocate.message({
                 threadId,
-                ordinal:
-                  (yield* mapDelegatedCompletionError(
-                    projectionStore.getMessageCount(projection.thread.id),
-                  )) + 1,
+                ordinal: cohort.nextGeneration,
               }),
             ),
             taskIds: pendingTaskIds,

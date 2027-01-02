@@ -30,7 +30,7 @@ describe("AppRouteModal", () => {
     expect(onCommit).toHaveBeenCalledWith("Keep titles short");
   });
 
-  // regression: #42075. Navigation: Back (mod+[) leaves the Settings route without closing the dialog.
+  // regression: #42075. Navigation: Back (mod+arrowleft) leaves the Settings route without closing the dialog.
   it("commits a focused field when the route goes back", async () => {
     const onCommit = vi.fn();
     function SettingsRoute() {

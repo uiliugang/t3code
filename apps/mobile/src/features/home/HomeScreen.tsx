@@ -7,6 +7,11 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useActiveNewTask } from "../../state/active-new-task";
+import {
+  setMobileActionableFilterActive,
+  useMobileActionableFilterActive,
+  useMobileSidebarTriageEnabled,
+} from "../../state/sidebarTriage";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react-native";
@@ -223,6 +228,11 @@ interface HomeScreenProps {
   readonly onMoveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
+    options?: {
+      readonly skipActiveReorder?: boolean;
+      readonly actionableOnly?: boolean;
+      readonly workingShelfEnabled?: boolean;
+    },
   ) => Promise<boolean>;
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -648,7 +658,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleSnoozeThread = props.onSnoozeThread;
   const handleUnsnoozeThread = props.onUnsnoozeThread;
   const handlePinThread = props.onPinThread;
-  const handleMoveThread = props.onMoveThread;
+  const onMoveThread = props.onMoveThread;
   const handleUnpinThread = props.onUnpinThread;
   const handleSetThreadAutoSettle = props.onSetThreadAutoSettle;
   const handleRegenerateThreadTitle = props.onRegenerateThreadTitle;
@@ -692,6 +702,39 @@ export function HomeScreen(props: HomeScreenProps) {
   const tagGroupSortOrder = props.tagGroupSortOrder ?? prefTagGroupSortOrder;
   const collapsedTagGroupKeys = props.collapsedTagGroupKeys ?? prefCollapsedTagGroupKeys;
   const toggleTagGroup = props.onToggleTagGroup ?? prefToggleTagGroup;
+  const triageEnabled = useMobileSidebarTriageEnabled();
+  const actionableFilterActive = useMobileActionableFilterActive();
+  const actionableOnly = triageEnabled && actionableFilterActive;
+  const [triageCollapsedTagGroupKeys, setTriageCollapsedTagGroupKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [wasActionableOnly, setWasActionableOnly] = useState(actionableOnly);
+  if (wasActionableOnly !== actionableOnly) {
+    setWasActionableOnly(actionableOnly);
+    if (actionableOnly) {
+      setTriageCollapsedTagGroupKeys(new Set());
+    }
+  }
+  const effectiveCollapsedTagGroupKeys = actionableOnly
+    ? triageCollapsedTagGroupKeys
+    : collapsedTagGroupKeys;
+  const effectiveToggleTagGroup = (groupKey: string) => {
+    if (actionableOnly) {
+      setTriageCollapsedTagGroupKeys((current) => {
+        const next = new Set(current);
+        if (!next.delete(groupKey)) next.add(groupKey);
+        return next;
+      });
+      return;
+    }
+    toggleTagGroup(groupKey);
+  };
+  const effectiveWorkingShelfEnabled = workingShelfEnabled && sidebarGroupBy === "none";
+  const handleMoveThread = (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) =>
+    onMoveThread(thread, direction, {
+      actionableOnly,
+      workingShelfEnabled: effectiveWorkingShelfEnabled,
+    });
   const tagRegistry = useMergedTagRegistry();
   const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
@@ -718,8 +761,10 @@ export function HomeScreen(props: HomeScreenProps) {
     tagGroupSortOrder,
     projects: props.projects,
     tagRegistry,
-    collapsedKeys: collapsedTagGroupKeys,
+    collapsedKeys: effectiveCollapsedTagGroupKeys,
     selectedThreadKey,
+    hideEmptyPinnedTags: actionableOnly,
+    preserveThreadOrder: actionableOnly,
   });
   const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
@@ -800,8 +845,9 @@ export function HomeScreen(props: HomeScreenProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
+    actionableOnly,
     projectFolders,
     buildGroupedProjection,
     snoozedShelfExpanded,
@@ -1016,7 +1062,7 @@ export function HomeScreen(props: HomeScreenProps) {
       }
       return renderThreadListTagGroupRow({
         item,
-        onToggle: toggleTagGroup,
+        onToggle: effectiveToggleTagGroup,
         onToggleShowAll: toggleTagGroupShowAll,
         onNewThreadForTag: (tagId) => startTagQuickThread(tagId),
         onChooseRepositoriesForTag: (tagId) => startTagQuickThread(tagId, { forcePicker: true }),
@@ -1427,7 +1473,24 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const listHeader =
+  const hasNoActionableRows =
+    actionableOnly &&
+    !hasSearchQuery &&
+    threadListLayout.items.every((item) => item.variant === "slim");
+  const actionableEmptyBanner =
+    hasNoActionableRows && threadListItems.length > 0 ? (
+      <View className="px-4 py-4">
+        <EmptyState
+          icon="tray"
+          title={gt`No threads needing your action`}
+          detail={gt`All active threads are currently working, waiting, or settled.`}
+          actionLabel={gt`Show all threads`}
+          onAction={() => setMobileActionableFilterActive(false)}
+          variant="plain"
+        />
+      </View>
+    ) : null;
+  const baseListHeader =
     Platform.OS === "ios" ? (
       activeScopeBar
     ) : showActiveScopeBar ? (
@@ -1435,6 +1498,14 @@ export function HomeScreen(props: HomeScreenProps) {
     ) : (
       <HomeTopContentSpacer />
     );
+  const listHeader = actionableEmptyBanner ? (
+    <>
+      {baseListHeader}
+      {actionableEmptyBanner}
+    </>
+  ) : (
+    baseListHeader
+  );
 
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -1456,6 +1527,15 @@ export function HomeScreen(props: HomeScreenProps) {
         icon="magnifyingglass"
         title={t("No results")}
         detail={t('No threads matching "{query}".', { query: props.searchQuery })}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
+    ) : actionableOnly ? (
+      <EmptyState
+        icon="tray"
+        title={gt`No threads needing your action`}
+        detail={gt`All active threads are currently working, waiting, or settled.`}
+        actionLabel={gt`Show all threads`}
+        onAction={() => setMobileActionableFilterActive(false)}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : selectedProjectScopes.length > 0 ? (

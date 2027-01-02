@@ -194,6 +194,18 @@ describe("CodexAdapter assistant message streaming", () => {
       yield* TestClock.adjust("50 millis");
       yield* Effect.yieldNow;
       assert.equal((yield* Ref.get(updates)).length, 2);
+
+      // If interrupted, the final snapshot must include text received after the first flush.
+      const held = { turnId: "turn-2", itemId: "message-3", onlyFirstSnapshot: true };
+      for (const delta of ["first", " and last"]) {
+        yield* coalescer.append({ ...held, delta });
+        yield* TestClock.adjust("50 millis");
+      }
+      yield* coalescer.flushTurn(held.turnId);
+      assert.deepEqual((yield* Ref.get(updates)).slice(2), [
+        { turnId: "turn-2", itemId: "message-3", text: "first", completed: false },
+        { turnId: "turn-2", itemId: "message-3", text: "first and last", completed: true },
+      ]);
     }),
   );
 });
@@ -1998,7 +2010,10 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.deepEqual(config["mcp_servers.t3-code"], {
         url: "http://127.0.0.1:43123/mcp",
         tool_timeout_sec: 3_900,
-        http_headers: { Authorization: "Bearer secret-codex-token" },
+        http_headers: {
+          Authorization: "Bearer secret-codex-token",
+          "t3-omit-image-structured-content": "1",
+        },
         disabled_tools: ["t3_thread_wait", "delegate_task"],
       });
       assert.deepEqual(config["mcp_servers.t3-code-direct"], {
@@ -2762,6 +2777,103 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       );
       assert.equal(items[0]?.id, items[1]?.id);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps a compaction Codex starts after Stop from ending the next message", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const compactionEnded = yield* Deferred.make<void>();
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: "late-compaction-after-stop",
+        client: {
+          onRequest: (method, params, ctrl, fallback) => {
+            // Codex handles one thread's requests in order.
+            if (method === "turn/start")
+              return Deferred.await(compactionEnded).pipe(Effect.andThen(fallback()));
+            if (method !== "thread/compact/start") return fallback();
+            const threadId = (params as { readonly threadId: string }).threadId;
+            const turnId = "late-compact-turn";
+            // Codex keeps going when nobody waits for its answer anymore.
+            return ctrl
+              .schedule(
+                Deferred.await(answer).pipe(
+                  Effect.andThen(ctrl.emitTurnStarted({ threadId, turnId })),
+                  Effect.andThen(ctrl.completeTurn({ threadId, turnId, status: "completed" })),
+                  Effect.andThen(Deferred.succeed(compactionEnded, undefined)),
+                ),
+              )
+              .pipe(
+                Effect.andThen(Deferred.succeed(asked, undefined)),
+                Effect.andThen(Deferred.await(compactionEnded)),
+                Effect.as({}),
+              );
+          },
+        },
+      });
+      const compaction = yield* thread.compact().pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(asked);
+      yield* Fiber.interrupt(compaction);
+      const next = yield* thread
+        .turn("Next question.")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(answer, undefined);
+      assert.equal((yield* Fiber.join(next)).terminal.status, "completed");
+      assert.notInclude(
+        harness
+          .eventsOf("provider_turn.updated")
+          .map((event) => event.providerTurn.nativeTurnRef?.nativeId),
+        "late-compact-turn",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["Next question.", "/compact"])(
+    "fails only the start that waits when Codex never starts a stopped compaction (%s)",
+    (text) =>
+      Effect.gen(function* () {
+        const asked = yield* Deferred.make<void>();
+        const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({
+          scenario: "stopped-compaction-never-starts",
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "thread/compact/start"
+                ? Deferred.succeed(asked, undefined).pipe(Effect.andThen(Effect.never))
+                : fallback(),
+          },
+        });
+        const compaction = yield* thread
+          .compact()
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(asked);
+        yield* Fiber.interrupt(compaction);
+        const sent = controller.requests().length;
+        const next = yield* (text === "/compact" ? thread.compact() : thread.startTurn(text)).pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 minutes");
+        assert.isEmpty(
+          controller
+            .requests()
+            .slice(sent)
+            .filter(({ method }) => method === "turn/start" || method === "thread/compact/start"),
+        );
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(next)));
+        const other = yield* harness.ensureThread({ threadId: ThreadId.make("thread-healthy") });
+        assert.equal((yield* other.turn("Still there?")).terminal.status, "completed");
+        // A start after the limit is still the stopped compaction, and the thread works again.
+        const late = { threadId: nativeThreadId(), turnId: "late-compact-turn" };
+        yield* controller.emitTurnStarted(late);
+        yield* controller.completeTurn({ ...late, status: "interrupted" });
+        assert.equal((yield* thread.turn("And now?")).terminal.status, "completed");
+        assert.notInclude(
+          harness
+            .eventsOf("provider_turn.updated")
+            .map((event) => event.providerTurn.nativeTurnRef?.nativeId),
+          late.turnId,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each([
@@ -5246,6 +5358,61 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       assert.isFalse(yield* hasPendingBackgroundWork);
       assert.lengthOf(continuationRequests, 1);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["released", "kept by a persistent monitor"] as const)(
+    "ignores a cancelled command's late completion after its native thread closes (turn %s)",
+    (turn) =>
+      Effect.gen(function* () {
+        const { harness, thread, controller, nativeThreadId, continuationRequests } =
+          yield* openCodexHarness({
+            scenario: "codex-bg-cancelled-thread-closed",
+            client: {
+              onTurnStart: ({ threadId, turnId, controller }) =>
+                Effect.gen(function* () {
+                  yield* controller.emitCommand({
+                    threadId,
+                    turnId,
+                    id: "bg-cmd",
+                    command: BG_COMMAND,
+                    processId: "4242",
+                    status: "inProgress",
+                  });
+                  if (turn === "kept by a persistent monitor") {
+                    yield* controller.emitItem({
+                      phase: "started",
+                      threadId,
+                      turnId,
+                      item: {
+                        type: "dynamicToolCall",
+                        id: "persistent-monitor",
+                        namespace: "grok",
+                        tool: "monitor",
+                        status: "inProgress",
+                        arguments: { persistent: true, command: "tail -f" },
+                      },
+                    });
+                  }
+                  yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+                }),
+            },
+          });
+        yield* thread.turn("Start bg.");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "command_execution" && e.turnItem.status === "cancelled",
+        );
+        yield* controller.emitNotification("thread/closed", { threadId: nativeThreadId() });
+        yield* controller.emitCommand({
+          threadId: nativeThreadId(),
+          turnId: "fake-codex-turn-1",
+          id: "bg-cmd",
+          command: BG_COMMAND,
+          processId: "4242",
+          status: "completed",
+        });
+        assert.isEmpty(continuationRequests);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("keeps commands interrupted after native thread closure and waits on awaitClosed", () =>

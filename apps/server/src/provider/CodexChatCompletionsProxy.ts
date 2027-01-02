@@ -12,6 +12,7 @@ import {
   buildResponsesToolCallItem,
   ChatChunk,
   CodexResponsesRequest,
+  compactChatCompletionsInlineImages,
   type CodexToolMap,
   fromChatCompletion,
   toChatCompletions,
@@ -19,7 +20,9 @@ import {
 } from "./CodexChatCompletions.ts";
 
 const { z } = NodeModule.createRequire(import.meta.url)("zod") as typeof Zod;
-const MAX_BYTES = 16 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_UPSTREAM_REQUEST_BYTES = 12 * 1024 * 1024;
 const MAX_ERROR_BYTES = 16 * 1024;
 const MAX_ERROR_MESSAGE_CHARS = 240;
 const DEFAULT_RATE_LIMIT_MAX_RETRIES = 5;
@@ -219,17 +222,100 @@ function isNonRetryable429(info: UpstreamErrorInfo): boolean {
   );
 }
 
+type PreparedResponsesRequest =
+  | { readonly ok: false; readonly status: number; readonly message: string }
+  | {
+      readonly ok: true;
+      readonly model: string;
+      readonly stream: boolean;
+      readonly toolMap: CodexToolMap;
+      readonly compacted: ReturnType<typeof compactChatCompletionsInlineImages>;
+    };
+
+/**
+ * Isolated helper so raw incoming buffers, parsed Responses input, and uncompacted messages can
+ * be garbage-collected before upstream retries or long-lived SSE streaming begin.
+ */
+async function prepareResponsesProxyRequest(
+  request: NodeHttp.IncomingMessage,
+  maxRequestBytes: number,
+  maxUpstreamRequestBytes: number,
+): Promise<PreparedResponsesRequest> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > maxRequestBytes) {
+      return { ok: false, status: 413, message: "Request exceeds the local proxy limit." };
+    }
+    chunks.push(buffer);
+  }
+  const parsed = CodexResponsesRequest.safeParse(
+    (() => {
+      try {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return undefined;
+      }
+    })(),
+  );
+  if (!parsed.success) {
+    return { ok: false, status: 400, message: "Unsupported or malformed Responses API request." };
+  }
+  let translated: ReturnType<typeof toChatCompletions>;
+  try {
+    translated = toChatCompletions(parsed.data);
+  } catch {
+    return { ok: false, status: 400, message: "Unsupported or malformed Responses API request." };
+  }
+  return {
+    ok: true,
+    model: parsed.data.model,
+    stream: parsed.data.stream,
+    toolMap: translated.toolMap,
+    compacted: compactChatCompletionsInlineImages(translated.body, {
+      maxBytes: maxUpstreamRequestBytes,
+      keepAtLeastNewest: 1,
+    }),
+  };
+}
+
+function shrinkForUpstream413(
+  compacted: ReturnType<typeof compactChatCompletionsInlineImages>,
+): ReturnType<typeof compactChatCompletionsInlineImages> | undefined {
+  if (compacted.remainingInlineImages <= 0) return undefined;
+  const targets = compacted.remainingInlineImages > 1 ? [1, 0] : [0];
+  for (const target of targets) {
+    const shrunk = compactChatCompletionsInlineImages(compacted.body, {
+      maxInlineImages: target,
+      keepAtLeastNewest: target,
+    });
+    if (shrunk.omittedCount > 0 && shrunk.bytes < compacted.bytes) {
+      return shrunk;
+    }
+  }
+  return undefined;
+}
+
 export async function startCodexChatCompletionsProxy(options: {
   baseUrl: string;
   apiKey: string;
   token?: string;
   port?: number;
+  maxRequestBytes?: number;
+  maxUpstreamRequestBytes?: number;
   rateLimitRetry?: CodexChatCompletionsRateLimitRetryOptions;
 }) {
   const error = codexByokUrlError(options.baseUrl);
   if (error || !options.apiKey.trim()) throw new Error(error ?? "Configure an upstream API key.");
   const endpoint = options.baseUrl.trim().replace(/\/+$/, "");
   const token = options.token ?? NodeCrypto.randomUUID();
+  const maxRequestBytes = Math.max(1, options.maxRequestBytes ?? MAX_REQUEST_BYTES);
+  const maxUpstreamRequestBytes = Math.max(
+    1,
+    options.maxUpstreamRequestBytes ?? DEFAULT_MAX_UPSTREAM_REQUEST_BYTES,
+  );
   const maxRateLimitRetries = Math.max(
     0,
     options.rateLimitRetry?.maxRetries ?? DEFAULT_RATE_LIMIT_MAX_RETRIES,
@@ -340,38 +426,18 @@ export async function startCodexChatCompletionsProxy(options: {
         fail(404, "Unsupported proxy endpoint.");
         return;
       }
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      for await (const chunk of request) {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        bytes += buffer.length;
-        if (bytes > MAX_BYTES) {
-          fail(413, "Request exceeds the local proxy limit.");
-          return;
-        }
-        chunks.push(buffer);
-      }
-      const parsed = CodexResponsesRequest.safeParse(
-        (() => {
-          try {
-            return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          } catch {
-            return undefined;
-          }
-        })(),
+      const prepared = await prepareResponsesProxyRequest(
+        request,
+        maxRequestBytes,
+        maxUpstreamRequestBytes,
       );
-      if (!parsed.success) {
-        fail(400, "Unsupported or malformed Responses API request.");
+      if (!prepared.ok) {
+        fail(prepared.status, prepared.message);
         return;
       }
-      let translated: ReturnType<typeof toChatCompletions>;
-      try {
-        translated = toChatCompletions(parsed.data);
-      } catch {
-        fail(400, "Unsupported or malformed Responses API request.");
-        return;
-      }
-      const serializedBody = JSON.stringify(translated.body);
+      const { model, stream, toolMap } = prepared;
+      let compacted: ReturnType<typeof compactChatCompletionsInlineImages> | undefined =
+        prepared.compacted;
       let waitedMs = 0;
       if (maxRateLimitRetries > 0) {
         const cooldownRemaining = rateLimitCooldownUntil - now();
@@ -387,12 +453,13 @@ export async function startCodexChatCompletionsProxy(options: {
       let failureStatus = 502;
       let failureHeaders: Record<string, string> = {};
       let failureError: UpstreamErrorInfo = {};
-      // Codex CLI does not retry HTTP 429 by default; bridge short rate-limit windows here.
-      for (let attempt = 0; ; attempt++) {
+      let rateLimitAttempt = 0;
+      // Codex CLI does not retry HTTP 429 by default, and stateless histories can exceed upstream 413 limits.
+      for (;;) {
         const candidate = await fetch(`${endpoint}/chat/completions`, {
           method: "POST",
           headers,
-          body: serializedBody,
+          body: compacted.serialized,
           signal,
           redirect: "error",
         });
@@ -403,9 +470,17 @@ export async function startCodexChatCompletionsProxy(options: {
         failureStatus = candidate.status;
         failureHeaders = pickForwardedErrorHeaders(candidate.headers, options.apiKey);
         failureError = await readUpstreamError(candidate, options.apiKey, signal);
+        if (candidate.status === 413) {
+          const shrunk = shrinkForUpstream413(compacted);
+          if (shrunk) {
+            compacted = shrunk;
+            continue;
+          }
+          break;
+        }
         if (
           candidate.status !== 429 ||
-          attempt >= maxRateLimitRetries ||
+          rateLimitAttempt >= maxRateLimitRetries ||
           isNonRetryable429(failureError)
         ) {
           break;
@@ -419,17 +494,19 @@ export async function startCodexChatCompletionsProxy(options: {
           delayMs = retryAfterMs;
         } else {
           if (remainingBudget <= 0) break;
-          const exponentialMs = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+          const exponentialMs = Math.min(maxDelayMs, baseDelayMs * 2 ** rateLimitAttempt);
           const maxJitter = Math.round(exponentialMs * jitterRatio);
           const jitteredMs =
             exponentialMs + (maxJitter > 0 ? NodeCrypto.randomInt(0, maxJitter + 1) : 0);
           delayMs = Math.min(jitteredMs, remainingBudget);
           if (delayMs <= 0) break;
         }
+        rateLimitAttempt += 1;
         rateLimitCooldownUntil = Math.max(rateLimitCooldownUntil, currentNow + delayMs);
         await sleep(delayMs, signal);
         waitedMs += delayMs;
       }
+      compacted = undefined;
       if (!upstream) {
         failUpstream(
           failureStatus,
@@ -439,8 +516,8 @@ export async function startCodexChatCompletionsProxy(options: {
         );
         return;
       }
-      if (!parsed.data.stream) {
-        json(200, fromChatCompletion(await upstream.json(), parsed.data.model, translated.toolMap));
+      if (!stream) {
+        json(200, fromChatCompletion(await upstream.json(), model, toolMap));
         return;
       }
       if (!upstream.body || !upstream.headers.get("content-type")?.includes("text/event-stream")) {
@@ -452,8 +529,8 @@ export async function startCodexChatCompletionsProxy(options: {
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       await translateStream(
         upstream.body,
-        parsed.data.model,
-        translated.toolMap,
+        model,
+        toolMap,
         streamResponseId,
         options.apiKey,
         response,
@@ -689,7 +766,7 @@ async function translateStream(
   try {
     for await (const line of lines) {
       bytes += Buffer.byteLength(line);
-      if (bytes > MAX_BYTES) throw new Error("Upstream response exceeds limit");
+      if (bytes > MAX_RESPONSE_BYTES) throw new Error("Upstream response exceeds limit");
       if (line.startsWith("data:")) {
         data.push(line.slice(5).trimStart());
         continue;

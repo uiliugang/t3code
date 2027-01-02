@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   botLaneThreadIdFor,
   CommandId,
@@ -8,8 +9,10 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ServerSettingsError,
   SourceControlProviderKind,
   ThreadId,
@@ -44,12 +47,15 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -168,6 +174,9 @@ interface HarnessOptions {
   readonly detailEntered?: Deferred.Deferred<void>;
   readonly detailRelease?: Deferred.Deferred<void>;
   readonly mergeActionSummary?: ProviderChangeRequestSummary;
+  readonly onMergeAction?: (context: {
+    readonly getThread: () => Effect.Effect<OrchestrationV2ThreadShell | null>;
+  }) => Effect.Effect<void, PullRequestProviderError>;
   readonly snoozedUntil?: string;
   readonly onSummaryCwd?: (cwd: string) => void;
   readonly onDetailCwd?: (cwd: string) => void;
@@ -187,6 +196,7 @@ interface HarnessOptions {
     | undefined;
   readonly beforeDispatch?: ((command: OrchestrationCommand) => Effect.Effect<void>) | undefined;
   readonly onDispatchResult?: (result: Orchestrator.OrchestratorV2DispatchResult) => void;
+  readonly withThreadManagement?: boolean;
   readonly failSettingsReadRef?: Ref.Ref<boolean> | undefined;
   readonly onSettingsRead?: (() => Effect.Effect<void>) | undefined;
   readonly threadShellGate?:
@@ -242,7 +252,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("no provider session expected"),
   };
-  const runtimeLayer = ProviderReplayHarness.layerWithRegistry(
+  const baseRuntimeLayer = ProviderReplayHarness.layerWithRegistry(
     { name: "pr-watch-service" },
     ProviderAdapterRegistry.layerFromAdapters(
       options.registerCodexAdapter === true
@@ -260,6 +270,8 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
     Layer.provide(NodeCrypto.layerDigest),
     Layer.provide(databaseLayer),
   );
+  const projectionLayer = ProjectionStore.layer.pipe(Layer.provide(databaseLayer));
+  const runtimeLayer = Layer.mergeAll(baseRuntimeLayer, projectionLayer);
 
   const runtimeContext = yield* Layer.build(runtimeLayer);
   const engine = Context.get(runtimeContext, Orchestrator.OrchestratorV2);
@@ -423,14 +435,42 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           }),
         runAction: (input) =>
           Ref.update(mergeActions, (existing) => [...existing, input]).pipe(
+            Effect.andThen(
+              options.onMergeAction?.({
+                getThread: () => engine.getThreadShell(thread.id).pipe(Effect.orDie),
+              }) ?? Effect.void,
+            ),
             Effect.as(options.mergeActionSummary),
           ),
       }),
     ],
   });
 
+  const threadManagementContext = options.withThreadManagement
+    ? yield* Layer.build(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(DocumentText.layer),
+          Layer.provide(Layer.succeedContext(runtimeContext)),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(databaseLayer))),
+          Layer.provide(databaseLayer),
+          Layer.provide(ServerSettings.layerTest({})),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      )
+    : null;
+  const threadManagementLayer =
+    threadManagementContext === null
+      ? Layer.empty
+      : Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          Context.get(threadManagementContext, ThreadManagementService.ThreadManagementService),
+        );
+
   const dependencies = Layer.mergeAll(
     observedOrchestrator,
+    Layer.succeed(ProjectionStore.ProjectionStoreV2, projectionStore),
+    threadManagementLayer,
     prHarness.layer,
     Layer.succeed(ProjectService.ProjectService, prHarness.projectService),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
@@ -441,6 +481,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   return {
     commands,
     mergeActions,
+    engine,
     executor,
     serverSettings,
     streamDomainEvents: engine.streamDomainEvents,
@@ -1775,6 +1816,290 @@ describe("PullRequestWatchService", () => {
         expect(after?.pullRequests?.[0]?.watch?.autoMerge?.settleOnMerge).toBe(true);
       }),
     ),
+  );
+
+  it.effect(
+    "merges and defers settlement when a turn is running, clears the merged watch, and settles on turn completion",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const watchedLink: ThreadPullRequestLink = {
+            ...makeLink(11, { headBranch: "feature" }),
+            watch: {
+              startedAt: "2026-08-20T00:00:00.000Z",
+              headSha: "deadbeef01",
+              failedChecks: [],
+              passed: false,
+              passedChecks: [],
+              remarksThrough: "2026-08-20T00:00:00.000Z",
+              remarkIds: [],
+              conflicting: false,
+              wakes: 0,
+              checksPending: false,
+            },
+          };
+          const harness = yield* makeHarness({
+            withThreadManagement: true,
+            thread: makeThread([watchedLink]),
+            detailChecks: [{ name: "ci", status: "success", description: null, url: null }],
+          });
+          const run = {
+            id: RunId.make("run:auto-merge-running:1"),
+            threadId: THREAD_ID,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:auto-merge-running:1"),
+            rootNodeId: NodeId.make("node:auto-merge-running:1"),
+            activeAttemptId: null,
+            status: "running" as const,
+            queuePosition: null,
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("evt:auto-merge-running:run"),
+              type: "run.created",
+              threadId: THREAD_ID,
+              runId: run.id,
+              occurredAt: NOW,
+              payload: run,
+            },
+          ]);
+
+          const settledEvent = yield* harness.engine
+            .streamStoredEventsFrom({
+              threadId: THREAD_ID,
+              afterSequence: 0,
+              eventType: "thread.settled",
+            })
+            .pipe(Stream.runHead, Effect.forkChild);
+
+          const result = yield* harness.setAutoMergeSettle({ enabled: true });
+          expect(result).toMatchObject({
+            status: "merged",
+            number: 11,
+            settlement: "deferred",
+          });
+          expect(yield* Ref.get(harness.mergeActions)).toHaveLength(1);
+          const whileRunning = yield* harness.getThread();
+          expect(whileRunning?.settledOverride).not.toBe("settled");
+          expect(whileRunning?.pullRequests?.[0]?.watch).toBeUndefined();
+
+          const completedAt = DateTime.makeUnsafe("2026-08-20T00:01:00.000Z");
+          yield* harness.writeEvents([
+            {
+              id: EventId.make("evt:auto-merge-running:complete"),
+              type: "run.updated",
+              threadId: THREAD_ID,
+              runId: run.id,
+              occurredAt: completedAt,
+              payload: { ...run, status: "completed", completedAt },
+            },
+          ]);
+          yield* Fiber.join(settledEvent);
+          const settled = yield* harness.getThread();
+          expect(settled?.settledOverride).toBe("settled");
+        }),
+      ),
+  );
+
+  it.effect(
+    "merges without failing and leaves the thread open when a user message is queued or approval is pending",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const watchedLink: ThreadPullRequestLink = {
+            ...makeLink(12, { headBranch: "feature" }),
+            watch: {
+              startedAt: "2026-08-20T00:00:00.000Z",
+              headSha: "deadbeef01",
+              failedChecks: [],
+              passed: false,
+              passedChecks: [],
+              remarksThrough: "2026-08-20T00:00:00.000Z",
+              remarkIds: [],
+              conflicting: false,
+              wakes: 0,
+              checksPending: false,
+            },
+          };
+          let watchDuringMerge: ThreadPullRequestLink["watch"] | "not-checked" = "not-checked";
+          const queuedHarness = yield* makeHarness({
+            withThreadManagement: true,
+            thread: makeThread([watchedLink]),
+            detailChecks: [{ name: "ci", status: "success", description: null, url: null }],
+            onMergeAction: ({ getThread }) =>
+              Effect.gen(function* () {
+                const current = yield* getThread();
+                watchDuringMerge = current?.pullRequests?.[0]?.watch;
+              }),
+          });
+          const activeRunId = RunId.make("run:auto-merge-queued:active");
+          const queuedMessageId = MessageId.make("msg:auto-merge-queued:1");
+          const queuedRunId = RunId.make("run:auto-merge-queued:1");
+          const queuedNodeId = NodeId.make("node:auto-merge-queued:1");
+          yield* queuedHarness.writeEvents([
+            {
+              id: EventId.make("evt:auto-merge-queued:active-run"),
+              type: "run.created",
+              threadId: THREAD_ID,
+              runId: activeRunId,
+              occurredAt: NOW,
+              payload: {
+                id: activeRunId,
+                threadId: THREAD_ID,
+                ordinal: 1,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                providerThreadId: null,
+                userMessageId: MessageId.make("msg:auto-merge-queued:active"),
+                rootNodeId: NodeId.make("node:auto-merge-queued:active"),
+                activeAttemptId: null,
+                status: "running",
+                queuePosition: null,
+                requestedAt: NOW,
+                startedAt: NOW,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: EventId.make("evt:auto-merge-queued:msg"),
+              type: "message.updated",
+              threadId: THREAD_ID,
+              runId: queuedRunId,
+              occurredAt: NOW,
+              payload: {
+                id: queuedMessageId,
+                threadId: THREAD_ID,
+                runId: queuedRunId,
+                nodeId: queuedNodeId,
+                role: "user",
+                createdBy: "user",
+                creationSource: "web",
+                text: "Follow up after merge",
+                attachments: [],
+                streaming: false,
+                createdAt: NOW,
+                updatedAt: NOW,
+              },
+            },
+            {
+              id: EventId.make("evt:auto-merge-queued:run"),
+              type: "run.created",
+              threadId: THREAD_ID,
+              runId: queuedRunId,
+              occurredAt: NOW,
+              payload: {
+                id: queuedRunId,
+                threadId: THREAD_ID,
+                ordinal: 2,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                providerThreadId: null,
+                userMessageId: queuedMessageId,
+                rootNodeId: queuedNodeId,
+                activeAttemptId: null,
+                status: "queued",
+                queuePosition: 1,
+                requestedAt: NOW,
+                startedAt: null,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ]);
+          const queuedResult = yield* queuedHarness.setAutoMergeSettle({ enabled: true });
+          // Pre-existing watch stays untouched while runAction("merge") executes so merge failures
+          // never clobber watch cursors or resurrect externally stopped watches; it clears on merge.
+          expect(watchDuringMerge).toEqual(watchedLink.watch);
+          expect(queuedResult).toMatchObject({
+            status: "merged",
+            number: 12,
+            settlement: "skipped",
+            settlementReason: "queued-message",
+          });
+          expect(yield* Ref.get(queuedHarness.mergeActions)).toHaveLength(1);
+          const afterQueued = yield* queuedHarness.getThread();
+          expect(afterQueued?.settledOverride).not.toBe("settled");
+          expect(afterQueued?.pullRequests?.[0]?.watch).toBeUndefined();
+
+          const failedMergeHarness = yield* makeHarness({
+            withThreadManagement: true,
+            thread: makeThread([watchedLink]),
+            detailChecks: [{ name: "ci", status: "success", description: null, url: null }],
+            onMergeAction: () =>
+              Effect.fail(
+                new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "merge",
+                  reason: "failed",
+                  detail: "Branch protection rejected merge",
+                }),
+              ),
+          });
+          const failedMergeResult = yield* Effect.result(
+            failedMergeHarness.setAutoMergeSettle({ enabled: true }),
+          );
+          expect(failedMergeResult._tag).toBe("Failure");
+          const afterFailedMerge = yield* failedMergeHarness.getThread();
+          expect(afterFailedMerge?.pullRequests?.[0]?.watch).toEqual(watchedLink.watch);
+
+          const approvalHarness = yield* makeHarness({
+            withThreadManagement: true,
+            thread: makeThread([makeLink(13, { headBranch: "feature" })]),
+            readState: "merged",
+          });
+          yield* approvalHarness.writeEvents([
+            {
+              id: EventId.make("evt:auto-merge-approval:req"),
+              type: "runtime-request.updated",
+              threadId: THREAD_ID,
+              runId: RunId.make("run:auto-merge-approval:1"),
+              occurredAt: NOW,
+              payload: {
+                id: RuntimeRequestId.make("req:auto-merge-approval:1"),
+                nodeId: NodeId.make("node:auto-merge-approval:1"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("session:auto-merge-approval:1"),
+                },
+                createdAt: NOW,
+                resolvedAt: null,
+              },
+            },
+          ]);
+          const approvalResult = yield* approvalHarness.setAutoMergeSettle({ enabled: true });
+          expect(approvalResult).toMatchObject({
+            status: "already-merged",
+            number: 13,
+            settlement: "skipped",
+            settlementReason: "waiting-on-user",
+          });
+          expect((yield* approvalHarness.getThread())?.settledOverride).not.toBe("settled");
+        }),
+      ),
   );
 
   it.effect(

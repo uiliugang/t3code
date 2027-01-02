@@ -16,7 +16,7 @@ import {
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+import { activeOrderKeyAt, planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
   createPendingThreadOrder,
   createThreadMovePlanner,
@@ -1509,5 +1509,128 @@ describe("compactBackgroundWorkLabels with the mobile Chinese catalog", () => {
     expect(labels([watch("12"), watch("34"), watch("56")])).toEqual([
       "正在监视合并请求 #12、#34 和 #56",
     ]);
+  });
+});
+
+describe("buildThreadListItems actionableOnly filter", () => {
+  it("keeps read completed and approval threads while hiding working threads", () => {
+    const readReady = makeThread({
+      id: ThreadId.make("read-ready"),
+      title: "Read ready",
+      lastVisitedAt: "2026-06-01T02:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-ready"),
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-06-01T01:00:00.000Z",
+        startedAt: "2026-06-01T01:00:01.000Z",
+        completedAt: "2026-06-01T01:05:00.000Z",
+      },
+      runtime: null,
+    });
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      title: "Working",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const approval = makeThread({
+      id: ThreadId.make("approval"),
+      title: "Needs approval",
+      hasPendingApprovals: true,
+    });
+
+    const layout = buildThreadListItems({
+      threads: [readReady, working, approval],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      actionableOnly: true,
+    });
+
+    expect(layout.workingCount).toBe(0);
+    expect(layout.items.map((item) => item.thread.id)).toEqual(["read-ready", "approval"]);
+  });
+
+  it("supports manual active order and pending moves in actionableOnly inbox mode with workingShelfEnabled", () => {
+    const first = makeThread({
+      id: ThreadId.make("first"),
+      title: "First",
+      createdAt: "2026-06-01T01:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-first"),
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-06-01T01:00:00.000Z",
+        startedAt: "2026-06-01T01:00:01.000Z",
+        completedAt: "2026-06-01T01:05:00.000Z",
+      },
+      runtime: null,
+    });
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      title: "Working",
+      createdAt: "2026-06-01T01:02:00.000Z",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const second = makeThread({
+      id: ThreadId.make("second"),
+      title: "Second",
+      createdAt: "2026-06-01T00:30:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-second"),
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-06-01T00:30:00.000Z",
+        startedAt: "2026-06-01T00:30:01.000Z",
+        completedAt: "2026-06-01T00:35:00.000Z",
+      },
+      runtime: null,
+      activeOrderKey: activeOrderKeyAt(Date.parse("2026-06-01T01:08:00.000Z")),
+      activeOrderAt: "2026-06-01T01:10:00.000Z",
+    });
+
+    const threads = [first, working, second];
+    const orderedSection = getThreadListOrderedSection({
+      threads,
+      section: "active",
+      now: NOW,
+      actionableOnly: true,
+      workingShelfEnabled: true,
+    });
+    expect(orderedSection.map((thread) => thread.id)).toEqual(["second", "first"]);
+
+    const pendingOrder = createPendingThreadOrder({
+      section: "active",
+      ordered: orderedSection,
+      movedId: `${environmentId}:first`,
+      direction: "up",
+      assignments: [{ id: `${environmentId}:first`, orderKey: "a" }],
+    });
+    const layout = buildThreadListItems({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      actionableOnly: true,
+      pendingOrder,
+    });
+    expect(layout.items.map((item) => item.thread.id)).toEqual(["first", "second"]);
   });
 });

@@ -23,7 +23,10 @@ import {
   threadSearchMatchKey,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
-import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
+import {
+  createInboxReturnTracker,
+  sortInboxThreadsByReturn,
+} from "@t3tools/client-runtime/state/thread-inbox";
 import {
   buildProjectFolderSections,
   createMemoizedSettledThreadSorter,
@@ -44,6 +47,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   hasUnseenCompletion,
+  isThreadActionable,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatus,
@@ -272,23 +276,42 @@ export function nextSnoozeWakeAfter(
   return next;
 }
 
-// Outside search, the clock only changes list membership/order at snooze deadlines.
+// Outside search (and queued-turn-start windows under actionableOnly), the clock only changes list membership/order at snooze deadlines.
 export function threadListLayoutTime(input: {
-  readonly threads: ReadonlyArray<{ readonly snoozedUntil?: string | null }>;
+  readonly threads: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "snoozedUntil" | "latestRun" | "latestUserMessageAt" | "runtime">
+  >;
   readonly now: string;
   readonly searchQuery: string;
+  readonly actionableOnly?: boolean;
 }) {
   if (input.searchQuery !== "") return input.now;
+  if (
+    input.actionableOnly === true &&
+    input.threads.some((thread) => hasQueuedTurnStart(thread, { now: input.now }))
+  ) {
+    return input.now;
+  }
   const nowMs = Date.parse(input.now);
   if (!Number.isFinite(nowMs)) return input.now;
   let previousWakeAt: number | undefined;
   let nextWakeAt: number | undefined;
   for (const thread of input.threads) {
-    if (thread.snoozedUntil == null) continue;
-    const wakeAt = Date.parse(thread.snoozedUntil);
-    if (!Number.isFinite(wakeAt)) continue;
-    if (wakeAt <= nowMs) previousWakeAt = Math.max(previousWakeAt ?? wakeAt, wakeAt);
-    else nextWakeAt = Math.min(nextWakeAt ?? wakeAt, wakeAt);
+    if (thread.snoozedUntil != null) {
+      const wakeAt = Date.parse(thread.snoozedUntil);
+      if (Number.isFinite(wakeAt)) {
+        if (wakeAt <= nowMs) previousWakeAt = Math.max(previousWakeAt ?? wakeAt, wakeAt);
+        else nextWakeAt = Math.min(nextWakeAt ?? wakeAt, wakeAt);
+      }
+    }
+    if (input.actionableOnly === true && thread.latestUserMessageAt != null) {
+      const messageAt = Date.parse(thread.latestUserMessageAt);
+      if (Number.isFinite(messageAt)) {
+        // Never jump backward into an expired queued-turn-start window when an earlier snooze woke.
+        const graceEnd = messageAt + QUEUED_TURN_START_GRACE_MS + 1;
+        if (graceEnd <= nowMs) previousWakeAt = Math.max(previousWakeAt ?? graceEnd, graceEnd);
+      }
+    }
   }
   return new Date(previousWakeAt ?? (nextWakeAt === undefined ? 0 : nextWakeAt - 1)).toISOString();
 }
@@ -369,6 +392,9 @@ export function getThreadListOrderedSection(input: {
   readonly now: string;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly actionableOnly?: boolean;
+  readonly workingShelfEnabled?: boolean;
+  readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const visible = filterVisibleThreadListThreads(input.threads, {
@@ -379,15 +405,24 @@ export function getThreadListOrderedSection(input: {
     const settled =
       thread.settledOverride === "settled" &&
       queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
-    return (
-      resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) ===
+    if (
+      resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) !==
       input.section
-    );
+    ) {
+      return false;
+    }
+    if (input.actionableOnly !== true) return true;
+    return isThreadActionable(thread, {
+      now: input.now,
+      queued: queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true,
+    });
   });
   const ordered =
     input.section === "pinned"
       ? sortPinnedThreadsByOrderKey(threads)
-      : sortActiveThreadsByOrderKey(threads, undefined, visible);
+      : input.workingShelfEnabled === true
+        ? sortInboxThreadsByReturn(threads, input.inboxReturnAt, visible)
+        : sortActiveThreadsByOrderKey(threads, undefined, visible);
   const pending =
     input.pendingOrder?.section === input.section
       ? reconcilePendingThreadOrder(input.pendingOrder, ordered)
@@ -828,6 +863,7 @@ export function buildThreadListItems(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
+  readonly actionableOnly?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly buildGroupedProjection?:
     | ((
@@ -846,6 +882,11 @@ export function buildThreadListItems(input: {
   readonly unloadedSettledCount?: number;
 }): ThreadListLayout {
   const now = input.now;
+  const projectFolders = input.projectFolders ?? null;
+  const buildGroupedProjection = input.buildGroupedProjection ?? null;
+  const usesGroupedActive = buildGroupedProjection !== null || projectFolders !== null;
+  const workingShelfEnabled = input.workingShelfEnabled === true && !usesGroupedActive;
+  const actionableOnly = input.actionableOnly === true;
   const pending =
     input.pendingOrder == null
       ? null
@@ -855,15 +896,14 @@ export function buildThreadListItems(input: {
             ...input,
             section: input.pendingOrder.section,
             pendingOrder: null,
+            actionableOnly,
+            workingShelfEnabled: workingShelfEnabled || (actionableOnly && usesGroupedActive),
+            inboxReturnAt: usesGroupedActive ? undefined : input.inboxReturnAt,
           }),
         );
   const scopedProjectKeys = input.projectRefs
     ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
     : null;
-  const projectFolders = input.projectFolders ?? null;
-  const buildGroupedProjection = input.buildGroupedProjection ?? null;
-  const usesGroupedActive = buildGroupedProjection !== null || projectFolders !== null;
-  const workingShelfEnabled = input.workingShelfEnabled === true && !usesGroupedActive;
   const partition = partitionThreadList({
     threads: input.threads,
     now,
@@ -934,14 +974,43 @@ export function buildThreadListItems(input: {
     };
   }
 
-  const orderedPinned = applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
-  const orderedActive =
-    usesGroupedActive || workingShelfEnabled
-      ? partition.activeThreads
-      : applyPendingThreadOrder(partition.activeThreads, "active", pending);
+  const isActionableThread = (thread: EnvironmentThreadShell) =>
+    isThreadActionable(thread, {
+      now,
+      queued: input.queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true,
+    });
+  const orderedPinned = applyPendingThreadOrder(
+    actionableOnly ? partition.pinnedThreads.filter(isActionableThread) : partition.pinnedThreads,
+    "pinned",
+    pending,
+  );
+  const orderedActive = (() => {
+    if (!actionableOnly) {
+      return usesGroupedActive || workingShelfEnabled
+        ? partition.activeThreads
+        : applyPendingThreadOrder(partition.activeThreads, "active", pending);
+    }
+    const filteredActive = partition.activeThreads.filter(isActionableThread);
+    const promotedWorking = partition.workingThreads.filter(isActionableThread);
+    const combined =
+      !usesGroupedActive && promotedWorking.length === 0
+        ? filteredActive
+        : usesGroupedActive || workingShelfEnabled
+          ? sortInboxThreadsByReturn(
+              [...filteredActive, ...promotedWorking],
+              usesGroupedActive ? undefined : input.inboxReturnAt,
+              partition.visibleThreads,
+            )
+          : sortActiveThreadsByOrderKey(
+              [...filteredActive, ...promotedWorking],
+              undefined,
+              partition.visibleThreads,
+            );
+    return applyPendingThreadOrder(combined, "active", pending);
+  })();
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
-    workingThreads: partition.workingThreads,
+    workingThreads: actionableOnly ? [] : partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     workingShelfExpanded: input.workingShelfExpanded === true,

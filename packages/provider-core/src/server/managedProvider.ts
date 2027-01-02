@@ -65,6 +65,26 @@ function keepKnownLatestVersion(previous: ServerProvider, probed: ServerProvider
     : probed;
 }
 
+/**
+ * Drops an unsupported reading that `auth` may have outgrown, such as an API key replaced by a
+ * subscription. Keeping it through a failed read would also stop recovery and streamed windows.
+ */
+function limitsForSignIn(
+  { auth: previous, usageLimits }: ServerProvider,
+  auth: ServerProvider["auth"],
+) {
+  if (usageLimits?.unavailable?.reason !== "unsupported") return usageLimits;
+  const signedOut = (value: ServerProvider["auth"]) => value.status === "unauthenticated";
+  const changed =
+    signedOut(previous) !== signedOut(auth) ||
+    // A failed check omits the type and endpoint.
+    (previous.type !== undefined && auth.type !== undefined && previous.type !== auth.type) ||
+    (auth.status === "authenticated" &&
+      auth.endpoint !== undefined &&
+      previous.endpoint !== auth.endpoint);
+  return changed ? undefined : usageLimits;
+}
+
 const FAILED_CHECK_RECHECK_DELAY = "30 seconds";
 export const DEFAULT_IDLE_READY_REFRESH_INTERVAL = Duration.minutes(20);
 // Bounds `provider.refresh` so a stalled or long-lived enrichment cannot wedge callers indefinitely.
@@ -423,7 +443,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                   state.snapshot.usageLimits !== usageBeforeProbe
                 ? state.snapshot.usageLimits
                 : resolveUsageLimitsAfterProbe({
-                    published: state.snapshot.usageLimits,
+                    published: limitsForSignIn(state.snapshot, probedSnapshot.auth),
                     probed: probedSnapshot.usageLimits,
                     retainedWorkspace: probedSnapshot.auth.workspaceId ? undefined : state.snapshot,
                   });
@@ -516,8 +536,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt });
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;
+        const clearsLabel = complete && !update.keepAuthLabel;
         const relabel =
-          (label !== undefined || (complete && state.usageAuthLabel !== undefined)) &&
+          (label !== undefined || (clearsLabel && state.usageAuthLabel !== undefined)) &&
           label !== auth.label;
         if (usageLimits === state.snapshot.usageLimits && !relabel) {
           return [null, state] as const;
@@ -531,7 +552,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           {
             ...state,
             snapshot,
-            usageAuthLabel: label ?? (complete ? null : state.usageAuthLabel),
+            usageAuthLabel: label ?? (clearsLabel ? null : state.usageAuthLabel),
           },
         ] as const;
       });
@@ -612,7 +633,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const usageLimits = probedSwitched
         ? probed
         : resolveUsageLimitsAfterProbe({
-            published: state.snapshot.usageLimits,
+            published: limitsForSignIn(state.snapshot, state.snapshot.auth),
             probed,
             retainedWorkspace: probedAuth?.workspaceId ? undefined : state.snapshot,
           });

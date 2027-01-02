@@ -646,4 +646,52 @@ describe("buildSidebarGroupedSections", () => {
     });
     expect(repoProjection.sections[0]?.label).toBe("APK Sim");
   });
+
+  it("hides empty pinned tags when hideEmptyPinnedTags is enabled", () => {
+    const projection = buildSidebarGroupedSections({
+      threads: [],
+      projects: [projRepo1],
+      tagRegistry,
+      groupBy: "tag",
+      membershipMode: "multi",
+      hideEmptyPinnedTags: true,
+    });
+
+    expect(projection.sections).toEqual([]);
+  });
+
+  it("preserves incoming thread order inside sections without shifting group recency when preserveThreadOrder is enabled", () => {
+    const olderManualFirst = makeThread({
+      id: "t-old",
+      projectId: projRepo1.id,
+      updatedAt: "2026-04-01T00:00:00.000Z",
+    });
+    const newerSecond = makeThread({
+      id: "t-new",
+      projectId: projRepo1.id,
+      updatedAt: "2026-04-03T00:00:00.000Z",
+    });
+    const otherRepoMid = makeThread({
+      id: "t-other",
+      projectId: projRepo2.id,
+      updatedAt: "2026-04-02T00:00:00.000Z",
+    });
+
+    const projection = buildSidebarGroupedSections({
+      threads: [olderManualFirst, otherRepoMid, newerSecond],
+      projects: [projRepo1, projRepo2],
+      tagRegistry,
+      groupBy: "repository",
+      membershipMode: "multi",
+      preserveThreadOrder: true,
+    });
+
+    // Repo 1 still leads Repo 2 because its latest thread (Apr 3) is newer than Repo 2 (Apr 2),
+    // even though the user manually placed the Apr 1 thread first inside Repo 1.
+    expect(projection.sections.map((section) => section.label)).toEqual(["repo-1", "repo-2"]);
+    expect(projection.sections[0]?.entries.map((entry) => entry.thread.id)).toEqual([
+      "t-old",
+      "t-new",
+    ]);
+  });
 });

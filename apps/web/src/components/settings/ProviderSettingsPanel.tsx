@@ -10,6 +10,7 @@ import {
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { connectionErrorText, connectionStatusTitle } from "@t3tools/client-runtime/connection";
+import { providerStatusMessageLabel } from "@t3tools/client-runtime/contract-labels";
 import {
   errorDisplayMessage,
   safeErrorLogAttributes,
@@ -1733,7 +1734,7 @@ function ProviderInstanceRow({
         toastManager.add({
           type: "error",
           title: gt`Could not sync models`,
-          description: provider.message,
+          description: providerStatusMessageLabel(provider.message, resolveNow),
         });
       }
     }

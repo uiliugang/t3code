@@ -246,6 +246,7 @@ const makeRollbackHarness = Effect.fn("makeRollbackHarness")(function* (options:
           openCalls += 1;
         }).pipe(Effect.andThen(Effect.die("a rollback with no runs must not open a session"))),
       get: () => Effect.succeedNone,
+      getOrReopen: () => Effect.die("a rollback with no runs must not open a session"),
       isLive: () => Effect.succeed(false),
       releaseIfIdle: () => Effect.succeed(false),
       close: () => Effect.void,

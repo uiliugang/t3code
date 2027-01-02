@@ -141,9 +141,11 @@ describe("sidebar toggle shortcut", () => {
 
     expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(true);
     expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed");
-    expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(container).borderRightWidth).toBe("0px");
+    expect(inner.getBoundingClientRect().width).toBe(container.getBoundingClientRect().width);
     expect(getComputedStyle(container, "::after").opacity).toBe("1");
     expect(getComputedStyle(container, "::after").top).toBe("52px");
+    expect(getComputedStyle(container, "::after").right).toBe("0px");
     expect(getComputedStyle(inner).backgroundColor).toBe(getComputedStyle(main).backgroundColor);
     expect(getComputedStyle(inner).backgroundImage).toBe("none");
     expect(getComputedStyle(rail).top).toBe("52px");
@@ -151,6 +153,7 @@ describe("sidebar toggle shortcut", () => {
     await act(() => setFullscreen(true));
     expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(false);
     await vi.waitFor(() => {
+      expect(getComputedStyle(container).borderRightWidth).toBe("1px");
       expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
       expect(getComputedStyle(container, "::after").opacity).toBe("0");
       expect(getComputedStyle(rail).top).toBe("0px");
@@ -159,12 +162,13 @@ describe("sidebar toggle shortcut", () => {
     await act(() => setFullscreen(false));
     expect(wrapper.hasAttribute("data-macos-window-controls")).toBe(true);
     await vi.waitFor(() => {
-      expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(container).borderRightWidth).toBe("0px");
       expect(getComputedStyle(rail).top).toBe("52px");
     });
 
-    // Named themes set a sidebar divider color; it must stay transparent in the topbar while
-    // collapsed under macOS traffic lights (light theme and t3-chat dark alike) and resolve on ::after.
+    // Named themes whose chrome differs from canvas (e.g. claude-desktop, artifact-wall,
+    // t3-chat) must keep a 0px right border in the topbar so body's --app-chrome-background
+    // cannot bleed through under macOS traffic lights, while ::after draws below 52px.
     {
       const hadDarkClass = document.documentElement.classList.contains("dark");
       using _restoreTheme = {
@@ -174,16 +178,22 @@ describe("sidebar toggle shortcut", () => {
         },
       };
       document.documentElement.classList.remove("dark");
-      applyThemePalette("artifact-wall", "light");
-      expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+      applyThemePalette("claude-desktop", "light");
+      expect(getComputedStyle(container).borderRightWidth).toBe("0px");
+      expect(inner.getBoundingClientRect().width).toBe(container.getBoundingClientRect().width);
       expect(getComputedStyle(container, "::after").opacity).toBe("1");
       expect(getComputedStyle(container, "::after").top).toBe("52px");
       expect(getComputedStyle(container, "::after").backgroundImage).toContain("linear-gradient(");
       expect(getComputedStyle(container, "::after").backgroundImage).not.toBe("none");
 
+      applyThemePalette("artifact-wall", "light");
+      expect(getComputedStyle(container).borderRightWidth).toBe("0px");
+      expect(getComputedStyle(container, "::after").opacity).toBe("1");
+      expect(getComputedStyle(container, "::after").top).toBe("52px");
+
       document.documentElement.classList.add("dark");
       applyThemePalette("t3-chat", "dark");
-      expect(getComputedStyle(container).borderRightColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(container).borderRightWidth).toBe("0px");
       expect(getComputedStyle(container, "::after").opacity).toBe("1");
       expect(getComputedStyle(container, "::after").backgroundImage).toContain("linear-gradient(");
     }
@@ -195,6 +205,7 @@ describe("sidebar toggle shortcut", () => {
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("expanded"));
     const expandedRail = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-rail"]')!;
     await vi.waitFor(() => {
+      expect(getComputedStyle(container).borderRightWidth).toBe("1px");
       expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
       expect(getComputedStyle(container, "::after").opacity).toBe("0");
       expect(getComputedStyle(expandedRail).top).toBe("0px");
@@ -210,6 +221,7 @@ describe("sidebar toggle shortcut", () => {
       };
       document.documentElement.classList.add("dark");
       applyThemePalette("t3-chat", "dark");
+      expect(getComputedStyle(container).borderRightWidth).toBe("1px");
       expect(getComputedStyle(container).borderRightColor).not.toBe("rgba(0, 0, 0, 0)");
     }
 

@@ -38,6 +38,7 @@ import {
   threadListLayoutTime,
   type ThreadListItem,
 } from "./threadList";
+import { inboxActiveOrder } from "@t3tools/client-runtime/state/thread-inbox";
 import { computeThreadMoveAvailability } from "./threadOrder";
 
 /**
@@ -195,6 +196,7 @@ export function useThreadList(input: {
   readonly shelfPreferencesLoaded: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
+  readonly actionableOnly?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
   readonly buildGroupedProjection?: LayoutInput["buildGroupedProjection"];
   readonly snoozedShelfExpanded: boolean;
@@ -209,11 +211,20 @@ export function useThreadList(input: {
     projectFolders = null,
     buildGroupedProjection = null,
   } = input;
+  const actionableOnly = input.actionableOnly === true;
   const activeReorderDisabled =
-    workingShelfEnabled || projectFolders !== null || buildGroupedProjection !== null;
+    (!actionableOnly && workingShelfEnabled) ||
+    projectFolders !== null ||
+    buildGroupedProjection !== null;
   const layoutTime = useMemo(
-    () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
-    [threads, input.now, input.searchQuery],
+    () =>
+      threadListLayoutTime({
+        threads,
+        now: input.now,
+        searchQuery: input.searchQuery,
+        actionableOnly,
+      }),
+    [threads, input.now, input.searchQuery, actionableOnly],
   );
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStore(
@@ -239,6 +250,7 @@ export function useThreadList(input: {
         pendingOrder: input.pendingOrder,
         now: layoutTime,
         queuedThreadKeys: input.queuedThreadKeys,
+        actionableOnly,
       }),
       active: activeReorderDisabled
         ? []
@@ -248,9 +260,21 @@ export function useThreadList(input: {
             pendingOrder: input.pendingOrder,
             now: layoutTime,
             queuedThreadKeys: input.queuedThreadKeys,
+            actionableOnly,
+            workingShelfEnabled,
+            inboxReturnAt: inbox.returnedAt,
           }),
     }),
-    [threads, input.pendingOrder, layoutTime, input.queuedThreadKeys, activeReorderDisabled],
+    [
+      threads,
+      input.pendingOrder,
+      layoutTime,
+      input.queuedThreadKeys,
+      actionableOnly,
+      activeReorderDisabled,
+      workingShelfEnabled,
+      inbox.returnedAt,
+    ],
   );
   const pinnedReorderMask =
     input.pendingOrder != null
@@ -262,6 +286,7 @@ export function useThreadList(input: {
       : reorderableSectionMask(orderedReorderSections.active, input.activeReorderEnvironmentIds);
   // Compute move availability per section; per-row planning is quadratic.
   const moveAvailability = useMemo(() => {
+    const activeOrder = workingShelfEnabled ? inboxActiveOrder(inbox.returnedAt) : undefined;
     const sectionAvailability = (
       section: "pinned" | "active",
       ordered: ReadonlyArray<LayoutInput["threads"][number]>,
@@ -275,6 +300,7 @@ export function useThreadList(input: {
             pendingOrder: input.pendingOrder,
             reorderableEnvironmentIds: reorderableEnvironmentIdsForMask(ordered, reorderMask),
             ordered,
+            ...(section === "active" && activeOrder !== undefined ? { activeOrder } : {}),
           });
     return new Map([
       ...sectionAvailability("pinned", orderedReorderSections.pinned, pinnedReorderMask),
@@ -289,6 +315,8 @@ export function useThreadList(input: {
     pinnedReorderMask,
     activeReorderMask,
     activeReorderDisabled,
+    workingShelfEnabled,
+    inbox.returnedAt,
   ]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const scopes = useMemo(
@@ -330,6 +358,7 @@ export function useThreadList(input: {
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
+        actionableOnly: input.actionableOnly === true,
         projectFolders,
         buildGroupedProjection,
         inboxReturnAt: inbox.returnedAt,
@@ -365,6 +394,7 @@ export function useThreadList(input: {
       layoutTime,
       workingShelfEnabled,
       input.workingShelfExpanded,
+      input.actionableOnly,
       projectFolders,
       buildGroupedProjection,
       inbox.returnedAt,
@@ -515,6 +545,8 @@ export function useThreadListTagGroups(input: {
   readonly tagRegistry: MergedTagRegistry;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly selectedThreadKey: string | null;
+  readonly hideEmptyPinnedTags?: boolean;
+  readonly preserveThreadOrder?: boolean;
 }) {
   const messages = useMessages();
   const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -526,6 +558,8 @@ export function useThreadListTagGroups(input: {
     tagRegistry,
     collapsedKeys,
     selectedThreadKey,
+    hideEmptyPinnedTags = false,
+    preserveThreadOrder = false,
   } = input;
 
   const buildGroupedProjection = useMemo(() => {
@@ -541,6 +575,8 @@ export function useThreadListTagGroups(input: {
         collapsedKeys,
         showAllKeys,
         selectedThreadKey,
+        hideEmptyPinnedTags,
+        preserveThreadOrder,
         resolveMessage: messages,
       });
   }, [
@@ -552,6 +588,8 @@ export function useThreadListTagGroups(input: {
     collapsedKeys,
     showAllKeys,
     selectedThreadKey,
+    hideEmptyPinnedTags,
+    preserveThreadOrder,
     messages,
   ]);
 

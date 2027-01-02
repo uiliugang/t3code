@@ -25,6 +25,7 @@ import {
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
 } from "../../../native/native-layout-metrics";
+import { ActionableFilterButton } from "../../home/ActionableFilterButton";
 import { HomeListFilterMenus } from "../../home/HomeListFilterMenus";
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
@@ -56,7 +57,17 @@ const TAB_TITLES = WORKSPACE_TAB_LABELS;
 
 function ThreadScopeTitle(props: { readonly onOpenEnvironments: () => void }) {
   const selection = useHomeListScopeOptions();
-  return <HomeListFilterMenus {...selection} onOpenEnvironments={props.onOpenEnvironments} />;
+  return (
+    <HomeListFilterMenus
+      {...selection}
+      onOpenEnvironments={props.onOpenEnvironments}
+      trailing={
+        selection.actionableFilter ? (
+          <ActionableFilterButton {...selection.actionableFilter} />
+        ) : null
+      }
+    />
+  );
 }
 
 function WorkspaceRootTitle(props: {

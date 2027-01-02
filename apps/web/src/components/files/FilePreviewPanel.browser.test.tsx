@@ -1,4 +1,4 @@
-import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
+import { DEFAULT_THEMES, preloadHighlighter, VirtualizedFile } from "@pierre/diffs";
 import {
   EnvironmentId,
   ThreadId,
@@ -433,6 +433,42 @@ describe("source file focus", () => {
     );
     expect(state.optimistic?.contents ?? "const server = 2;\n").toBe("const server = 2;\n");
     expect(editor()?.textContent).toContain("server = 2");
+  });
+
+  it("types without setting up the file viewer again on every key", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    state.file = { relativePath: "server.ts", contents: "", byteLength: 0, truncated: false };
+    using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await using screen = await render(filePreview("server.ts"));
+    const editor = await vi.waitFor(() => {
+      const content = screen.container
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>('[data-content][contenteditable="true"]');
+      expect(content).toBeTruthy();
+      return content!;
+    });
+    await userEvent.click(editor);
+    await vi.waitFor(() => expect(deepActiveElement()).toBe(editor));
+    // The first key turns the loaded file into an edited one.
+    await userEvent.keyboard("a");
+    await vi.waitFor(() => expect(editor.textContent).toContain("a"));
+
+    using setOptions = vi.spyOn(VirtualizedFile.prototype, "setOptions");
+    await userEvent.keyboard("b");
+    await vi.waitFor(() => expect(editor.textContent).toContain("ab"));
+    expect(setOptions, "typing set up the file viewer again").not.toHaveBeenCalled();
+
+    await screen.getByRole("button", { name: "Copy contents" }).click();
+    expect(copy).toHaveBeenCalledExactlyOnceWith("ab");
+    // Closing the file flushes its save session.
+    await screen.rerender(<div />);
+    await vi.waitFor(() =>
+      expect(state.writeFile).toHaveBeenLastCalledWith({
+        environmentId,
+        input: { cwd: "/workspace", relativePath: "server.ts", contents: "ab", ifRevisions: [] },
+      }),
+    );
   });
 
   it("does not rewrite a file with mixed line endings reloaded from disk", async () => {

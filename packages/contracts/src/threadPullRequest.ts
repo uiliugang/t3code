@@ -117,11 +117,31 @@ export const ThreadPullRequestWatchAutoMerge = Schema.Struct({
 });
 export type ThreadPullRequestWatchAutoMerge = typeof ThreadPullRequestWatchAutoMerge.Type;
 
+export const PullRequestAutoMergeSettlementStatus = Schema.Literals([
+  "settled",
+  "deferred",
+  "skipped",
+]);
+export type PullRequestAutoMergeSettlementStatus = typeof PullRequestAutoMergeSettlementStatus.Type;
+
+export const PullRequestAutoMergeSettlementSkipReason = Schema.Literals([
+  "waiting-on-user",
+  "running",
+  "queued-message",
+  "background-work",
+  "unknown",
+]);
+export type PullRequestAutoMergeSettlementSkipReason =
+  typeof PullRequestAutoMergeSettlementSkipReason.Type;
+
 export const ThreadPullRequestAutoMergeOutcome = Schema.Struct({
   status: Schema.Literals(["merged", "cancelled"]),
   at: IsoDateTime,
   reason: Schema.optional(PullRequestAutoMergeStopReason),
   detail: Schema.optional(TrimmedNonEmptyString),
+  /** How thread settlement completed after merge; omitted when settled immediately. */
+  settlement: Schema.optional(PullRequestAutoMergeSettlementStatus),
+  settlementReason: Schema.optional(PullRequestAutoMergeSettlementSkipReason),
 });
 export type ThreadPullRequestAutoMergeOutcome = typeof ThreadPullRequestAutoMergeOutcome.Type;
 
@@ -145,6 +165,9 @@ export const PullRequestAutoMergeSettleResult = Schema.Struct({
   number: PositiveInt,
   url: TrimmedNonEmptyString,
   mergeMethod: Schema.optional(PullRequestMergeMethod),
+  /** How thread settlement completed after merge; omitted when settled immediately or not applicable. */
+  settlement: Schema.optional(PullRequestAutoMergeSettlementStatus),
+  settlementReason: Schema.optional(PullRequestAutoMergeSettlementSkipReason),
 });
 export type PullRequestAutoMergeSettleResult = typeof PullRequestAutoMergeSettleResult.Type;
 
@@ -195,6 +218,11 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * watch keep its thread waiting; absent on watches not read since it existed.
    */
   checksPending: Schema.optional(Schema.Boolean),
+  /**
+   * The agent was given no checks status when the watch started, so a pass on the first reliable
+   * read is news. Unset after that read.
+   */
+  checksUnknown: Schema.optional(Schema.Boolean),
   /**
    * Checks were running before a push, so none showing up on the new head is news on any host.
    * Unset once a check shows up or the agent is told.

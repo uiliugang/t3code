@@ -1,8 +1,10 @@
 import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+  decodeStoredServerConfig,
   decodeStoredThreadSnapshot,
   Persistence,
+  StoredServerConfig,
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
@@ -72,11 +74,6 @@ function makeServerConfigReuse() {
   };
 }
 
-const StoredServerConfig = Schema.Struct({
-  schemaVersion: Schema.Literal(SERVER_CONFIG_CACHE_SCHEMA_VERSION),
-  environmentId: Schema.String,
-  config: ServerConfig,
-});
 const StoredTagRegistrySnapshot = Schema.Struct({
   schemaVersion: Schema.Literal(TAGS_CACHE_SCHEMA_VERSION),
   environmentId: Schema.String,
@@ -89,9 +86,6 @@ const StoredVcsRefs = Schema.Struct({
   refs: VcsListRefsResult,
 });
 
-const decodeStoredServerConfig = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(StoredServerConfig),
-);
 const encodeProvider = Schema.encodeEffect(ServerProviders);
 type EncodedProviders = typeof ServerProviders.Encoded;
 const encodeServerConfigEnvelope = Schema.encodeEffect(
@@ -304,11 +298,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         operation: "load-server-config",
         decode: (raw) =>
           serverConfigReuse.load(environmentId, raw, (text) =>
-            decodeStoredServerConfig(text).pipe(
-              Effect.map((stored) =>
-                stored.environmentId === environmentId ? Option.some(stored.config) : Option.none(),
-              ),
-            ),
+            decodeStoredServerConfig(text, environmentId),
           ),
         select: (config) => config,
       }),

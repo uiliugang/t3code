@@ -296,6 +296,12 @@ const make = Effect.gen(function* () {
 
   // Prevents concurrent launches from queuing on the same candidate path.
   const inFlightSourcePaths = new Set<string>();
+  // Defers untracked `.t3/setup-*` marker cleanup until durable binding is confirmed so
+  // cancellations/rollbacks preserve the source checkout's original setup markers.
+  const pendingSetupMarkerCleanups = new Map<
+    string,
+    { readonly targetPath: string; readonly markers: ReadonlyArray<string> }
+  >();
 
   const contains = (root: string, target: string) => {
     const relative = path.relative(root, target);
@@ -445,12 +451,20 @@ const make = Effect.gen(function* () {
         routine: true,
       })
       .pipe(Effect.option);
-    return (
-      Option.isSome(status) &&
-      status.value.exitCode === 0 &&
-      !status.value.stdoutTruncated &&
-      status.value.stdout.length === 0
+    if (
+      Option.isNone(status) ||
+      status.value.exitCode !== 0 ||
+      status.value.stdoutTruncated ||
+      status.value.stdout.length > 0
+    ) {
+      return false;
+    }
+    const hiddenChange = yield* hiddenTrackedChange(cwd).pipe(
+      Effect.orElseSucceed(() => "hidden tracked check failed"),
     );
+    if (hiddenChange !== null) return false;
+    const indexFlagged = yield* hasHiddenIndexFlags(cwd).pipe(Effect.orElseSucceed(() => true));
+    return !indexFlagged;
   });
 
   const statPathPresence = (target: string): Effect.Effect<"exists" | "missing" | "unknown"> =>
@@ -1147,6 +1161,14 @@ const make = Effect.gen(function* () {
       if (options.allowBoundCheck) {
         const boundState = yield* isTargetDurablyBound(row.target_thread_id, targetPath);
         if (boundState === "bound") {
+          const pendingCleanup = pendingSetupMarkerCleanups.get(row.transfer_id);
+          pendingSetupMarkerCleanups.delete(row.transfer_id);
+          if (pendingCleanup !== undefined) {
+            yield* removeUntrackedSetupMarkers(pendingCleanup.targetPath, pendingCleanup.markers);
+          } else {
+            const untrackedMarkers = yield* listUntrackedSetupMarkers(targetPath);
+            yield* removeUntrackedSetupMarkers(targetPath, untrackedMarkers);
+          }
           yield* deleteRow;
           yield* Effect.logInfo("worktree_reuse_recovered", {
             transferId: row.transfer_id,
@@ -1407,15 +1429,23 @@ const make = Effect.gen(function* () {
     "WorktreeReuseService.confirmTransfer",
   )(function* (transferId) {
     yield* Effect.uninterruptible(
-      sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
-        Effect.ignore({ log: true }),
-      ),
+      Effect.gen(function* () {
+        const pendingCleanup = pendingSetupMarkerCleanups.get(transferId);
+        if (pendingCleanup !== undefined) {
+          pendingSetupMarkerCleanups.delete(transferId);
+          yield* removeUntrackedSetupMarkers(pendingCleanup.targetPath, pendingCleanup.markers);
+        }
+        yield* sql`DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${transferId}`.pipe(
+          Effect.ignore({ log: true }),
+        );
+      }),
     );
   });
 
   const abortTransfer: WorktreeReuseService["Service"]["abortTransfer"] = Effect.fn(
     "WorktreeReuseService.abortTransfer",
   )(function* (transferId) {
+    pendingSetupMarkerCleanups.delete(transferId);
     const rows = yield* sql<TransferRow>`
       SELECT
         transfer_id, source_thread_id, target_thread_id, source_path, target_path,
@@ -2199,9 +2229,10 @@ const make = Effect.gen(function* () {
         return true;
       }
 
-      const existingSaved = yield* git
-        .findSavedWorktreeHead({ cwd: identity.checkoutRoot, path: identity.checkoutRoot })
-        .pipe(Effect.orElseSucceed(() => null));
+      const existingSaved = yield* git.findSavedWorktreeHead({
+        cwd: identity.checkoutRoot,
+        path: identity.checkoutRoot,
+      });
       if (existingSaved === null && recoveryRef === null) return true;
       return yield* withWorkspaceLease(
         commonDir,
@@ -2853,9 +2884,9 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      // Reverify branch, commit, and cleanliness BEFORE deleting setup markers or
-                      // handing off so a zero-exit post-checkout hook cannot silently detach/switch
-                      // HEAD, leave dirty files, or lose source setup markers on rollback.
+                      // Reverify branch, commit, cleanliness, and hidden index flags BEFORE handing
+                      // off so a zero-exit post-checkout hook cannot silently detach/switch HEAD,
+                      // leave dirty files, or hide tracked edits via assume-unchanged/skip-worktree.
                       const verifiedCheckout = yield* readHeadBranchAndSha(allocatedTargetPath);
                       if (
                         verifiedCheckout === null ||
@@ -2867,12 +2898,14 @@ const make = Effect.gen(function* () {
                         return { ok: false as const, reason: "checkout_failed" as const };
                       }
 
-                      // Remove only previously identified untracked setup markers inside a verified
-                      // real `.t3` directory so target commits with tracked `.t3` symlinks or files are safe.
-                      yield* removeUntrackedSetupMarkers(
-                        allocatedTargetPath,
-                        untrackedSetupMarkers,
-                      );
+                      // Defer removing untracked `.t3/setup-*` markers until `confirmTransfer`
+                      // so aborting or crashing before durable binding preserves source markers.
+                      if (untrackedSetupMarkers.length > 0) {
+                        pendingSetupMarkerCleanups.set(transferId, {
+                          targetPath: allocatedTargetPath,
+                          markers: untrackedSetupMarkers,
+                        });
+                      }
 
                       yield* removeEmptyWorkspaceContainer(sourcePath, managedRoots);
 

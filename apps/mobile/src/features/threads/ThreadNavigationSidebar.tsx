@@ -46,8 +46,16 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { filterMobileNonBotProjects, isMobileBotThread } from "../bot/bot.logic";
+import type { ThreadMoveDestination } from "./threadOrder";
 import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
+import {
+  setMobileActionableFilterActive,
+  toggleMobileActionableFilter,
+  useMobileActionableFilterActive,
+  useMobileSidebarTriageEnabled,
+} from "../../state/sidebarTriage";
+import { countActionableThreads } from "../home/homeThreadList";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
@@ -455,16 +463,71 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
   });
+  const triageEnabled = useMobileSidebarTriageEnabled();
+  const actionableFilterActive = useMobileActionableFilterActive();
+  const actionableOnly = triageEnabled && actionableFilterActive;
+  const [triageCollapsedTagGroupKeys, setTriageCollapsedTagGroupKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [wasActionableOnly, setWasActionableOnly] = useState(actionableOnly);
+  if (wasActionableOnly !== actionableOnly) {
+    setWasActionableOnly(actionableOnly);
+    if (actionableOnly) {
+      setTriageCollapsedTagGroupKeys(new Set());
+    }
+  }
+  const effectiveCollapsedTagGroupKeys = actionableOnly
+    ? triageCollapsedTagGroupKeys
+    : collapsedTagGroupKeys;
+  const effectiveToggleTagGroup = (groupKey: string) => {
+    if (actionableOnly) {
+      setTriageCollapsedTagGroupKeys((current) => {
+        const next = new Set(current);
+        if (!next.delete(groupKey)) next.add(groupKey);
+        return next;
+      });
+      return;
+    }
+    toggleTagGroup(groupKey);
+  };
+  const effectiveWorkingShelfEnabled = workingShelfEnabled && sidebarGroupBy === "none";
+  const handleMoveThread = (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) =>
+    moveThread(thread, direction, {
+      actionableOnly,
+      workingShelfEnabled: effectiveWorkingShelfEnabled,
+    });
   const { buildGroupedProjection, toggleShowAll: toggleTagGroupShowAll } = useThreadListTagGroups({
     groupBy: sidebarGroupBy,
     membershipMode: sidebarTagMembershipMode,
     tagGroupSortOrder,
     projects,
     tagRegistry,
-    collapsedKeys: collapsedTagGroupKeys,
+    collapsedKeys: effectiveCollapsedTagGroupKeys,
     selectedThreadKey,
+    hideEmptyPinnedTags: actionableOnly,
+    preserveThreadOrder: actionableOnly,
   });
   const now = useThreadListNow(threads);
+  const actionableCounts = useMemo(
+    () =>
+      triageEnabled
+        ? countActionableThreads({
+            threads: launchingThreads,
+            environmentId: options.selectedEnvironmentId,
+            matchesProjectScope,
+            now,
+            queuedThreadKeys,
+          })
+        : { count: 0, hasPendingAttention: false },
+    [
+      launchingThreads,
+      matchesProjectScope,
+      now,
+      options.selectedEnvironmentId,
+      queuedThreadKeys,
+      triageEnabled,
+    ],
+  );
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -509,8 +572,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
+    actionableOnly,
     projectFolders,
     buildGroupedProjection,
     snoozedShelfExpanded,
@@ -843,7 +907,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onPinThread={pinThread}
             onUnpinThread={unpinThread}
             onSetThreadAutoSettle={setThreadAutoSettle}
-            onMoveThread={moveThread}
+            onMoveThread={handleMoveThread}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}
             simultaneousSwipeGesture={sidebarScrollGesture}
@@ -854,7 +918,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       case "list-tag-group-more":
         return renderThreadListTagGroupRow({
           item,
-          onToggle: toggleTagGroup,
+          onToggle: effectiveToggleTagGroup,
           onToggleShowAll: toggleTagGroupShowAll,
           onNewThreadForTag: (tagId) => startTagQuickThread(tagId),
           onChooseRepositoriesForTag: (tagId) => startTagQuickThread(tagId, { forcePicker: true }),
@@ -971,6 +1035,18 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onGroupByChange: setSidebarGroupBy,
           onMembershipModeChange: setSidebarTagMembershipMode,
         },
+        ...(triageEnabled
+          ? {
+              actionableFilter: {
+                active: actionableOnly,
+                count: actionableCounts.count,
+                hasPendingAttention: actionableCounts.hasPendingAttention,
+                onToggle: () => {
+                  toggleMobileActionableFilter();
+                },
+              },
+            }
+          : {}),
       }}
       sidebar={{
         width: props.width,
@@ -983,6 +1059,24 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
+  const hasNoActionableRows =
+    actionableOnly &&
+    props.searchQuery.trim().length === 0 &&
+    threadListLayout.items.every((item) => item.variant === "slim");
+  const actionableEmptyHeader =
+    hasNoActionableRows && listItems.length > 0 ? (
+      <View className="items-center gap-2 px-3 py-5">
+        <Text className="text-center text-sm text-drawer-foreground-muted">
+          {gt`No threads needing your action`}
+        </Text>
+        <Button
+          tone="secondary"
+          size="compact"
+          label={gt`Show all threads`}
+          onPress={() => setMobileActionableFilterActive(false)}
+        />
+      </View>
+    ) : null;
   const listEmpty = (
     <View>
       <Text
@@ -1002,11 +1096,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 : threadSearch.failed
                   ? gt`Couldn't search thread messages`
                   : gt`No matching threads`
-              : selectedProjectScopes.length === 1
-                ? gt`No threads in ${{ project: selectedProjectScopes[0]!.title }}`
-                : selectedProjectScopes.length > 1
-                  ? gt`No threads in selected projects`
-                  : gt`No threads yet`}
+              : actionableOnly
+                ? gt`No threads needing your action`
+                : selectedProjectScopes.length === 1
+                  ? gt`No threads in ${{ project: selectedProjectScopes[0]!.title }}`
+                  : selectedProjectScopes.length > 1
+                    ? gt`No threads in selected projects`
+                    : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
@@ -1016,6 +1112,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             icon="plus"
             label={gt`Add environment`}
             onPress={props.onOpenEnvironmentSettings}
+          />
+        </View>
+      ) : actionableOnly && props.searchQuery.trim().length === 0 ? (
+        <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
+          <Button
+            tone="secondary"
+            size="compact"
+            label={gt`Show all threads`}
+            onPress={() => setMobileActionableFilterActive(false)}
           />
         </View>
       ) : null}
@@ -1111,6 +1216,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={actionableEmptyHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -1180,6 +1286,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={actionableEmptyHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

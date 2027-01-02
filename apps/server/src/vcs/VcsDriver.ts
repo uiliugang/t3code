@@ -159,6 +159,14 @@ export interface VcsCheckpointOps {
   readonly hasCheckpointRef: (
     input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
   ) => Effect.Effect<boolean, VcsError>;
+  /** The folder's checkpoint refs whose full name starts with `prefix`, with their commit times. */
+  readonly listCheckpointRefs: (input: {
+    readonly cwd: string;
+    readonly prefix: string;
+  }) => Effect.Effect<
+    ReadonlyArray<{ readonly checkpointRef: CheckpointRef; readonly committedAtSeconds: number }>,
+    VcsError
+  >;
   /**
    * Reuses the source checkpoint only when it matches the current clean checkout and HEAD.
    * Keeps an existing destination. False, copying nothing, when the source is absent, cannot

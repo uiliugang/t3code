@@ -327,8 +327,14 @@ function SkillListRow({
           ) : null}
         </span>
 
+        {group.description ? (
+          <span className="line-clamp-2 text-xs leading-snug text-muted-foreground/85">
+            {group.description}
+          </span>
+        ) : null}
+
         <span className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground">
-          <span className="inline-flex shrink-0 items-center gap-1">
+          <span className="inline-flex min-w-0 items-center gap-1">
             {isLocalSource ? (
               <FolderIcon aria-hidden="true" className="size-3 shrink-0 opacity-70" />
             ) : (
@@ -336,15 +342,8 @@ function SkillListRow({
             )}
             <span className="max-w-36 truncate">{source.sourceId}</span>
           </span>
-          {group.description ? (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground/75">
-              {group.description}
-            </span>
-          ) : (
-            <span className="min-w-0 flex-1" />
-          )}
           <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
-            <SkillRowStatusWord group={group} />
+            {group.status.badge !== "local-only" ? <SkillRowStatusWord group={group} /> : null}
             {group.latestUpdatedAt ? (
               <span className="shrink-0 tabular-nums text-muted-foreground/75">
                 <RelativeTime timestamp={group.latestUpdatedAt} />

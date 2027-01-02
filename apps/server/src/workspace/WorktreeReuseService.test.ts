@@ -369,7 +369,7 @@ describe("WorktreeReuseService", () => {
 
           assert.isFalse(yield* fs.exists(canonicalOldPath));
           assert.isTrue(yield* fs.exists(path.join(targetPath, "node_modules", "pkg", "index.js")));
-          assert.isFalse(yield* fs.exists(path.join(targetPath, ".t3", "setup-done")));
+          assert.isTrue(yield* fs.exists(path.join(targetPath, ".t3", "setup-done")));
           assert.equal(yield* fs.readFileString(path.join(targetPath, "README.md")), "v2\n");
 
           const startSha = (yield* git.execute({
@@ -408,6 +408,7 @@ describe("WorktreeReuseService", () => {
           `;
           assert.equal(pendingTransfers.length, 1);
           yield* reuse.confirmTransfer(acquired!.transferId);
+          assert.isFalse(yield* fs.exists(path.join(targetPath, ".t3", "setup-done")));
           const afterConfirm = yield* sql<{ readonly transfer_id: string }>`
             SELECT transfer_id FROM worktree_reuse_transfers
           `;
@@ -717,6 +718,12 @@ describe("WorktreeReuseService", () => {
             origin: "bot-launch",
           });
           assert.isNotNull(acquiredTracked);
+          // Setup markers stay intact until durable binding is confirmed so pre-bind aborts
+          // restore the source checkout without losing its original `.t3/setup-*` markers.
+          assert.isTrue(
+            yield* fs.exists(path.join(acquiredTracked!.worktreePath, ".t3", "setup-running")),
+          );
+          yield* reuse.confirmTransfer(acquiredTracked!.transferId);
           assert.isFalse(
             yield* fs.exists(path.join(acquiredTracked!.worktreePath, ".t3", "setup-running")),
           );
@@ -730,7 +737,6 @@ describe("WorktreeReuseService", () => {
             args: ["status", "--porcelain"],
           })).stdout.trim();
           assert.equal(statusAfter, "");
-          yield* reuse.confirmTransfer(acquiredTracked!.transferId);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );
@@ -1507,6 +1513,55 @@ describe("WorktreeReuseService", () => {
               args: ["rev-parse", "refs/heads/main"],
             })).stdout.trim(),
             symRecSecond,
+          );
+
+          // A zero-exit post-checkout hook that marks a tracked file assume-unchanged and edits
+          // it must be rejected by the post-checkout hidden-index-flag check.
+          const hiddenHookRepo = path.join(harness.temp, "hidden-hook-repo");
+          yield* fs.makeDirectory(hiddenHookRepo, { recursive: true });
+          yield* initGitRepo(hiddenHookRepo);
+          const hiddenBase = (yield* git.execute({
+            operation: "test",
+            cwd: hiddenHookRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const hiddenWt = path.join(harness.worktreesDir, "hidden-hook-repo", "cand-hidden");
+          yield* fs.makeDirectory(path.dirname(hiddenWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: hiddenHookRepo,
+            args: ["worktree", "add", "-b", "t3/hidden-old", hiddenWt, hiddenBase],
+          });
+          const canonicalHiddenWt = yield* fs.realPath(hiddenWt);
+          const hiddenHook = path.join(hiddenHookRepo, ".git", "hooks", "post-checkout");
+          yield* fs.writeFileString(
+            hiddenHook,
+            `#!/bin/sh\nif [ "$(git symbolic-ref --short HEAD 2>/dev/null)" = "t3/hidden-new" ]; then\n  git update-index --assume-unchanged README.md\n  echo hidden >> README.md\nfi\nexit 0\n`,
+          );
+          yield* fs.chmod(hiddenHook, 0o755);
+          const hiddenProjectId = ProjectId.make("project-hidden-hook");
+          const hiddenOldThreadId = ThreadId.make("thread-hidden-hook-old");
+          yield* insertThreadProjection({
+            threadId: hiddenOldThreadId,
+            projectId: hiddenProjectId,
+            worktreePath: canonicalHiddenWt,
+            branch: "t3/hidden-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: hiddenOldThreadId,
+            origin: "bot-launch",
+            projectId: hiddenProjectId,
+          });
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-hidden-hook-new"),
+              projectId: hiddenProjectId,
+              repositoryCwd: hiddenHookRepo,
+              targetBaseRef: "main",
+              newBranch: "t3/hidden-new",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
           );
 
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.

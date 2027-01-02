@@ -72,16 +72,18 @@ export function WorkLogLabel({
   children,
   tone = "default",
   wrap = false,
+  ellipsizeMode = "tail",
 }: {
   children: ReactNode;
   tone?: "default" | "danger" | "warning";
   wrap?: boolean;
+  ellipsizeMode?: "head" | "middle" | "tail" | "clip";
 }) {
   return (
     <Text
       selectable={false}
       numberOfLines={wrap ? 0 : 1}
-      ellipsizeMode="tail"
+      ellipsizeMode={ellipsizeMode}
       className={cn(
         "min-w-0 flex-1 text-sm text-foreground-muted",
         tone === "danger" && "font-t3-medium text-adaptive-rose-600-400",

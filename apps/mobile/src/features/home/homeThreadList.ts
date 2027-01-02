@@ -27,6 +27,11 @@ import type {
   SidebarTagMembershipMode,
 } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
+import {
+  isThreadActionable,
+  isThreadPendingAttention,
+} from "@t3tools/client-runtime/state/thread-status";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { mSource } from "gt-react-native";
@@ -184,4 +189,27 @@ export function homeProjectSearchScope(
     ids.push(projectId);
   }
   return { projectIdsByEnvironment: Object.fromEntries(projectIdsByEnvironment) };
+}
+
+export function countActionableThreads(input: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly environmentId: EnvironmentId | null;
+  readonly matchesProjectScope: ((thread: ThreadRepositoryPathInput) => boolean) | null;
+  readonly now: string;
+  readonly queuedThreadKeys?: ReadonlySet<string>;
+}): { readonly count: number; readonly hasPendingAttention: boolean } {
+  const scoped = filterVisibleThreadListThreads(input.threads, {
+    environmentId: input.environmentId,
+    matchesProjectScope: input.matchesProjectScope,
+  });
+  let count = 0;
+  let hasPendingAttention = false;
+  for (const thread of scoped) {
+    const queued = input.queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
+    if (isThreadActionable(thread, { now: input.now, queued })) {
+      count += 1;
+      if (isThreadPendingAttention(thread)) hasPendingAttention = true;
+    }
+  }
+  return { count, hasPendingAttention };
 }

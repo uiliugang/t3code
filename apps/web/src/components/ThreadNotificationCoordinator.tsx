@@ -65,6 +65,7 @@ import { readLocalApi } from "../localApi";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { boundedAdd } from "@t3tools/shared/boundedSet";
 import { formatAutoMergeStopReason } from "../hooks/useThreadAutoMergeAction";
+import { formatAutoMergeSettlementSkipReason } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { hasUnseenPermissionDenial } from "@t3tools/client-runtime/state/thread-settled";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -530,12 +531,19 @@ export function startThreadNotifications(
           translateUi(settings.uiLanguage, text, vars);
         const title =
           outcome.status === "merged"
-            ? t("Merged #{number} and settled", { number: link.number })
+            ? outcome.settlement === "deferred"
+              ? t("Merged #{number}; will settle when turn ends", { number: link.number })
+              : outcome.settlement === "skipped"
+                ? t("Merged #{number}; thread left open", { number: link.number })
+                : t("Merged #{number} and settled", { number: link.number })
             : t("Auto-merge cancelled for #{number}", { number: link.number });
         const reason =
           outcome.status === "cancelled"
             ? formatAutoMergeStopReason(outcome.reason, outcome.detail, t)
-            : null;
+            : outcome.settlement === "skipped"
+              ? formatAutoMergeSettlementSkipReason(outcome.settlementReason, t)
+              : null;
+        const needsAttention = outcome.status === "cancelled" || outcome.settlement === "skipped";
         const desktopDescription = reason ? `${thread.title} · ${reason}` : thread.title;
         const openThread = () => {
           if (revealThreadPopout(threadRef)) return;
@@ -545,14 +553,14 @@ export function startThreadNotifications(
           });
         };
         if (hasNotificationSound(settings.notificationMode)) {
-          void playNotificationSound(outcome.status === "merged" ? "completion" : "input", () =>
+          void playNotificationSound(needsAttention ? "input" : "completion", () =>
             hasNotificationSound(getClientSettings().notificationMode),
           );
         }
         if (settings.inAppNotificationsEnabled && !isThreadPopoutFocused(threadRef)) {
           const toastId: ToastId = toastManager.add({
             onRemove: (): void => forgetToast(toastKey, toastId),
-            type: outcome.status === "merged" ? "success" : "warning",
+            type: needsAttention ? "warning" : "success",
             title,
             description: (
               <>

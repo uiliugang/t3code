@@ -152,6 +152,7 @@ function antigravityUsageOutputToLimits(
     };
   }
   const windows: ServerProviderUsageWindow[] = [];
+  let skipped = false;
   for (const group of groups) {
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
@@ -163,6 +164,12 @@ function antigravityUsageOutputToLimits(
         Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
           ? DateTime.formatIso(reset.value)
           : undefined;
+      // Accounts without pooled quota, such as Pay-as-you-go, get a full per-model bucket with
+      // no window or reset for every model. Those rows measure nothing.
+      if (!bucket.window && !resetsAt && fraction >= 1) {
+        skipped = true;
+        continue;
+      }
       windows.push({
         id: bucket.id,
         kind: window?.kind ?? "other",
@@ -179,11 +186,13 @@ function antigravityUsageOutputToLimits(
         windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows),
         ...(credentialFingerprint ? { credentialFingerprint } : {}),
       }
-    : makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: "Antigravity did not return usable quota information.",
-      });
+    : skipped
+      ? makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" })
+      : makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: "Antigravity did not return usable quota information.",
+        });
 }
 
 /** Checks keychain metadata without reading the secret, so macOS never prompts for access. */

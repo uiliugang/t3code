@@ -92,9 +92,12 @@ export function resolveSidebarRowAccessibility(input: {
   readonly statusLabel: string | null;
   readonly projectDisplayName: string | null;
   readonly isActive: boolean;
+  readonly previousLabel?: string | null;
 }): { readonly label: string; readonly current: "page" | undefined } {
   return {
-    label: [input.title, input.statusLabel, input.projectDisplayName].filter(Boolean).join(", "),
+    label: [input.title, input.statusLabel, input.projectDisplayName, input.previousLabel]
+      .filter(Boolean)
+      .join(", "),
     current: input.isActive ? "page" : undefined,
   };
 }
@@ -704,6 +707,74 @@ export function planSidebarThreadDrop(input: {
       };
     }
   }
+}
+
+export function planGroupedSidebarReorder(input: {
+  readonly sectionKeys: readonly string[];
+  readonly allSectionKeys: readonly string[];
+  readonly activeKey: string;
+  readonly overKey: string;
+  readonly keysById: ReadonlyMap<string, string | null | undefined>;
+  readonly reorderableKeys: ReadonlySet<string>;
+  readonly section: "pinned" | "active";
+}): {
+  readonly order: readonly string[];
+  readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
+} | null {
+  const { sectionKeys, allSectionKeys, activeKey, overKey, keysById, reorderableKeys, section } =
+    input;
+  const from = sectionKeys.indexOf(activeKey);
+  const to = sectionKeys.indexOf(overKey);
+  if (from === -1 || to === -1 || from === to || !reorderableKeys.has(activeKey)) return null;
+
+  const nextSectionKeys = [...sectionKeys];
+  nextSectionKeys.splice(from, 1);
+  nextSectionKeys.splice(to, 0, activeKey);
+
+  const assignments = planPinnedReorder({
+    orderedIds: nextSectionKeys.filter(
+      (key) => reorderableKeys.has(key) || keysById.get(key) != null,
+    ),
+    keysById,
+    movedId: activeKey,
+    writableIds: reorderableKeys,
+    topKey: section === "active" ? activeOrderKeyAt(Date.now()) : null,
+  });
+  if (assignments.length === 0 || assignments.some(({ id }) => !reorderableKeys.has(id))) {
+    return null;
+  }
+
+  const assignedIds = new Set(assignments.map(({ id }) => id));
+  let hasFrozenKeylessBefore = false;
+  let hasAssignedBefore = false;
+  for (const id of nextSectionKeys) {
+    const isFrozenKeyless = !reorderableKeys.has(id) && keysById.get(id) == null;
+    const isAssigned = assignedIds.has(id);
+    if (
+      (section === "active" && isFrozenKeyless && hasAssignedBefore) ||
+      (section === "pinned" && isAssigned && hasFrozenKeylessBefore)
+    ) {
+      return null;
+    }
+    hasFrozenKeylessBefore ||= isFrozenKeyless;
+    hasAssignedBefore ||= isAssigned;
+  }
+
+  if (section === "pinned") {
+    return { order: nextSectionKeys, assignments };
+  }
+
+  const rest = allSectionKeys.filter((key) => key !== activeKey);
+  if (to < nextSectionKeys.length - 1) {
+    const afterIndex = rest.indexOf(nextSectionKeys[to + 1]!);
+    if (afterIndex === -1) return null;
+    rest.splice(afterIndex, 0, activeKey);
+  } else {
+    const beforeIndex = rest.indexOf(nextSectionKeys[to - 1]!);
+    if (beforeIndex === -1) return null;
+    rest.splice(beforeIndex + 1, 0, activeKey);
+  }
+  return { order: rest, assignments };
 }
 
 export function applySidebarThreadDrop<
@@ -1498,4 +1569,37 @@ export function sortScopedProjectsForSidebar<
       left.environmentId.localeCompare(right.environmentId) ||
       left.id.localeCompare(right.id),
   );
+}
+
+export type PreviousTrailSegment = "start" | "middle" | "end";
+
+/**
+ * Maps row keys inside one contiguous expanded group to their vertical connector segment
+ * between the active row and the previous row. Cross-group or collapsed pairs return empty.
+ */
+export function resolvePreviousTrailSegments(
+  orderedRows: ReadonlyArray<{ readonly rowKey: string; readonly threadKey: string }>,
+  activeThreadKey: string | null,
+  previousThreadKey: string | null,
+): ReadonlyMap<string, PreviousTrailSegment> {
+  if (
+    activeThreadKey === null ||
+    previousThreadKey === null ||
+    activeThreadKey === previousThreadKey
+  ) {
+    return new Map();
+  }
+  const activeIndex = orderedRows.findIndex((row) => row.threadKey === activeThreadKey);
+  const previousIndex = orderedRows.findIndex((row) => row.threadKey === previousThreadKey);
+  if (activeIndex === -1 || previousIndex === -1 || activeIndex === previousIndex) {
+    return new Map();
+  }
+  const start = Math.min(activeIndex, previousIndex);
+  const end = Math.max(activeIndex, previousIndex);
+  const segments = new Map<string, PreviousTrailSegment>();
+  for (let index = start; index <= end; index += 1) {
+    const row = orderedRows[index]!;
+    segments.set(row.rowKey, index === start ? "start" : index === end ? "end" : "middle");
+  }
+  return segments;
 }
