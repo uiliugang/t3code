@@ -111,7 +111,7 @@ describe("resolveUsageLimitsAfterProbe", () => {
     expect(resolveUsageLimitsAfterProbe({ published: live, probed: newer })).toEqual(newer);
   });
 
-  it("marks retained windows unavailable after a failed probe", () => {
+  it("marks retained windows unavailable and keeps bare unsupported through a failed probe", () => {
     const failed = {
       checkedAt,
       windows: [],
@@ -133,8 +133,15 @@ describe("resolveUsageLimitsAfterProbe", () => {
         probed: failed,
       }),
     ).toBe(failed);
-    expect(resolveUsageLimitsAfterProbe({ published: unsupported, probed: failed })).toBe(failed);
     expect(resolveUsageLimitsAfterProbe({ published, probed: unsupported })).toBe(unsupported);
     expect(resolveUsageLimitsAfterProbe({ published: undefined, probed: failed })).toBe(failed);
+    expect(resolveUsageLimitsAfterProbe({ published: unsupported, probed: failed })).toBe(
+      unsupported,
+    );
+    const signIn = {
+      ...unsupported,
+      unavailable: { ...unsupported.unavailable, message: "Sign in" },
+    };
+    expect(resolveUsageLimitsAfterProbe({ published: signIn, probed: failed })).toBe(failed);
   });
 });

@@ -15,6 +15,7 @@ import {
   verificationProgress,
   verificationActions,
   verificationActionLabels,
+  verificationDiagnosticLabel,
   verificationReason,
   verificationReview,
   verificationCheckStatus,
@@ -190,7 +191,11 @@ function RunDetails({
           </span>
         ) : null}
       </div>
-      {run?.pauseMessage ? <p data-privacy="message">{run.pauseMessage}</p> : null}
+      {run?.pauseMessage ? (
+        <p data-privacy="message" className="break-words">
+          {verificationDiagnosticLabel(run.pauseMessage, m)}
+        </p>
+      ) : null}
       {stale ? (
         <p role="alert" className="font-medium text-destructive">
           {m(verificationReason[stale])}
@@ -330,6 +335,11 @@ function RunDetails({
                 {m(verificationStatus[track.status])}{" "}
                 {seconds !== null ? gt`${{ seconds }} seconds` : null}
               </p>
+              {track.status === "failed" && attempt?.decisionMessage ? (
+                <p data-privacy="message" className="break-words text-muted-foreground">
+                  {verificationDiagnosticLabel(attempt.decisionMessage, m)}
+                </p>
+              ) : null}
               {attempt?.changedPaths.map(({ repoKey, path }) => (
                 <p
                   key={JSON.stringify([repoKey, path])}

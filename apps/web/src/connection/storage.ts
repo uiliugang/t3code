@@ -19,7 +19,9 @@ import {
   setRoutesInCatalog,
   replaceCatalogValue,
   Persistence,
+  StoredServerConfig,
   ThreadTriageOutboxStore,
+  decodeStoredServerConfig,
   decodeStoredShellRows,
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
@@ -41,7 +43,6 @@ import {
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
 import {
   EnvironmentId,
-  ServerConfig,
   TagRegistrySnapshot,
   ThreadId,
   VcsListRefsResult,
@@ -81,12 +82,6 @@ const QUERY_PRUNE_BATCH_BYTES = 1024 * 1024;
 const CATALOG_KEY = "document";
 const StoredThreadSnapshot = StoredOrchestrationThreadSnapshot;
 const StoredThreadSnapshotJson = Schema.fromJsonString(StoredThreadSnapshot);
-const StoredServerConfig = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  environmentId: EnvironmentId,
-  config: ServerConfig,
-});
-const StoredServerConfigJson = Schema.fromJsonString(StoredServerConfig);
 const StoredTagRegistrySnapshot = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   environmentId: EnvironmentId,
@@ -115,8 +110,7 @@ const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unkno
 const decodeStoredShellSnapshot = (raw: string) =>
   decodeJson(raw).pipe(Effect.flatMap(decodeStoredShellRows));
 const decodeStoredThreadSnapshot = Schema.decodeUnknownEffect(StoredThreadSnapshotJson);
-const decodeStoredServerConfig = Schema.decodeUnknownEffect(StoredServerConfigJson);
-const encodeStoredServerConfig = Schema.encodeEffect(StoredServerConfigJson);
+const encodeStoredServerConfig = Schema.encodeEffect(Schema.fromJsonString(StoredServerConfig));
 const decodeStoredTagRegistrySnapshot = Schema.decodeUnknownEffect(StoredTagRegistrySnapshotJson);
 const encodeStoredTagRegistrySnapshot = Schema.encodeEffect(StoredTagRegistrySnapshotJson);
 const decodeStoredVcsRefs = Schema.decodeUnknownEffect(StoredVcsRefsJson);
@@ -1206,13 +1200,8 @@ export const layer = Layer.effectContext(
               if (typeof raw !== "string") {
                 return Effect.succeedNone;
               }
-              return decodeStoredServerConfig(raw).pipe(
+              return decodeStoredServerConfig(raw, environmentId).pipe(
                 Effect.mapError((cause) => persistenceError("load-server-config", cause)),
-                Effect.map((stored) =>
-                  stored.environmentId === environmentId
-                    ? Option.some(stored.config)
-                    : Option.none(),
-                ),
               );
             }),
             Effect.mapError((cause) =>

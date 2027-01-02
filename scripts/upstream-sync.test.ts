@@ -13,6 +13,7 @@ const rules: UpstreamProviderSyncRules = {
   localBase: "main",
   providerPaths: [
     "packages/provider-core/",
+    "packages/provider-copilot/",
     "packages/provider-cursor/",
     "packages/provider-opencode/",
     "packages/provider-pi/",
@@ -34,6 +35,9 @@ const rules: UpstreamProviderSyncRules = {
 
 describe("upstream provider-only sync classification", () => {
   it("matches tracked provider paths and excludes retired providers", () => {
+    expect(isTrackedProviderPath("packages/provider-copilot/src/server/adapter.ts", rules)).toBe(
+      true,
+    );
     expect(isTrackedProviderPath("packages/provider-cursor/src/server/driver.ts", rules)).toBe(
       true,
     );

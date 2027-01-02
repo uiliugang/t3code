@@ -23,6 +23,7 @@ import {
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
+  planGroupedSidebarReorder,
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
@@ -1114,6 +1115,45 @@ describe("sidebar actionable triage", () => {
         orderedKeys,
         actionableKeys: new Set(),
         currentKey: "a",
+      }),
+    ).toBeNull();
+  });
+
+  it("plans within-group inbox reorders without disturbing other groups or hidden keys", () => {
+    const keysById = new Map<string, string | null>([
+      ["env:a", "0bbbbbbbbbn"],
+      ["env:x", "0cccccccccn"],
+      ["env:b", "0dddddddddn"],
+      ["env:hidden", "0eeeeeeeeen"],
+      ["env:c", "0fffffffffn"],
+    ]);
+    const reorderableKeys = new Set(["env:a", "env:x", "env:b", "env:c"]);
+
+    const planned = planGroupedSidebarReorder({
+      sectionKeys: ["env:a", "env:b", "env:c"],
+      allSectionKeys: ["env:a", "env:x", "env:b", "env:c"],
+      activeKey: "env:c",
+      overKey: "env:a",
+      keysById,
+      reorderableKeys,
+      section: "active",
+    });
+    expect(planned).not.toBeNull();
+    expect(planned!.order).toEqual(["env:c", "env:a", "env:x", "env:b"]);
+    expect(planned!.assignments).toHaveLength(1);
+    expect(planned!.assignments[0]!.id).toBe("env:c");
+    expect(planned!.assignments[0]!.orderKey < "0bbbbbbbbbn").toBe(true);
+
+    // Cross-group target (not in sectionKeys) is rejected.
+    expect(
+      planGroupedSidebarReorder({
+        sectionKeys: ["env:a", "env:b", "env:c"],
+        allSectionKeys: ["env:a", "env:x", "env:b", "env:c"],
+        activeKey: "env:c",
+        overKey: "env:x",
+        keysById,
+        reorderableKeys,
+        section: "active",
       }),
     ).toBeNull();
   });

@@ -391,9 +391,12 @@ export function evaluatePullRequestWatch(
       checks.every((check) => check.status !== "pending");
     owedChecks = owed;
     if (passedNow && (told.length === 0 || gateGrew)) {
-      // CI running at the start that has since settled green is news. The start rollup can be
-      // pending only on optional checks, so a passed gate alone is not.
-      if (!checksBaseline || (watch.checksPending === true && settled)) {
+      // CI running or unknown at the start that has since settled green is news. The start rollup
+      // can be pending only on optional checks, so a passed gate alone is not.
+      const news =
+        !checksBaseline ||
+        ((watch.checksPending === true || watch.checksUnknown === true) && settled);
+      if (news) {
         changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
       }
       owedChecks =
@@ -530,6 +533,7 @@ export function evaluatePullRequestWatch(
       ...(checksBaseline &&
         (unread || (detail.headSha === undefined && checks.length === 0)) && {
           awaitingBaseline: "checks" as const,
+          ...(watch.checksUnknown && { checksUnknown: true }),
         }),
       checksAwaitedSince,
       checksPending,

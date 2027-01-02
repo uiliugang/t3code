@@ -27,5 +27,6 @@ cannot add the native receiver.
 
 ## Notes
 
-- Alerts for a thread are muted while you are viewing that thread in the mobile app. Viewing it on another device does not silence your phone.
+- Alerts for a thread are muted while you are viewing that thread in the mobile app.
+- While you use T3 Code on a computer, a finished turn waits up to two minutes before your phone alerts. Reading the thread on any device first skips the alert. Approvals, questions and failures always alert right away. To alert for finished turns right away too, turn off **Hold phone alerts while you're at your computer** in **Settings → General → Notifications** on a computer or **Settings → Notifications** on mobile. It applies to every connected environment that publishes activity, and appears after you reconnect to one that just started publishing.
 - Force-stopping T3 Code in Android system Settings pauses push delivery until you reopen the app.

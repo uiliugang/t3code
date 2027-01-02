@@ -42,23 +42,28 @@ export function ChatBannerLane(props: {
     setThreadErrorBannerDismissTick,
   } = props;
   return (
-    <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
-      <ProviderStatusBanner
-        environmentId={props.environmentId}
-        status={providerStatus}
-        onDismiss={() => dismissProviderStatusBannerForSession(providerStatusDismissalKey)}
-        onOpenProviderSetup={onOpenProviderSetup}
-      />
-      <ThreadErrorBanner
-        error={threadError}
-        errorClass={threadErrorClass}
-        errorCode={threadErrorCode}
-        onDismiss={() => {
-          setThreadError(threadId, null);
-          dismissThreadErrorBannerForSession(threadErrorBannerKey);
-          setThreadErrorBannerDismissTick((tick) => tick + 1);
-        }}
-      />
+    <div className="chat-banner-lane pointer-events-none relative z-10 flex max-h-[40%] shrink-0 flex-col">
+      <div
+        data-chat-banner-scroll
+        className="pointer-events-auto mx-auto flex min-h-0 w-full max-w-[48rem] flex-col overflow-y-auto"
+      >
+        <ProviderStatusBanner
+          environmentId={props.environmentId}
+          status={providerStatus}
+          onDismiss={() => dismissProviderStatusBannerForSession(providerStatusDismissalKey)}
+          onOpenProviderSetup={onOpenProviderSetup}
+        />
+        <ThreadErrorBanner
+          error={threadError}
+          errorClass={threadErrorClass}
+          errorCode={threadErrorCode}
+          onDismiss={() => {
+            setThreadError(threadId, null);
+            dismissThreadErrorBannerForSession(threadErrorBannerKey);
+            setThreadErrorBannerDismissTick((tick) => tick + 1);
+          }}
+        />
+      </div>
     </div>
   );
 }

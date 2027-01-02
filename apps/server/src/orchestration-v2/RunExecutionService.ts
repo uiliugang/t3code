@@ -2920,6 +2920,7 @@ export const layer: Layer.Layer<
           ...(metered ? { meterTurnUsage: true as const, onRetryOffer: offer } : {}),
           ...(deferAdmission ? { onPromptOffer: offer() } : {}),
           appThread: input.appThread,
+          responseStreamingMode,
           threadId: input.run.threadId,
           runId: input.run.id,
           runOrdinal: input.run.ordinal,

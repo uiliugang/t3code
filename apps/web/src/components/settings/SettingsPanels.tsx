@@ -14,6 +14,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { DiffColorsSettings } from "./DiffColorsSettings";
 import { NotificationSettings } from "./NotificationSettings";
+import { PhoneAlertHoldSetting } from "./PhoneAlertHoldSetting";
 import { SpotlightExclusionSettings } from "./SpotlightExclusionSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
@@ -1239,6 +1240,7 @@ export function GeneralSettingsPanel() {
 
       <SettingsSection {...subsection("notifications")}>
         <NotificationSettings />
+        <PhoneAlertHoldSetting />
         <SettingsRow
           {...setting("in-app-notifications")}
           description={

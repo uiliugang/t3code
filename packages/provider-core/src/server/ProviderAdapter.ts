@@ -30,6 +30,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RuntimeMode,
+  type ResponseStreamingMode,
   RuntimeRequestId,
   RunAttemptId,
   RunId,
@@ -645,6 +646,7 @@ export interface ProviderAdapterEnsureThreadInput {
 
 export interface ProviderAdapterTurnInput {
   readonly meterTurnUsage?: true;
+  readonly responseStreamingMode?: ResponseStreamingMode;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
   readonly runId: RunId;

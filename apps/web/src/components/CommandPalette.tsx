@@ -1799,7 +1799,7 @@ function OpenCommandPaletteDialog(props: {
         : gt`Filter sidebar to needs my action`,
       description: sidebarActionableFilterActive
         ? gt`Clear the Needs my action filter`
-        : gt`Hide working and waiting threads while keeping groups`,
+        : gt`Hide working and waiting threads while keeping groups, with drag-and-drop sorting`,
       shortcutCommand: "sidebar.toggleActionableFilter",
       icon: <InboxIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
