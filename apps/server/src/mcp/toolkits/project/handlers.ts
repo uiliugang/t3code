@@ -1448,7 +1448,16 @@ const launchesThread = McpToolAccess.startsThreads(
           creationSource: "mcp",
           ...(linkOrigin === undefined ? {} : { linkOrigin }),
           // Kept only alongside linkOrigin: thread.create drops it otherwise.
-          ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+          ...(input.delegatedFrom === undefined
+            ? {}
+            : {
+                delegatedFrom: {
+                  environmentId: input.delegatedFrom.environmentId,
+                  threadId: input.delegatedFrom.threadId,
+                  title: input.delegatedFrom.title,
+                  ...(scope.budgetAdmission === "owner" ? { budgetAdmission: true as const } : {}),
+                },
+              }),
           ...(launchedFrom === undefined ? {} : { launchedFrom }),
           // A link's word for it, like `delegatedFrom`: nothing else may name a run.
           ...(linkOrigin === undefined || input.workflowRun === undefined

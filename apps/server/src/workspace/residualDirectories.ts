@@ -5,7 +5,7 @@ import * as Path from "effect/Path";
 import { ManagedWorktreeError } from "@t3tools/contracts";
 
 export const residualNestedRepositories = Effect.fn("ManagedWorktrees.residualNestedRepositories")(
-  function* (root: string) {
+  function* (root: string, options?: { restrictSymlinks: boolean }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const pending = [root];
@@ -29,7 +29,24 @@ export const residualNestedRepositories = Effect.fn("ManagedWorktrees.residualNe
         });
       const children = yield* Effect.filter(
         names.filter((name) => name !== ".git").map((name) => path.join(directory, name)),
-        (target) => fs.lstat(target).pipe(Effect.map((stat) => stat.type === "Directory")),
+        (target) =>
+          Effect.gen(function* () {
+            const stat = yield* fs.lstat(target);
+            if (options?.restrictSymlinks && stat.type === "SymbolicLink") {
+              const link = yield* fs.readLink(target);
+              const relative = path.relative(root, yield* fs.realPath(target));
+              if (
+                path.isAbsolute(link) ||
+                path.isAbsolute(relative) ||
+                relative === ".." ||
+                relative.startsWith(".." + path.sep)
+              )
+                return yield* new ManagedWorktreeError({
+                  detail: "Symbolic link escapes the verification checkout.",
+                });
+            }
+            return stat.type === "Directory";
+          }),
         { concurrency: 16 },
       );
       pending.push(...children);

@@ -1,6 +1,14 @@
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { ThreadRepositoryTarget } from "./workspace.ts";
 import * as Schema from "effect/Schema";
-import { GitRefName, NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  ThreadId,
+  RunId,
+  MessageId,
+  GitRefName,
+  NonBlankString,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { GitCommandError } from "./git.ts";
 import { VcsError } from "./vcs.ts";
 
@@ -147,3 +155,93 @@ export type ReviewDiffPreviewResult = typeof ReviewDiffPreviewResult.Type;
 
 export const ReviewDiffPreviewError = Schema.Union([VcsError, GitCommandError]);
 export type ReviewDiffPreviewError = typeof ReviewDiffPreviewError.Type;
+
+const ProvenanceSha = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+export const CodeProvenanceInput = Schema.Struct({
+  cwd: NonBlankString,
+  repositoryTarget: Schema.optional(ThreadRepositoryTarget),
+  path: Schema.NonEmptyString.check(Schema.isMaxLength(4096)),
+  startLine: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10000000 })),
+  lines: Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(100),
+  ),
+  side: Schema.Literals(["file", "old", "new"]),
+  version: Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("workspace"),
+      fingerprint: Schema.String.check(Schema.isMaxLength(100)),
+    }),
+    Schema.Struct({ kind: Schema.Literal("commit"), sha: ProvenanceSha }),
+    Schema.Struct({ kind: Schema.Literal("working-tree") }),
+    Schema.Struct({ kind: Schema.Literal("branch-range"), mergeBase: ProvenanceSha }),
+    Schema.Struct({ kind: Schema.Literal("turn"), threadId: ThreadId, runId: RunId }),
+  ]),
+  blob: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{4,64}$/))),
+  // Locator for recovering the selected lines without carrying their text: when present, `lines`
+  // holds one empty placeholder per selected line and the server verifies the recovered lines
+  // against this `fileContentRevision(JSON.stringify(lines))` digest.
+  linesDigest: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^\d+:[0-9a-f]{64}$/)),
+  ),
+});
+export type CodeProvenanceInput = typeof CodeProvenanceInput.Type;
+
+const ProvenanceSegment = Schema.Struct({
+  start: Schema.Int,
+  end: Schema.Int,
+  sha: Schema.NullOr(ProvenanceSha),
+  author: Schema.String,
+  time: Schema.Number,
+  title: Schema.String,
+});
+export type ProvenanceSegment = typeof ProvenanceSegment.Type;
+
+const ProvenanceTurn = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  ordinal: Schema.Int,
+  title: Schema.String,
+  lines: Schema.Array(Schema.Int),
+  patchLines: Schema.optionalKey(Schema.Array(Schema.Int)),
+  patch: Schema.String,
+  messages: Schema.Array(
+    Schema.Struct({
+      id: MessageId,
+      role: Schema.String,
+      text: Schema.String,
+    }),
+  ),
+});
+export type ProvenanceTurn = typeof ProvenanceTurn.Type;
+
+export const CodeProvenanceResult = Schema.Struct({
+  root: Schema.String,
+  revision: Schema.String,
+  stale: Schema.Boolean,
+  incomplete: Schema.Boolean,
+  segments: Schema.Array(ProvenanceSegment),
+  turns: Schema.Array(ProvenanceTurn),
+  // Per-evidence keys for local summary ciphertext. Never part of a citation or evidence digest.
+  summaryKeys: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  // Returned only in recovery mode, after the recovered lines cover the complete requested range
+  // and match the locator digest.
+  verifiedLines: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(100),
+    ),
+  ),
+});
+export type CodeProvenanceResult = typeof CodeProvenanceResult.Type;
+
+export const CodeProvenanceSummaryInput = Schema.Struct({
+  selection: CodeProvenanceInput,
+  threadId: ThreadId,
+  runId: RunId,
+  digest: TrimmedNonEmptyString,
+  revision: ProvenanceSha,
+  instanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+});
+export type CodeProvenanceSummaryInput = typeof CodeProvenanceSummaryInput.Type;

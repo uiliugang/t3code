@@ -151,6 +151,7 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  readonly runStructured?: import("./textGenerationOperations.ts").Runner;
   readonly generateVerificationDraft: (input: {
     cwd: string;
     context: string;

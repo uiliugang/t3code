@@ -3779,6 +3779,40 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("compares exact review endpoints and rejects GitHub's substituted merge base", () =>
+    Effect.gen(function* () {
+      const from = "a".repeat(40);
+      const to = "c".repeat(40);
+      const target = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7, from, to };
+      const response = (sha: string) =>
+        output(
+          JSON.stringify({
+            merge_base_commit: { sha },
+            files: [
+              {
+                filename: "price.txt",
+                status: "modified",
+                additions: 1,
+                deletions: 1,
+                patch: "@@ -1 +1 @@\n-10\n+12",
+              },
+            ],
+          }),
+        );
+      mockedExecute
+        .mockReturnValueOnce(Effect.succeed(response(from)))
+        .mockReturnValueOnce(Effect.succeed(response("b".repeat(40))));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const diff = yield* cli.compareCommits(target);
+      expect(diff.patch).toContain("-10\n+12");
+      expect(pathAt(0)).toContain(`repos/acme/web/compare/${from}...${to}?`);
+      expect(yield* cli.compareCommits(target)).toMatchObject({
+        historyRewritten: true,
+        patch: "",
+      });
+    }),
+  );
+
   it.effect("reads one files page when GitHub refuses the diff, and says it is the last", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(Effect.fail(diffRefused));

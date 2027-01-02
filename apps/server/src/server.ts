@@ -1,3 +1,5 @@
+import * as BrowserTestPullRequests from "./preview/BrowserTestPullRequests.ts";
+import * as BrowserTests from "./preview/BrowserTests.ts";
 import * as VerificationCommandApprovalWrites from "./verification/VerificationCommandApprovalWrites.ts";
 import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as MeituanOidcLogin from "./meituan/MeituanOidcLoginService.ts";
@@ -105,6 +107,7 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as SourceControlRepositoryReviewers from "./persistence/SourceControlRepositoryReviewers.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
+import * as ModelComparisonService from "./comparison/ModelComparisonService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -119,6 +122,9 @@ import * as ProviderAutoUpdate from "./provider/ProviderAutoUpdate.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as MessageBookmarks from "./MessageBookmarks.ts";
+import * as RuntimeDebug from "./debugging/RuntimeDebug.ts";
+import * as SelectiveUndo from "./checkpointing/SelectiveUndo.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
@@ -293,6 +299,7 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HistoryReads from "./diagnostics/HistoryReads.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
+import * as IncidentCenter from "./diagnostics/IncidentCenter.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotIssueTriageService from "./assistant/BotIssueTriageService.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
@@ -789,7 +796,19 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   ),
 );
 
-const layerOrchestrationApplication = Layer.merge(
+const layerOrchestrationApplication = Layer.mergeAll(
+  MessageBookmarks.layer,
+  SelectiveUndo.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ProjectionStoreV2.layer,
+        ProjectStore.layer,
+        VcsProcess.layer,
+        layerKnownWorkspaces,
+        layerWorkspaceFileSystem,
+      ),
+    ),
+  ),
   CheckpointDiffQuery.layer,
   NativeChildWorkQuery.layer,
 ).pipe(Layer.provideMerge(layerCheckpointStore), Layer.provideMerge(layerOrchestrationV2Runtime));
@@ -1134,7 +1153,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(EnvironmentTheme.layer),
-  Layer.provideMerge(layerServerSettings),
+  Layer.provideMerge(
+    BrowserTests.layer.pipe(
+      Layer.provide(PreviewBrowser.layer),
+      Layer.provideMerge(layerServerSettings),
+    ),
+  ),
   Layer.provideMerge(layerSourceControlProviderRegistry),
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerVcs),
@@ -1337,6 +1361,33 @@ const layerMakeRoutes = Layer.mergeAll(
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
+  Layer.provide(
+    RuntimeDebug.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ProjectionStoreV2.layer,
+          ProjectStore.layer,
+          VcsProcess.layer,
+          ProcessRunner.layer,
+          layerWorkspaceFileSystem,
+          layerKnownWorkspaces,
+        ),
+      ),
+    ),
+  ),
+  Layer.provide(
+    ModelComparisonService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ProjectionStoreV2.layer,
+          GitVcsDriver.layer,
+          layerTaskFolders,
+          ManagedProjectFolders.layer.pipe(Layer.provide(layerGitWorkflow)),
+          ProcessRunner.layer,
+        ),
+      ),
+    ),
+  ),
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
@@ -1846,9 +1897,22 @@ const layerMakeServer = Layer.unwrap(
         Layer.provide(WebExtensionBackend.layer),
         Layer.provide(ExternalChromiumBackend.layer),
         Layer.provide(BrowserBackendRegistry.layer),
+        Layer.provide(
+          BrowserTestPullRequests.layer.pipe(
+            Layer.provide(
+              layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
+            ),
+          ),
+        ),
         Layer.provide(PreviewBrowser.layer),
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provideMerge(layerRuntimeServices),
+        Layer.provideMerge(
+          IncidentCenter.layer.pipe(
+            Layer.provide(layerServerEnvironment),
+            Layer.provide(layerPersistence),
+          ),
+        ),
         // Serve and session recovery can shut down together while the HTTP listener still owns its port.
         Layer.merge(layerTailscaleServe),
         // One gateway for the sessions that route through it and the /mcp/up route that serves them.

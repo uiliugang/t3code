@@ -8,6 +8,7 @@ import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime"
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { getClientSettings } from "~/hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "~/lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
@@ -105,6 +106,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
         threadId: threadRef.threadId,
         terminalId,
         cwd: location.cwd,
+        ...(getClientSettings().terminalCommandBlocksSince > 0 && { commandBlocks: true }),
         ...(location.worktreePath !== null ? { worktreePath: location.worktreePath } : {}),
         env: projectScriptRuntimeEnv({
           project: { cwd: project.workspaceRoot },

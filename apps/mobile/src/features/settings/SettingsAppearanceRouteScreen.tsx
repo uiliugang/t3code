@@ -1,5 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import { saveMobilePreferences, usageLimitsShowUsedAtom } from "../../state/preferences";
+import { clearBookmarkJump } from "@t3tools/client-runtime/messageBookmarks";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentProjects } from "../../state/projects";
+import { readEnvironmentScope } from "../../state/session";
+import { restoreMobilePresetDrafts } from "../../state/use-composer-drafts";
+import {
+  messageBookmarksEnabledAtom,
+  developmentPresetsEnabledAtom,
+  saveMobilePreferences,
+  usageLimitsShowUsedAtom,
+} from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useGT } from "gt-react-native";
@@ -23,6 +34,8 @@ import { SidebarAndGroupingSections } from "./SettingsProjectGroupingRouteScreen
 export function SettingsAppearanceRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const bookmarks = useAtomValue(messageBookmarksEnabledAtom);
+  const presets = useAtomValue(developmentPresetsEnabledAtom);
   const showUsed = useAtomValue(usageLimitsShowUsedAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
 
@@ -37,6 +50,34 @@ export function SettingsAppearanceRouteScreen() {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
+        <SettingsSection title={gt`Experimental features`}>
+          <SettingsSwitchRow
+            label={gt`Message bookmarks`}
+            subtitle={gt`Save private notes and jump back to messages on your devices.`}
+            value={bookmarks === true}
+            disabled={bookmarks === null}
+            onValueChange={(value) => {
+              if (!value) clearBookmarkJump();
+              void savePreferences({ messageBookmarksEnabled: value });
+            }}
+          />
+          <SettingsSwitchRow
+            label={gt`Development presets`}
+            subtitle={gt`Save model, permissions, workspace, skills and prompt settings for new threads on this device.`}
+            value={presets === true}
+            disabled={presets === null}
+            onValueChange={(value) => {
+              if (!value) {
+                restoreMobilePresetDrafts(
+                  (ref) =>
+                    readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope) &&
+                    appAtomRegistry.get(environmentProjects.projectAtom(ref)) !== null,
+                );
+              }
+              void savePreferences({ developmentPresetsEnabled: value });
+            }}
+          />
+        </SettingsSection>
         <ThemeAppearanceSection />
         <ProjectPresentationSection />
         <BranchIssuesSection />

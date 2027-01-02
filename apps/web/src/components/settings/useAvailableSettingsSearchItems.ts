@@ -73,6 +73,11 @@ export function useAvailableSettingsSearchItems() {
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.deleteOldToolCalls === true,
     ) === true;
+  const hasTaskBudgetsEnvironment = environments.some(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.taskBudgets === true,
+  );
   const hasSpotlightExclusionEnvironment =
     environments.some(
       (environment) =>
@@ -114,6 +119,7 @@ export function useAvailableSettingsSearchItems() {
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
     hasDeleteOldToolCallsEnvironment,
+    hasTaskBudgetsEnvironment,
     hasSpotlightExclusionEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,

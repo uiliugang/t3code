@@ -69,6 +69,7 @@ import {
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
+import { ComparisonBaseline } from "./modelComparison.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   DelegatedTaskAttachedLocalDiff,
@@ -162,6 +163,7 @@ export const isMovedThreadId = (threadId: string) => threadId.startsWith("thread
  * this thread is that parent's subagent, run here instead of there.
  */
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  budgetAdmission: Schema.optionalKey(Schema.Literal(true)),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
@@ -1019,6 +1021,7 @@ export type OrchestrationV2RunBackgroundWorkCancelled =
   typeof OrchestrationV2RunBackgroundWorkCancelled.Type;
 
 const WorktreeLaunchStrategy = Schema.Struct({
+  pinnedCommits: Schema.optional(Schema.Array(ComparisonBaseline).check(Schema.isMaxLength(32))),
   type: Schema.Literal("worktree"),
   baseRef: GitRefName,
   sharedBaseRef: Schema.optional(GitRefName),
@@ -1089,6 +1092,7 @@ export const OrchestrationV2Run = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
+  automaticRetry: Schema.optional(Schema.Literal(true)),
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -4200,6 +4204,7 @@ export const OrchestrationV2Command = Schema.Union([
     titleSeed: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
+    automaticRetry: Schema.optional(Schema.Literal(true)),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
@@ -4780,6 +4785,8 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
+  subscribeTaskBudgets: "orchestration.subscribeTaskBudgets",
+  changeTaskBudget: "orchestration.changeTaskBudget",
   searchThreads: "orchestration.searchThreads",
   readPersonalPrompts: "orchestration.readPersonalPrompts",
   writePersonalPrompt: "orchestration.writePersonalPrompt",

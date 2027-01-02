@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import { TaskBudgetLimits } from "./taskBudget.ts";
 import { MeituanReleaseDefaults } from "./meituanRelease.ts";
 import { IssueProjectSources } from "./issues.ts";
 import { isManagedSettingPath, type ManagedPolicySummary } from "./managedPolicy.ts";
@@ -579,6 +580,10 @@ const clientSettingsBaseFields = {
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   boringSidebarMultilineRows: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  terminalCommandBlocksSince: Schema.Int.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  terminalCommandNotifications: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   threadPopoutWindowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
@@ -1369,6 +1374,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "autoDeleteMergedBranches",
   "worktreeSubmodules",
   "worktreeSharedDependencies",
+  "defaultTaskBudget",
   "defaultAutoPull",
   "defaultProjectScripts",
   "enableAgentBrowserAccess",
@@ -1416,6 +1422,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   autoDeleteMergedBranches: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: ForwardCompatibleOptional(WorktreeSubmodules),
   worktreeSharedDependencies: Schema.optionalKey(Schema.Boolean),
+  defaultTaskBudget: Schema.optionalKey(TaskBudgetLimits),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
@@ -1994,6 +2001,8 @@ export const ServerSettings = Schema.Struct({
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  defaultTaskBudget: TaskBudgetLimits.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  taskBudgetsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   defaultAutoPull: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   defaultProjectScripts: Schema.Array(ProjectScript).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -2088,6 +2097,9 @@ export const ServerSettings = Schema.Struct({
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  browserTestsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  runtimeDebugEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  selectiveUndoEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
@@ -2214,6 +2226,10 @@ export const ServerSettings = Schema.Struct({
   ),
   sourceControlWriterModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  modelComparisonEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  incrementalPrReviewEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   reviewGuidesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   reviewGuideModelSelection: Schema.NullOr(ModelSelection).pipe(
@@ -3012,6 +3028,7 @@ export const ServerSettingsPatch = Schema.Struct({
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
+  defaultTaskBudget: Schema.optionalKey(TaskBudgetLimits),
   defaultAutoPull: Schema.optionalKey(Schema.Boolean),
   defaultProjectScripts: Schema.optionalKey(Schema.Array(ProjectScript)),
   projectScriptOverrides: Schema.optionalKey(
@@ -3045,6 +3062,7 @@ export const ServerSettingsPatch = Schema.Struct({
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
+  taskBudgetsEnabled: Schema.optionalKey(Schema.Boolean),
   parallelEditWarnings: Schema.optionalKey(Schema.Boolean),
   apksimEnabled: Schema.optionalKey(Schema.Boolean),
   apksimBinaryPath: Schema.optionalKey(
@@ -3061,6 +3079,9 @@ export const ServerSettingsPatch = Schema.Struct({
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
+  browserTestsEnabled: Schema.optionalKey(Schema.Boolean),
+  runtimeDebugEnabled: Schema.optionalKey(Schema.Boolean),
+  selectiveUndoEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -3132,6 +3153,8 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  modelComparisonEnabled: Schema.optionalKey(Schema.Boolean),
+  incrementalPrReviewEnabled: Schema.optionalKey(Schema.Boolean),
   reviewGuidesEnabled: Schema.optionalKey(Schema.Boolean),
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
@@ -3443,6 +3466,8 @@ export const ClientSettingsPatch = Schema.Struct({
   boringSidebarMultilineRows: Schema.optionalKey(Schema.Boolean),
   sidebarGroupBy: Schema.optionalKey(SidebarGroupBy),
   sidebarTagMembershipMode: Schema.optionalKey(SidebarTagMembershipMode),
+  terminalCommandBlocksSince: Schema.optionalKey(Schema.Int),
+  terminalCommandNotifications: Schema.optionalKey(Schema.Boolean),
   threadPopoutWindowsEnabled: Schema.optionalKey(Schema.Boolean),
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
   screenReaderAnnouncements: Schema.optionalKey(ScreenReaderAnnouncements),

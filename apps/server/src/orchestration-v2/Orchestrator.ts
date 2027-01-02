@@ -334,6 +334,7 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as TaskBudgets from "./TaskBudgets.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import { isScratchWorkspaceRoot } from "../project/ManagedProjectFolders.ts";
@@ -2329,6 +2330,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const tagService = yield* Effect.serviceOption(TagService.TagService);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const budgets = yield* TaskBudgets.TaskBudgets;
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -3433,6 +3435,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      if (yield* budgets.check(threadId).pipe(Effect.orElseSucceed(() => "Budget unavailable")))
+        return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -9809,7 +9813,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!explicitLimitResume(recovery)) {
         const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
         disabled =
-          !settings.autoResumeLimitedThreads || projection.thread.lineage.workflowStep === true;
+          !settings.autoResumeLimitedThreads ||
+          projection.thread.lineage.workflowStep === true ||
+          projection.thread.delegatedFrom != null;
       }
       if (disabled || (yield* hasClosedLimitRecoveryAncestor(projection.thread))) {
         yield* emit(
@@ -10920,6 +10926,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerThreadId: queuedProviderThread.id,
         userMessageId: command.messageId,
+        ...(command.automaticRetry ? { automaticRetry: true as const } : {}),
         rootNodeId,
         activeAttemptId: attemptId,
         status: "queued",
@@ -11404,6 +11411,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerThreadId,
         userMessageId: command.messageId,
+        ...(command.automaticRetry ? { automaticRetry: true as const } : {}),
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
@@ -12277,6 +12285,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection,
       providerThreadId: providerThread.id,
       userMessageId: command.messageId,
+      ...(command.automaticRetry ? { automaticRetry: true as const } : {}),
       rootNodeId,
       activeAttemptId: attemptId,
       status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
@@ -19571,7 +19580,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return (
         explicitLimitResume(limitRecovery) ||
-        (settings.autoResumeLimitedThreads && !candidate.lineage?.workflowStep)
+        (settings.autoResumeLimitedThreads &&
+          !candidate.lineage?.workflowStep &&
+          candidate.delegatedFrom == null)
       );
     const arm = limitRecoveryCommand(
       candidate,
@@ -21458,6 +21469,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    if (
+      command.type === "message.dispatch" ||
+      command.type === "delegated_task.request" ||
+      command.type === "queue.resume" ||
+      command.type === "queued-run.start" ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "prepared-run.retry"
+    ) {
+      const action =
+        command.type === "delegated_task.request"
+          ? "agents"
+          : command.type === "message.dispatch" && command.automaticRetry
+            ? "retries"
+            : undefined;
+      const blocked = yield* budgets
+        .check(
+          commandThreadId(command),
+          action,
+          command.type === "message.dispatch" &&
+            command.createdBy === "user" &&
+            !command.linkedSender &&
+            !command.senderThreadId &&
+            !command.scheduledTaskId &&
+            !command.guestMessageId &&
+            !command.notification,
+        )
+        .pipe(mapDispatchError(command));
+      if (blocked)
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: blocked,
+        });
+    }
+
     if (command.type === "thread.fork" && !command.isolateWorkspace) {
       const dispatchRun = yield* VerificationDispatchRun;
       const sourceIds = [
@@ -22451,6 +22497,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   };
 
+  yield* budgets.resumptions.pipe(
+    Stream.runForEach((members) =>
+      Effect.forEach(
+        members,
+        (threadId) =>
+          threadDispatch
+            .withLock(threadId, startNextQueuedRun(threadId))
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Cannot resume the existing budget queue", { threadId, cause }),
+              ),
+            ),
+        { discard: true },
+      ),
+    ),
+    withoutParentSpan,
+    Effect.forkScoped,
+  );
+
   // Projections already contain historical terminals; replaying them delays startup queue promotion with database size.
   const terminalEventsAfterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
   // Filter run updates before buffering so blocked queue promotion does not retain unrelated tool bodies.
@@ -23122,7 +23187,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             current?.runId === input.limitRecovery.runId &&
             current.resetAt === input.limitRecovery.resetAt;
           const { autoResumeLimitedThreads } = yield* serverSettings.getSettings.pipe(Effect.orDie);
-          const automatic = autoResumeLimitedThreads && !thread.lineage.workflowStep;
+          const automatic =
+            autoResumeLimitedThreads &&
+            !thread.lineage.workflowStep &&
+            thread.delegatedFrom == null;
           if (sameLimit) {
             if (automatic || !current.autoResume || explicitLimitResume(current)) return;
           } else if (input.limitRecovery.autoResume && !automatic) return;
@@ -23494,6 +23562,7 @@ export const layer: Layer.Layer<
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
   | TaskFolderStore.TaskFolderStore
+  | TaskBudgets.TaskBudgets
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(
   Layer.provide(WorkspaceFolders.layer),

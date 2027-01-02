@@ -122,6 +122,7 @@ export class WorkspaceProvisioner extends Context.Service<
       readonly strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy;
       readonly generatedBranchName?: GitVcsDriver.CreateWorktreeOptions["generatedBranchName"];
       readonly childWorktree?: boolean;
+      readonly mainBranchBaseline?: boolean;
       readonly skipTaskBranch?: boolean;
       readonly canSwitchTaskBranch?: (cwd: string) => Effect.Effect<boolean>;
       readonly carryChanges?: boolean;
@@ -249,6 +250,7 @@ export const layer = Layer.effect(
                   ? null
                   : resolveProjectSettings(settings, input.projectId).settings;
               const strictBase =
+                !input.mainBranchBaseline &&
                 projectSettings !== null &&
                 worktreeMainBranchOnly(projectSettings, input.childWorktree);
               const carryChangesByPath = new Map<string, CarriedCheckoutChanges>();
@@ -310,6 +312,18 @@ export const layer = Layer.effect(
                 const carryChanges =
                   input.strategy.type === "worktree" && input.carryChanges === true;
                 const selectedRoots = config.roots.filter((root) => root.defaultSelected);
+                const pins =
+                  input.strategy.type === "worktree" ? input.strategy.pinnedCommits : undefined;
+                if (
+                  pins &&
+                  (pins.length !== selectedRoots.length ||
+                    selectedRoots.some((root) => !pins.some((pin) => pin.path === root.sourcePath)))
+                ) {
+                  return yield* new WorkspacePreparationError({
+                    threadId: input.threadId,
+                    detail: "Comparison baseline does not match the selected repositories.",
+                  });
+                }
                 const isSingleRoot = selectedRoots.length === 1;
                 const carryCheckoutByRootId = new Map<string, string>();
                 let snapshotResources: ReadonlyArray<ManagedWorktreeSnapshotResource> | null = null;
@@ -373,7 +387,8 @@ export const layer = Layer.effect(
                   if (carryChanges) {
                     baseRef = root.defaultBaseRef ?? "HEAD";
                   } else if (input.strategy.type === "worktree") {
-                    const perRoot = input.strategy.baseRefByRootId?.[root.id];
+                    const pinned = pins?.find((item) => item.path === root.sourcePath);
+                    const perRoot = pinned?.commit ?? input.strategy.baseRefByRootId?.[root.id];
                     if (perRoot !== undefined) {
                       baseRef = perRoot;
                     } else if (input.strategy.sharedBaseRef !== undefined && root.defaultSelected) {

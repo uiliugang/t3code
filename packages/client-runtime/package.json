@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./messageBookmarks": {
+      "types": "./src/messageBookmarks.ts",
+      "default": "./src/messageBookmarks.ts"
+    },
+    "./development-presets": {
+      "types": "./src/developmentPresets.ts",
+      "default": "./src/developmentPresets.ts"
+    },
     "./icon-search": {
       "types": "./src/iconSearch.ts",
       "default": "./src/iconSearch.ts"
@@ -203,6 +211,10 @@
     "./saved-views": {
       "types": "./src/savedViews.ts",
       "default": "./src/savedViews.ts"
+    },
+    "./task-budget": {
+      "types": "./src/taskBudget.ts",
+      "default": "./src/taskBudget.ts"
     },
     "./composerThreadItems": {
       "types": "./src/composerThreadItems.ts",

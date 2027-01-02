@@ -8,7 +8,7 @@ import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useOwnerWindow } from "../../lib/ownerWindow";
-import type { TerminalContextSelection } from "../../lib/terminalContext";
+import type { AddTerminalContext } from "~/components/terminal/commandBlocks";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { useThreadRefs } from "../../state/entities";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
@@ -35,7 +35,7 @@ interface ChatTerminalDrawersProps {
   readonly newShortcutLabel: string | undefined;
   readonly closeShortcutLabel: string | undefined;
   readonly keybindings: ResolvedKeybindingsConfig;
-  readonly onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  readonly onAddTerminalContext: AddTerminalContext;
 }
 
 /**

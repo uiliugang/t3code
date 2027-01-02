@@ -51,6 +51,7 @@ const RIGHT_PANEL_KINDS = [
   "work-item",
   "thread",
   "linked-thread",
+  "model-comparison",
   "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
@@ -118,6 +119,7 @@ export type RightPanelSurface =
       revealUrl?: string;
       detailTab?: PullRequestDetailTab;
     }
+  | { id: `model-comparison:${string}`; kind: "model-comparison"; comparisonId: ThreadId }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
   /**
@@ -311,9 +313,11 @@ interface RightPanelStoreState {
       | "work-item"
       | "thread"
       | "linked-thread"
+      | "model-comparison"
       | "workflow-run"
     >,
   ) => void;
+  openComparison: (ref: ScopedThreadRef, comparisonId: ThreadId) => void;
   /** Opens a thread as a tab beside `ref`; `ref`'s host thread itself has no tab. */
   openThread: (
     ref: ScopedThreadRef,
@@ -462,6 +466,7 @@ const singletonSurface = (
     | "work-item"
     | "thread"
     | "linked-thread"
+    | "model-comparison"
     | "workflow-run"
   >,
 ): RightPanelSurface => {
@@ -1616,6 +1621,16 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               existing ?? surface,
             );
           }),
+        ),
+      openComparison: (ref, comparisonId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, {
+              kind: "model-comparison",
+              id: `model-comparison:${comparisonId}`,
+              comparisonId,
+            }),
+          ),
         ),
       openThread: (ref, threadId, threadEnvironmentId) =>
         set((state) => {

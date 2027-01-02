@@ -13,11 +13,20 @@ export function resolveNewTaskWorkspaceSelection(input: {
   readonly selection: ComposerDraftWorkspaceSelection | undefined;
   readonly fallback: ComposerDraftWorkspaceSelection;
   readonly isGitRepo: boolean;
+  readonly multiRoot?: boolean | undefined;
   /** A project folder that is no repository can still take a worktree of one it tracks. */
   readonly tracksGitRepositories?: boolean | undefined;
 }): ComposerDraftWorkspaceSelection {
   const selection = input.selection ?? input.fallback;
   if (input.isGitRepo) return selection;
+  // A composed workspace uses the roots' branches even if its container isn't a checkout.
+  if (
+    input.multiRoot &&
+    input.selection?.mode === "worktree" &&
+    !selection.worktreePath &&
+    !selection.pullRequestReference
+  )
+    return selection;
   const mode = resolveSendEnvMode({
     requestedEnvMode: selection.mode,
     isGitRepo: false,
@@ -201,10 +210,12 @@ export function resolveNewTaskDraftWorkspace(input: {
   readonly defaultMode: WorkspaceMode;
   readonly defaultModeSettled: boolean;
   readonly isGitRepo: boolean;
+  readonly multiRoot?: boolean | undefined;
   readonly tracksGitRepositories?: boolean | undefined;
   readonly branches: Parameters<typeof fillNewTaskWorkspaceBranch>[0]["branches"];
   readonly projectCwd: string | null;
   readonly mainBranchOnly?: boolean;
+  readonly presetApplied?: boolean;
 }): ComposerDraftWorkspaceSelection {
   const selection = input.canChooseWorkspace ? input.selection : undefined;
   const resolved = fillNewTaskWorkspaceBranch({
@@ -212,19 +223,39 @@ export function resolveNewTaskDraftWorkspace(input: {
       selection,
       fallback: { mode: input.defaultMode, branch: null, worktreePath: null },
       isGitRepo: input.isGitRepo,
+      multiRoot: input.multiRoot,
       tracksGitRepositories: input.tracksGitRepositories,
     }),
     branches: input.branches,
     projectCwd: input.projectCwd,
     worktreeDefaultSettled: selection?.mode !== undefined || input.defaultModeSettled,
   });
-  if (resolved.mode !== "worktree" || !input.mainBranchOnly) return resolved;
+  // The preset send check must see the explicit base even if policy changed after application.
+  if (
+    resolved.mode !== "worktree" ||
+    !input.mainBranchOnly ||
+    (input.presetApplied && selection?.branch)
+  )
+    return resolved;
   const bases = input.branches.filter((branch) =>
     isMainOrMasterBranch(branch.name, branch.isRemote ? branch.remoteName : undefined),
   );
-  if (bases.some((branch) => branch.name === resolved.branch)) return resolved;
+  const { baseRefByRootId, ...withoutRestoredBases } = resolved;
+  if (
+    bases.some((branch) => branch.name === resolved.branch) ||
+    (input.multiRoot &&
+      !input.isGitRepo &&
+      baseRefByRootId &&
+      resolved.branch &&
+      isMainOrMasterBranch(resolved.branch, "origin"))
+  ) {
+    return baseRefByRootId &&
+      Object.values(baseRefByRootId).some((ref) => !isMainOrMasterBranch(ref, "origin"))
+      ? withoutRestoredBases
+      : resolved;
+  }
   return {
-    ...resolved,
+    ...withoutRestoredBases,
     branch: bases.find((branch) => branch.isDefault)?.name ?? bases[0]?.name ?? null,
     worktreePath: null,
   };

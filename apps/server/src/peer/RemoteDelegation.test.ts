@@ -48,6 +48,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
+import { makeRun, makeThread, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -80,6 +81,7 @@ import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import { makeSpanCollector } from "../testUtils/spanCollector.ts";
+import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -110,6 +112,7 @@ interface TimelineEntry {
 }
 
 interface BoxThread {
+  readonly budgets: Deferred.Deferred<TaskBudgets.TaskBudgets["Service"]>;
   readonly timeline: Ref.Ref<ReadonlyArray<TimelineEntry> | null>;
   readonly pageSize: Ref.Ref<number>;
   readonly holdRefill: Ref.Ref<boolean>;
@@ -171,6 +174,7 @@ interface BoxThread {
 
 const makeBoxThread = Effect.gen(function* () {
   return {
+    budgets: yield* Deferred.make<TaskBudgets.TaskBudgets["Service"]>(),
     timeline: yield* Ref.make<ReadonlyArray<TimelineEntry> | null>(null),
     pageSize: yield* Ref.make(1),
     holdRefill: yield* Ref.make(false),
@@ -307,6 +311,7 @@ const boxToolkitLayer = (
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
       const launchedWith = yield* Ref.get(thread.launchedWith);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
@@ -318,6 +323,7 @@ const boxToolkitLayer = (
               modelSelection: launchedWith.modelSelection,
             }),
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...(delegatedFrom == null ? {} : { delegatedFrom }),
       };
     });
   const runOf = (
@@ -903,6 +909,11 @@ const boxToolkitLayer = (
   );
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
+    Layer.effectDiscard(
+      Effect.flatMap(TaskBudgets.TaskBudgets, (budgets) =>
+        Deferred.succeed(thread.budgets, budgets),
+      ),
+    ),
     McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
   ).pipe(
@@ -999,6 +1010,8 @@ const makeLaptop = (
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
   workspaceRoot = "/home/me/app",
+  /** Lets a test fail an orchestration dispatch, such as recording a remote task. */
+  failDispatch?: (command: { readonly type: string; readonly commandId: CommandId }) => boolean,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -1011,6 +1024,7 @@ const makeLaptop = (
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
         {
           databaseLayer: layerDatabase,
+          settings: { taskBudgetsEnabled: true },
           runEffectWorker: false,
           continuationRequests: Layer.succeed(
             ProviderContinuationRequests.ProviderContinuationRequests,
@@ -1060,6 +1074,16 @@ const makeLaptop = (
                   ...threads,
                   getThreadEventSequence: (threadId: ThreadId) =>
                     beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                  dispatch: (command) =>
+                    failDispatch?.(command) === true
+                      ? Effect.fail(
+                          new Orchestrator.OrchestratorDispatchError({
+                            commandId: command.commandId,
+                            commandType: command.type,
+                            cause: new Error("record failed for test"),
+                          }),
+                        )
+                      : threads.dispatch(command),
                 };
               }),
             ),
@@ -1109,6 +1133,7 @@ const makeLaptop = (
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
+      budgets: Context.get(here, TaskBudgets.TaskBudgets),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
@@ -1576,6 +1601,10 @@ const setupDelegation = (options?: {
   readonly parentModelSelection?: ModelSelection;
   readonly startRemote?: boolean;
   readonly workspaceRoot?: string;
+  readonly failDispatch?: (command: {
+    readonly type: string;
+    readonly commandId: CommandId;
+  }) => boolean;
 }) =>
   Effect.gen(function* () {
     const thread = yield* makeBoxThread;
@@ -1584,7 +1613,14 @@ const setupDelegation = (options?: {
       ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
     >([]);
     const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-    const a = yield* makeLaptop(database, offers, undefined, Effect.void, options?.workspaceRoot);
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      Effect.void,
+      options?.workspaceRoot,
+      options?.failDispatch,
+    );
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
     yield* seedParent(a, options?.parentModelSelection, options?.workspaceRoot ?? null);
@@ -2886,6 +2922,189 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "checks every linked start against reconciled owner usage without interrupting the live turn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const owner = a.budgets;
+        const executor = yield* Deferred.await(thread.budgets);
+        const now = yield* DateTime.now;
+        const request = (id: ThreadId, name: string) => ({
+          thread: makeThread(id, now),
+          run: makeRun(id, RunId.make(name), now, { rootNodeId: NodeId.make("node:" + name) }),
+          attempt: { id: RunAttemptId.make("attempt:" + name), reason: "initial" as const },
+          automaticRetry: false,
+        });
+        const usage = (input: ReturnType<typeof request>, tokens: number) => ({
+          sequence: 1,
+          commandId: null,
+          event: {
+            ...runEvent("usage", "run.updated", input.run),
+            type: "provider-turn.updated" as const,
+            payload: {
+              id: ProviderTurnId.make("turn:" + input.run.id),
+              nodeId: input.run.rootNodeId!,
+              providerThreadId: ProviderThreadId.make("provider:" + input.run.id),
+              runAttemptId: input.attempt.id,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running" as const,
+              startedAt: now,
+              completedAt: null,
+              turnTokenUsage: {
+                usageScope: "main_agent" as const,
+                usageStatus: "complete" as const,
+                hasSubagents: false,
+                inputTokens: tokens,
+                outputTokens: 0,
+                reportedCostUsd: tokens / 1000,
+              },
+            },
+          },
+        });
+        yield* owner.change({
+          threadId: parentThreadId,
+          revision: 0,
+          action: { type: "set", overrides: { tokens: 1000, agents: 2, retries: 1 }, restore: [] },
+        });
+        const parent = request(parentThreadId, "parent");
+        expect(yield* owner.begin(parent)).toBeNull();
+        yield* owner.record([usage(parent, 600)]);
+        const delegated = yield* delegateToBox(a);
+        const id = delegated.remoteChild.threadId;
+        const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
+        expect(delegatedFrom?.budgetAdmission).toBe(true);
+        const child = request(id, "child");
+        expect(
+          yield* executor.begin({
+            ...child,
+            thread: { ...child.thread, delegatedFrom: delegatedFrom! },
+          }),
+        ).toBeNull();
+        expect(yield* executor.begin({ ...child, retryOrdinal: 2 })).toBeNull();
+        expect(yield* owner.begin({ ...parent, retryOrdinal: 2 })).not.toBeNull();
+        expect(yield* executor.begin({ ...child, retryOrdinal: 3 })).not.toBeNull();
+        yield* owner.change({
+          threadId: parentThreadId,
+          revision: 1,
+          action: { type: "extend", amounts: { retries: 1 } },
+        });
+        expect(
+          yield* owner.admitRemote(
+            parentThreadId,
+            { environmentId: box.environmentId, threadId: id },
+            {
+              id: "interrupted-before-commit",
+              action: "retries",
+              reserve: true,
+            },
+          ),
+        ).toBe(true);
+        expect(yield* owner.check(parentThreadId, "retries")).not.toBeNull();
+        for (const tokens of [100, 250, 400]) {
+          yield* executor.record([usage(child, tokens)]);
+          expect((yield* executor.check(id)) === null).toBe(tokens < 400);
+          expect((yield* budgetSnapshot(a)).used.tokens).toBe(600 + tokens);
+        }
+        expect(yield* executor.begin(request(id, "later"))).not.toBeNull();
+        expect(yield* executor.reserveRemote(id, "another")).not.toBeNull();
+        const nested = request(ThreadId.make("grandchild"), "nested");
+        expect(
+          yield* executor.begin({
+            ...nested,
+            thread: {
+              ...nested.thread,
+              lineage: {
+                parentThreadId: id,
+                rootThreadId: id,
+                relationshipToParent: "subagent",
+              },
+            },
+          }),
+        ).not.toBeNull();
+        expect(yield* Ref.get(thread.interrupted)).toBe(0);
+        yield* executor.record([
+          usage(child, 450),
+          { sequence: 2, commandId: null, event: runEvent("done", "run.updated", child.run) },
+        ]);
+        yield* Ref.set(thread.reply, "Finished.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+          status: "completed",
+          result: "Finished.",
+        });
+        expect(yield* budgetSnapshot(a)).toMatchObject({
+          status: "draining",
+          inFlight: 1,
+          used: { tokens: 1050, usd: 1.05, retries: 1, agents: 1 },
+          members: [
+            { threadId: parentThreadId, tokens: 600 },
+            { environmentId: box.environmentId, threadId: id, tokens: 450 },
+          ],
+        });
+        yield* owner.change({
+          threadId: parentThreadId,
+          revision: 2,
+          action: { type: "extend", amounts: { tokens: 100 } },
+        });
+        yield* owner.record([
+          { sequence: 3, commandId: null, event: runEvent("done", "run.updated", parent.run) },
+        ]);
+        expect(yield* owner.check(parentThreadId, "retries")).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "charges one remote child across follow-ups and checks the parent before forwarding",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        yield* a.budgets.change({
+          threadId: parentThreadId,
+          revision: 0,
+          action: { type: "set", overrides: { agents: 1, tokens: 150 }, restore: [] },
+        });
+        const delegated = yield* delegateToBox(a);
+        const child = {
+          environmentId: box.environmentId,
+          threadId: delegated.remoteChild.threadId,
+        };
+        const report = (tokens: number) =>
+          a.budgets.reportRemote(parentThreadId, child, {
+            tokens,
+            usd: tokens / 1000,
+            incompleteTokens: false,
+            incompleteCost: false,
+          });
+        yield* report(100);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const send = (message: string) => a.call("t3_thread_send", { ...child, message });
+        const sent = yield* send("Continue");
+        expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+        yield* report(150);
+        yield* report(100);
+        const snapshot = Option.getOrThrow(
+          yield* Stream.runHead(a.budgets.subscribe(parentThreadId)),
+        )[0]!;
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        yield* taskResult(a, (sent.structuredContent as { taskId: NodeId }).taskId);
+        expect(snapshot.used).toMatchObject({ agents: 1, tokens: 150, usd: 0.15 });
+        expect(snapshot.status).toBe("draining");
+        expect((yield* send("Over budget")).isError).toBe(true);
+        yield* a.budgets.change({ threadId: parentThreadId, revision: 1, action: { type: "end" } });
+        expect((yield* send("After end")).isError).toBe(true);
+        expect(yield* Ref.get(thread.sent)).toEqual(["Continue"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a follow-up sent after the parent's own run ended is still a task", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3977,4 +4196,198 @@ it.effect(
         ),
       ),
     ),
+);
+
+const interceptToolCalls = (
+  nativeFetch: typeof globalThis.fetch,
+  intercept: (
+    name: string,
+    args: Record<string, unknown> | undefined,
+    id: number | string | undefined,
+  ) => Response | undefined,
+) => {
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+    if (body?.startsWith("{")) {
+      const rpc: {
+        id?: number | string;
+        method?: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      } = JSON.parse(body);
+      if (rpc.method === "tools/call" && rpc.params?.name !== undefined) {
+        const response = intercept(rpc.params.name, rpc.params.arguments, rpc.id);
+        if (response !== undefined) return Promise.resolve(response);
+      }
+    }
+    return nativeFetch(input, init);
+  };
+  return fetch;
+};
+
+const mcpFailure = (id: number | string | undefined, code: string, message: string) =>
+  Response.json({
+    jsonrpc: "2.0",
+    id,
+    result: {
+      content: [{ type: "text", text: JSON.stringify({ code, message }) }],
+      isError: true,
+    },
+  });
+
+const budgetSnapshot = (a: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+  Stream.runHead(a.budgets.subscribe(parentThreadId)).pipe(
+    Effect.map((rows) => Option.getOrThrow(rows)[0]!),
+  );
+
+it.effect("releases a remote reservation when the launch definitely did not start", () =>
+  Effect.gen(function* () {
+    let refuseLaunch = true;
+    const fetch = interceptToolCalls(yield* FetchHttpClient.Fetch, (name, _args, id) =>
+      name === "t3_thread_launch" && refuseLaunch
+        ? mcpFailure(id, "provider_unavailable", "No provider there can run a child task.")
+        : undefined,
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a } = yield* setupDelegation();
+        yield* a.budgets.change({
+          threadId: parentThreadId,
+          revision: 0,
+          action: { type: "set", overrides: { agents: 1, tokens: 1000 }, restore: [] },
+        });
+        const failed = yield* a.call("delegate_task", {
+          task: "Run on the box.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "budget-not-started",
+        });
+        expect(failed.isError).toBe(true);
+        const afterFailure = yield* budgetSnapshot(a);
+        expect(afterFailure.remotePending).toBe(false);
+        expect(afterFailure.uncertain).toBe(false);
+        expect(yield* a.budgets.check(parentThreadId, "agents")).toBeNull();
+        refuseLaunch = false;
+        const delegated = yield* delegateToBox(a);
+        expect(delegated.remoteChild.threadId).toBeDefined();
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "keeps an uncertain remote launch reserved, verifies before replay, and releases manually",
+  () =>
+    Effect.gen(function* () {
+      let launchCalls = 0;
+      let dropLaunch = true;
+      let failVerification = true;
+      const fetch = interceptToolCalls(yield* FetchHttpClient.Fetch, (name) => {
+        if (name === "t3_thread_launch" && dropLaunch) {
+          launchCalls++;
+          return new Response(null, { status: 503 });
+        }
+        if (name === "t3_thread_list" && failVerification) {
+          return new Response(null, { status: 503 });
+        }
+        return undefined;
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { a } = yield* setupDelegation();
+          yield* a.budgets.change({
+            threadId: parentThreadId,
+            revision: 0,
+            action: { type: "set", overrides: { agents: 1, tokens: 1000 }, restore: [] },
+          });
+          const attempt = () =>
+            a.call("delegate_task", {
+              task: "Run on the box.",
+              target: {
+                environmentId: box.environmentId,
+                providerInstanceId: instanceId,
+                model: "gpt-5.4",
+              },
+              mode: "async",
+              clientRequestId: "budget-uncertain",
+            });
+          const failed = yield* attempt();
+          expect(failed.isError).toBe(true);
+          expect(launchCalls).toBe(1);
+          const held = yield* budgetSnapshot(a);
+          expect(held.remotePending).toBe(true);
+          expect(held.uncertain).toBe(true);
+          expect(yield* a.budgets.check(parentThreadId, "agents")).not.toBeNull();
+
+          // A retry must verify the earlier attempt before replaying the launch.
+          const retried = yield* attempt();
+          expect(retried.isError).toBe(true);
+          expect(launchCalls).toBe(1);
+          const stillHeld = yield* budgetSnapshot(a);
+          expect(stillHeld.remotePending).toBe(true);
+          expect(stillHeld.uncertain).toBe(true);
+
+          const released = yield* a.budgets.change({
+            threadId: parentThreadId,
+            revision: stillHeld.revision,
+            action: { type: "release" },
+          });
+          expect(released.remotePending).toBe(false);
+          expect(released.uncertain).toBe(false);
+          expect(yield* a.budgets.check(parentThreadId, "agents")).toBeNull();
+          dropLaunch = false;
+          failVerification = false;
+          const delegated = yield* attempt();
+          expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+        }),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps an unrecorded remote launch uncertain until a retry verifies and records it", () =>
+  Effect.gen(function* () {
+    let failRecord = true;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({
+          failDispatch: (command) => failRecord && command.type === "delegated_task.remote.request",
+        });
+        yield* a.budgets.change({
+          threadId: parentThreadId,
+          revision: 0,
+          action: { type: "set", overrides: { agents: 1, tokens: 1000 }, restore: [] },
+        });
+        const attempt = () =>
+          a.call("delegate_task", {
+            task: "Run on the box.",
+            target: {
+              environmentId: box.environmentId,
+              providerInstanceId: instanceId,
+              model: "gpt-5.4",
+            },
+            mode: "async",
+            clientRequestId: "budget-record-failed",
+          });
+        const failed = yield* attempt();
+        expect(failed.isError).toBe(true);
+        expect(yield* Ref.get(thread.launched)).not.toBeNull();
+        const held = yield* budgetSnapshot(a);
+        expect(held.remotePending).toBe(true);
+        expect(held.uncertain).toBe(true);
+        expect(yield* a.budgets.check(parentThreadId, "agents")).not.toBeNull();
+
+        failRecord = false;
+        const recorded = yield* attempt();
+        expect(recorded.isError, JSON.stringify(recorded.content)).toBe(false);
+        const settled = yield* budgetSnapshot(a);
+        expect(settled.inFlight).toBe(1);
+        expect(settled.uncertain).toBe(false);
+        const projection = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(projection.subagents).toHaveLength(1);
+      }),
+    );
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

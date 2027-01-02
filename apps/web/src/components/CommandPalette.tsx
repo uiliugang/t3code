@@ -145,6 +145,7 @@ import { readLocalApi } from "../localApi";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
+import { useModelComparison } from "../state/modelComparison";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
@@ -302,6 +303,7 @@ import { CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
+import { useDevelopmentPresets } from "../hooks/useDevelopmentPresets";
 import { useComposerHandleContext } from "../composerHandleContext";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
@@ -495,6 +497,8 @@ function OpenCommandPaletteDialog(props: {
     highlightClearedRef.current = true;
     setHighlightedItemValue(null);
   }
+  const [presetsEnabled] = useDevelopmentPresets();
+  const presetComposer = useComposerHandleContext();
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const privacyModeEnabled = usePrivacyModeEnabled();
   const sidebarGroupBy = useClientSettings((settings) => settings.sidebarGroupBy);
@@ -581,6 +585,9 @@ function OpenCommandPaletteDialog(props: {
       )
     : undefined;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const comparison = useModelComparison(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
@@ -1759,6 +1766,24 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (
+    presetsEnabled &&
+    paletteRouteTarget?.kind === "draft" &&
+    activeDraftThread &&
+    !activeDraftThread.promotedTo
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:choose-preset",
+      searchTerms: ["preset", "scene", "场景"],
+      title: gt`Choose preset`,
+      shortcutCommand: "composer.preset",
+      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        presetComposer?.current?.openControl("composer.preset");
+      },
+    });
+  }
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"
       ? paletteRouteTarget.threadRef
@@ -1857,12 +1882,21 @@ function OpenCommandPaletteDialog(props: {
         openLinkPullRequestDialog(threadRef);
       },
     });
+  }
+  if (
+    activeThread &&
+    (comparison.data ||
+      threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !==
+        "unsupported")
+  ) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
       kind: "action",
       value: "action:open-thread-pull-requests",
       searchTerms: ["pull requests", "issues", "linked", "stack", "prs"],
       title: gt`Show linked items`,
       disabled:
+        comparison.data === null &&
         visibleThreadPullRequests(activeThread.pullRequests).length === 0 &&
         !activeThread.issues?.length,
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,

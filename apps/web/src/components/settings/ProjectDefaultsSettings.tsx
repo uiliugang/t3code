@@ -1,3 +1,14 @@
+import { useState } from "react";
+import { BudgetForm } from "../chat/TaskBudgetControl";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogTitle,
+  DialogHeader,
+  DialogPopup,
+  DialogPanel,
+  DialogDescription,
+} from "../ui/dialog";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -379,6 +390,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           {modelRow}
           {fallbackRow}
           {workspaceRow}
+          {isProjectScope && settings.taskBudgetsEnabled ? <ProjectBudgetRow /> : null}
         </>
       ) : category === "general" ? (
         <>
@@ -636,6 +648,62 @@ export function WorktreeSubmodulesRow() {
             ))}
           </SelectPopup>
         </Select>
+      }
+    />
+  );
+}
+
+function ProjectBudgetRow() {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const { target } = useSettingsScope();
+  return (
+    <SettingsRow
+      serverScoped
+      title={gt`Default task budget`}
+      settingKeys={["defaultTaskBudget"]}
+      description={gt`Each new task gets its own limits. Existing tasks keep their saved budget.`}
+      control={
+        <Dialog open={open} onOpenChange={setOpen}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setOpen(true)}
+          >{gt`Edit limits`}</Button>
+          <DialogPopup className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>{gt`Default task budget`}</DialogTitle>
+              <DialogDescription>
+                {target?.label} · {gt`Applies to new tasks only.`}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              {open ? (
+                <BudgetForm
+                  initial={settings.defaultTaskBudget}
+                  pending={pending}
+                  cancel={() => setOpen(false)}
+                  save={(defaultTaskBudget) => {
+                    setPending(true);
+                    update(
+                      { defaultTaskBudget },
+                      {
+                        onFailed: () => setPending(false),
+                        onSaved: () => {
+                          setPending(false);
+                          setOpen(false);
+                        },
+                      },
+                    );
+                  }}
+                />
+              ) : null}
+            </DialogPanel>
+          </DialogPopup>
+        </Dialog>
       }
     />
   );

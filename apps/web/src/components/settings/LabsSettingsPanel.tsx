@@ -1,5 +1,12 @@
+import { useMessageBookmarks } from "../chat/MessageBookmarks";
+import { useCodeProvenanceSetting, closeTrace } from "~/codeProvenance";
+import { useDevelopmentPresets } from "../../hooks/useDevelopmentPresets";
+import { restoreDraftPresets } from "../chat/developmentPresetDraft";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { useState } from "react";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { getClientSettings } from "~/hooks/useSettings";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -46,16 +53,227 @@ const LabsWarningAccepted = Schema.Boolean;
 /** Features still settling in. */
 export function LabsSettingsPanel() {
   const subsection = useSettingsSubsection();
+  const [bookmarks, setBookmarks] = useMessageBookmarks();
+  const [provenance, setProvenance] = useCodeProvenanceSetting();
+  const [enabled, setEnabled] = useDevelopmentPresets();
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
   return (
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
+        <ModelComparisonRow />
+        <SettingsRow
+          {...searchableSetting("message-bookmarks")}
+          devicePreference
+          description={gt`Save private notes and jump back to messages on your devices.`}
+          control={
+            <Switch
+              checked={bookmarks}
+              aria-label={gt`Message bookmarks`}
+              onCheckedChange={setBookmarks}
+            />
+          }
+        />
+        <SettingsRow
+          devicePreference
+          title={gt`Code provenance`}
+          description={gt`Trace selected lines in files and diffs to Git commits and matching thread changes.`}
+          control={
+            <Switch
+              checked={provenance}
+              aria-label={gt`Code provenance`}
+              onCheckedChange={(value) => {
+                if (!value) closeTrace();
+                setProvenance(value);
+              }}
+            />
+          }
+        />
+        <IncrementalPrReviewRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
+        <RuntimeDebugRow />
+        <TaskBudgetRow />
+        <TerminalCommandSettings />
+        <SettingsRow
+          {...searchableSetting("development-presets")}
+          devicePreference
+          description={gt`Save model, permissions, workspace, skills and prompt settings for new threads on this device.`}
+          control={
+            <Switch
+              checked={enabled}
+              aria-label={gt`Development presets`}
+              onCheckedChange={(value) => {
+                setEnabled(value);
+                if (!value) restoreDraftPresets();
+              }}
+            />
+          }
+        />
         <RemoteBrowsingSettings />
+        <SelectiveUndoRow />
+        <BrowserTestsRow />
         <ParallelEditWarningsRow />
         <MeituanIntegrationBetaRow />
         <PersonalPromptsRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function ModelComparisonRow() {
+  const setting = useSearchableSetting()("model-comparison");
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting}
+      serverScoped
+      settingKeys={["modelComparisonEnabled"]}
+      description={gt`Automatically compare new multi-model runs. Verification and independent review only start when you confirm.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["modelComparisonEnabled"]}
+          checked={settings.modelComparisonEnabled}
+          onCheckedChange={(checked) => updateSettings({ modelComparisonEnabled: checked })}
+          aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
+function RuntimeDebugRow() {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    !connectedEnvironments.length ||
+    connectedEnvironments.some((e) => !e.serverConfig?.environment.capabilities.runtimeDebug)
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      title={gt`Runtime debugging`}
+      settingKeys={["runtimeDebugEnabled"]}
+      description={gt`Investigate a running project. Turning this off stops debugging and removes verified temporary logs.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["runtimeDebugEnabled"]}
+          checked={settings.runtimeDebugEnabled}
+          aria-label={gt`Runtime debugging`}
+          onCheckedChange={(enabled) => update({ runtimeDebugEnabled: enabled })}
+        />
+      }
+    />
+  );
+}
+
+function TaskBudgetRow() {
+  const setting = useSearchableSetting()("task-budgets");
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    !connectedEnvironments.length ||
+    connectedEnvironments.some(
+      (environment) => !environment.serverConfig?.environment.capabilities.taskBudgets,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting}
+      settingKeys={["taskBudgetsEnabled"]}
+      description={gt`Set project defaults and limits in thread usage. Turning this off keeps existing limits and paused tasks until you release them.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["taskBudgetsEnabled"]}
+          checked={settings.taskBudgetsEnabled}
+          aria-label={setting.title}
+          onCheckedChange={(enabled) => updateSettings({ taskBudgetsEnabled: enabled })}
+        />
+      }
+    />
+  );
+}
+
+function IncrementalPrReviewRow() {
+  const setting = useSearchableSetting()("incremental-pr-review");
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...setting}
+      serverScoped
+      settingKeys={["incrementalPrReviewEnabled"]}
+      description={gt`Compare two commits or see changes since your last review. Progress is saved for your hosting account in this environment.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["incrementalPrReviewEnabled"]}
+          checked={settings.incrementalPrReviewEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ incrementalPrReviewEnabled: Boolean(checked) })
+          }
+          aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
+function SelectiveUndoRow() {
+  const setting = useSearchableSetting()("selective-undo");
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting}
+      settingKeys={["selectiveUndoEnabled"]}
+      description={gt`Preview and undo verified, unstaged edits in a turn diff. You can restore the last undo in this workspace.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["selectiveUndoEnabled"]}
+          checked={settings.selectiveUndoEnabled}
+          onCheckedChange={(checked) => updateSettings({ selectiveUndoEnabled: Boolean(checked) })}
+          aria-label={setting.title}
+        />
+      }
+    />
+  );
+}
+
+function BrowserTestsRow() {
+  const setting = useSearchableSetting()("browser-tests");
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting}
+      settingKeys={["browserTestsEnabled"]}
+      description={gt`Record and replay project tests in the browser. Agent, PR and workflow access each require separate approval.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["browserTestsEnabled"]}
+          checked={settings.browserTestsEnabled}
+          onCheckedChange={(checked) => updateSettings({ browserTestsEnabled: Boolean(checked) })}
+          aria-label={setting.title}
+        />
+      }
+    />
   );
 }
 
@@ -475,5 +693,69 @@ function MeituanIntegrationBetaRow() {
         )
       }
     />
+  );
+}
+
+function TerminalCommandSettings() {
+  const searchable = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const [requesting, setRequesting] = useState(false);
+  const [denied, setDenied] = useState(false);
+  const enabled = settings.terminalCommandBlocksSince > 0;
+  const toggleNotifications = async (checked: boolean) => {
+    setDenied(false);
+    if (!checked) {
+      update({ terminalCommandNotifications: false });
+      return;
+    }
+    setRequesting(true);
+    const permission = await settlePromise(() => Notification.requestPermission());
+    setRequesting(false);
+    if (permission._tag === "Failure" || permission.value !== "granted") {
+      setDenied(true);
+      return;
+    }
+    if (getClientSettings().terminalCommandBlocksSince === settings.terminalCommandBlocksSince) {
+      update({ terminalCommandNotifications: true });
+    }
+  };
+  return (
+    <>
+      <SettingsRow
+        {...searchable("terminal-command-blocks")}
+        devicePreference
+        description={gt`Group new Bash and Zsh terminal output by command. Review failures in your draft or confirm a rerun in the original directory.`}
+        control={
+          <Switch
+            checked={enabled}
+            aria-label={searchable("terminal-command-blocks").title}
+            onCheckedChange={(checked) =>
+              update({ terminalCommandBlocksSince: checked ? Date.now() : 0 })
+            }
+          />
+        }
+      />
+      <SettingsRow
+        {...searchable("terminal-command-notifications")}
+        devicePreference
+        description={
+          denied ||
+          (settings.terminalCommandNotifications &&
+            (typeof Notification === "undefined" || Notification.permission !== "granted"))
+            ? gt`Allow notifications in your browser or system settings to receive command results.`
+            : gt`Notify me when a background terminal command finishes after at least 30 seconds.`
+        }
+        control={
+          <Switch
+            checked={settings.terminalCommandNotifications}
+            disabled={!enabled || requesting}
+            aria-label={searchable("terminal-command-notifications").title}
+            onCheckedChange={(checked) => void toggleNotifications(checked)}
+          />
+        }
+      />
+    </>
   );
 }

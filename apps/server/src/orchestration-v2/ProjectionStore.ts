@@ -279,7 +279,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "verificationRun"
   | "snoozedUntil"
 > &
-  Partial<Pick<OrchestrationV2ThreadShell, "lineage">>;
+  Partial<Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom">>;
 
 type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
 
@@ -862,6 +862,7 @@ export type WatchdogThreadShell = Pick<
   | "settledOverride"
   | "snoozedUntil"
   | "lineage"
+  | "delegatedFrom"
   | "workflowRun"
   | "verificationRun"
   | "pendingRuntimeRequest"
@@ -2006,6 +2007,7 @@ export type CleanupThreadShell = Pick<
   | "settledOverride"
   | "pinnedAt"
   | "lineage"
+  | "delegatedFrom"
   | "linkOrigin"
   | "activeRunId"
   | "status"
@@ -8069,6 +8071,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
             ...(thread.lineage.workflowStep ? { lineage: thread.lineage } : {}),
+            ...(thread.delegatedFrom == null ? {} : { delegatedFrom: thread.delegatedFrom }),
           });
         }
         return candidates;
@@ -15438,6 +15441,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 settledOverride: state.thread.settledOverride,
                 snoozedUntil: state.thread.snoozedUntil ?? null,
                 lineage: state.thread.lineage,
+                ...(state.thread.delegatedFrom == null
+                  ? {}
+                  : { delegatedFrom: state.thread.delegatedFrom }),
                 ...(state.thread.workflowRun === undefined
                   ? {}
                   : { workflowRun: state.thread.workflowRun }),
@@ -15766,6 +15772,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readonly settled_override: string | null;
       readonly pinned_at: string | null;
       readonly lineage_json: string | null;
+      readonly delegated_from_json: string | null;
       readonly link_origin_json: string | null;
       readonly limit_recovery_json: string | null;
       readonly active_provider_thread_id: string | null;
@@ -15812,6 +15819,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       settledOverride: OrchestrationV2AppThreadJsonSchema.fields.settledOverride,
       pinnedAt: OrchestrationV2AppThreadJsonSchema.fields.pinnedAt,
       lineage: OrchestrationV2AppThreadJsonSchema.fields.lineage,
+      delegatedFrom: OrchestrationV2AppThreadJsonSchema.fields.delegatedFrom,
       linkOrigin: OrchestrationV2AppThreadJsonSchema.fields.linkOrigin,
       limitRecovery: OrchestrationV2AppThreadJsonSchema.fields.limitRecovery,
       activeProviderThreadId: OrchestrationV2AppThreadJsonSchema.fields.activeProviderThreadId,
@@ -15909,6 +15917,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         settledOverride: row.settled_override,
         pinnedAt: row.pinned_at,
         lineage: row.lineage_json === null ? null : parseJson(row.lineage_json),
+        ...(row.delegated_from_json === null
+          ? {}
+          : { delegatedFrom: parseJson(row.delegated_from_json) }),
         activeProviderThreadId: row.active_provider_thread_id,
         ...(row.workspace_json === null ? {} : { workspace: parseJson(row.workspace_json) }),
         ...(row.link_origin_json === null ? {} : { linkOrigin: parseJson(row.link_origin_json) }),
@@ -16039,6 +16050,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         settledOverride: record.settledOverride,
         pinnedAt: record.pinnedAt ?? null,
         lineage: record.lineage,
+        ...(record.delegatedFrom === undefined ? {} : { delegatedFrom: record.delegatedFrom }),
         ...(record.linkOrigin === undefined ? {} : { linkOrigin: record.linkOrigin }),
         activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
         status: latestRunStatus,
@@ -16140,6 +16152,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${cleanupJsonField("$.settledOverride")} AS settled_override,
               ${cleanupJsonField("$.pinnedAt")} AS pinned_at,
               ${cleanupJsonValue("$.lineage")} AS lineage_json,
+              CASE WHEN ${cleanupJsonField("$.delegatedFrom", "json_type")} = 'object'
+                THEN ${cleanupJsonValue("$.delegatedFrom")} END AS delegated_from_json,
               CASE WHEN ${cleanupJsonField("$.linkOrigin", "json_type")} IS NOT NULL
                 THEN ${cleanupJsonValue("$.linkOrigin")} END AS link_origin_json,
               CASE WHEN ${cleanupJsonField("$.limitRecovery", "json_type")} IS NOT NULL

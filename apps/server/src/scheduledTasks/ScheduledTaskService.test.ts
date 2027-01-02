@@ -876,7 +876,8 @@ it.effect("a one-time run whose worktree fetch cannot reach the remote is tried 
       ["config", "user.email", "schedule@example.test"],
       ["config", "user.name", "Schedule"],
       ["commit", "--allow-empty", "-m", "initial"],
-      ["remote", "add", "origin", "https://example.invalid/x.git"],
+      ["remote", "add", "origin", "http://127.0.0.1:0/x.git"],
+      ["config", "remote.origin.proxy", ""],
       ["update-ref", "refs/remotes/origin/main", "HEAD"],
     ]) {
       yield* git.execute({ operation: "schedule-test", cwd: repo, args });
@@ -907,28 +908,26 @@ it.effect("a one-time run whose worktree fetch cannot reach the remote is tried 
         Stream.runHead,
         Effect.forkChild,
       );
-      // Only as far as the run time: git's own timeouts run on this clock too.
-      // Fork's GitVcsDriver retries transient fetch failures with short Clock backoffs (1s + 3s).
       yield* TestClock.adjust("1 minute");
-      const realClock = Clock.Clock.defaultValue();
-      const current = Option.getOrThrow(
-        yield* Fiber.join(failed).pipe(
-          Effect.raceFirst(
-            Effect.gen(function* () {
-              for (let step = 0; step < 20; step += 1) {
-                yield* Effect.sleep("100 millis").pipe(
-                  Effect.provideService(Clock.Clock, realClock),
-                );
-                yield* TestClock.adjust("4 seconds");
-              }
-              return yield* Effect.never;
-            }),
-          ),
-        ),
-      );
+      const current = Option.getOrThrow(yield* Fiber.join(failed));
       assert.include(current?.lastRunError ?? "", "Git could not reach the remote");
       assert.isNotNull(current?.nextRunAt);
-    }).pipe(Effect.provide(makeScheduledTaskServiceLayer({ sql })));
+    }).pipe(
+      Effect.provide(
+        makeScheduledTaskServiceLayer({
+          sql,
+          // Advancing the scheduler clock through retry delays can also fire
+          // Git's idle timeout before the real subprocess reports connection refusal.
+          decorateLaunch: (real) => ({
+            ...real,
+            launch: (input) =>
+              real
+                .launch(input)
+                .pipe(Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())),
+          }),
+        }),
+      ),
+    );
   }).pipe(
     Effect.scoped,
     Effect.provide(
