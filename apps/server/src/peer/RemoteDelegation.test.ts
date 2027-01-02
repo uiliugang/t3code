@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type AuthMcpClientAccess,
+  BoardMemberHandle,
   CommandId,
   EventId,
   MessageId,
@@ -82,6 +83,7 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
+import * as CoordinationBoardService from "../orchestration-v2/board/CoordinationBoardService.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -1063,6 +1065,7 @@ const makeLaptop = (
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provideMerge(CoordinationBoardService.layer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
           Layer.provide(
@@ -1133,6 +1136,7 @@ const makeLaptop = (
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
+      boards: Context.get(here, CoordinationBoardService.CoordinationBoardService),
       budgets: Context.get(here, TaskBudgets.TaskBudgets),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
@@ -3101,6 +3105,63 @@ it.effect(
         yield* a.budgets.change({ threadId: parentThreadId, revision: 1, action: { type: "end" } });
         expect((yield* send("After end")).isError).toBe(true);
         expect(yield* Ref.get(thread.sent)).toEqual(["Continue"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "follows a board wake on a finished remote child and blocks further sends after budget end",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const delegated = yield* delegateToBox(a);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
+        const board = yield* a.boards.setupBoard({
+          ownerThreadId: parentThreadId,
+          guardrails: { targetCooldownSeconds: 0 },
+          members: [
+            {
+              handle: "reviewer",
+              environmentId: box.environmentId,
+              threadId: delegated.remoteChild.threadId,
+            },
+            {
+              handle: "outside",
+              environmentId: box.environmentId,
+              threadId: ThreadId.make("untracked"),
+            },
+          ],
+        });
+        const wake = (body: string, handle = "reviewer") =>
+          Effect.gen(function* () {
+            const post = yield* a.boards.postMessage(
+              { boardId: board.boardId, body, mentions: [BoardMemberHandle.make(handle)] },
+              { type: "user" },
+            );
+            yield* a.boards.drainWakes();
+            const state = yield* a.boards.getBoardForThread(parentThreadId);
+            return state.board?.messages.find((m) => m.seq === post.seq)?.wakes[0];
+          });
+        expect(yield* wake("Untracked", "outside")).toMatchObject({
+          status: "failed",
+          reason: "untracked_remote_budget",
+        });
+        expect(yield* wake("Check again")).toMatchObject({ status: "dispatched" });
+        const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+        expect(tasks).toHaveLength(2);
+        const followUp = tasks.find((task) => task.id !== delegated.taskId)!;
+        expect(followUp.remoteChild?.threadId).toBe(delegated.remoteChild.threadId);
+        yield* Deferred.succeed(thread.laterFinished, undefined);
+        yield* taskResult(a, followUp.id);
+        yield* a.budgets.change({ threadId: parentThreadId, revision: 0, action: { type: "end" } });
+        expect(yield* wake("After end")).toMatchObject({
+          status: "failed",
+          reason: "task_budget",
+        });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

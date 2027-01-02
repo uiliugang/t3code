@@ -154,7 +154,9 @@ export class RemoteDelegation extends Context.Service<
      * Any other send is returned as it came.
      */
     readonly followUp: (
-      scope: McpInvocationContext.McpInvocationScope,
+      scope: {
+        readonly thread: Pick<McpInvocationContext.McpThreadCaller, "threadId"> | undefined;
+      },
       environmentId: EnvironmentId,
       request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
       sent: OrchestratorMcpThreadSendResult,

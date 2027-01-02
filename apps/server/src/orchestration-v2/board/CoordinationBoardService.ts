@@ -59,6 +59,8 @@ import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as TaskBudgets from "../TaskBudgets.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import * as EventSinkV2 from "../EventSink.ts";
@@ -547,6 +549,10 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const peerLinksOption = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const budgets = Option.getOrUndefined(yield* Effect.serviceOption(TaskBudgets.TaskBudgets));
+  const remote = Option.getOrUndefined(
+    yield* Effect.serviceOption(RemoteDelegation.RemoteDelegation),
+  );
   const peerMcpOption = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const eventSinkOption = yield* Effect.serviceOption(EventSinkV2.EventSinkV2);
   const hostEnvironmentId = yield* environment.getEnvironmentId;
@@ -2734,6 +2740,27 @@ const make = Effect.gen(function* () {
       if (Option.isNone(peerMcpOption)) {
         return { status: "blocked_offline", reason: "peer_links_unavailable" };
       }
+      const ownerId = ThreadId.make(board.owner_thread_id);
+      if (budgets) {
+        const denied = yield* budgets
+          .check(ownerId)
+          .pipe(Effect.orElseSucceed(() => "unavailable"));
+        if (denied) return { status: "failed", reason: "task_budget" };
+        if (yield* budgets.metered(ownerId)) {
+          // A manually added peer outside this task cannot report usage to its budget.
+          const tracked = yield* projections.getThreadRecords(ownerId, ["subagents"]).pipe(
+            Effect.map(({ subagents }) =>
+              subagents.some(
+                ({ remoteChild }) =>
+                  remoteChild?.environmentId === wake.target_environment_id &&
+                  remoteChild.threadId === wake.target_thread_id,
+              ),
+            ),
+            Effect.orElseSucceed(() => false),
+          );
+          if (!tracked || !remote) return { status: "failed", reason: "untracked_remote_budget" };
+        }
+      }
       const remoteSender: OrchestrationV2LinkedSender | undefined =
         sender === null
           ? undefined
@@ -2745,15 +2772,16 @@ const make = Effect.gen(function* () {
       const remoteLimits = bypassesModeLimit
         ? { runtimeMode: "full-access" as const, interactionMode: "default" as const }
         : { runtimeMode: effective.runtimeMode, interactionMode: effective.interactionMode };
+      const environmentId = EnvironmentId.make(wake.target_environment_id);
+      const request = { message: text, clientRequestId: wakeKey };
       return yield* peerMcpOption.value
         .call({
-          environmentId: EnvironmentId.make(wake.target_environment_id),
+          environmentId,
           tool: "t3_thread_send",
           arguments: {
             threadId: wake.target_thread_id,
-            message: text,
             mode: "auto",
-            clientRequestId: wakeKey,
+            ...request,
           },
           limits: remoteLimits,
           ...(remoteSender === undefined ? {} : { sender: remoteSender }),
@@ -2761,6 +2789,18 @@ const make = Effect.gen(function* () {
         })
         .pipe(
           Effect.timeoutOption(Duration.seconds(15)),
+          // The original follower stops when its task ends. Only the board owner can
+          // resume admission and usage reporting for its child, even on a sibling mention.
+          Effect.tap((result) =>
+            remote && Option.isSome(result)
+              ? remote.followUp(
+                  { thread: { threadId: ownerId } },
+                  environmentId,
+                  request,
+                  result.value,
+                )
+              : Effect.void,
+          ),
           Effect.flatMap((result) =>
             Option.isNone(result)
               ? Effect.succeed<WakeResolution>({

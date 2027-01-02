@@ -363,11 +363,11 @@ export const layerCoordinationBoardServiceBase = CoordinationBoardService.layer.
   Layer.provide(layerPeerMcpClientProvided),
 );
 const layerCoordinationBoardServiceProvided = layerCoordinationBoardServiceBase.pipe(
-  Layer.provide(layerThreadManagementProvided),
+  Layer.provide(ProjectionStore.layer),
   // Optional service: lets board streams refresh member statuses on thread shell events.
   Layer.provide(layerEventSink),
 );
-const layerCoordinationBoardsProvided = Layer.effectDiscard(
+export const layerCoordinationBoardsProvided = Layer.effectDiscard(
   CoordinationBoardService.CoordinationBoardService.pipe(
     Effect.flatMap((boards) => boards.start()),
   ),
@@ -599,7 +599,6 @@ export const layerProduction = Layer.mergeAll(
   layerThreadLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,
-  layerCoordinationBoardsProvided,
   layerWorkItemsProvided,
   VerificationService.layer.pipe(
     Layer.provide(layerVerificationWorkspaceMaterializer),
