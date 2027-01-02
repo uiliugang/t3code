@@ -22,6 +22,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   type RunId,
+  type ServerProvider,
   type ServerSettings as ServerSettingsValue,
   type SkillDigest,
   type SkillId,
@@ -71,7 +72,9 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import type { ProviderSyncedUserSkillsSnapshot } from "@t3tools/provider-core/server/driver";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -614,6 +617,9 @@ export const layerWithOptions = (
       );
       const tagService = yield* Effect.serviceOption(TagService.TagService);
       const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+      const providerInstanceRegistry = yield* Effect.serviceOption(
+        ProviderInstanceRegistry.ProviderInstanceRegistry,
+      );
       const repositoryIdentityResolver = yield* Effect.serviceOption(
         RepositoryIdentityResolver.RepositoryIdentityResolver,
       );
@@ -760,9 +766,37 @@ export const layerWithOptions = (
         );
       });
       const skillsDependencyRevision = yield* Ref.make(0);
+      const readProviderSyncedUserSkills = (
+        providerInstanceId: ProviderInstanceId,
+      ): Effect.Effect<ProviderSyncedUserSkillsSnapshot | undefined> =>
+        Option.isNone(providerInstanceRegistry)
+          ? Effect.undefined
+          : providerInstanceRegistry.value.getInstance(providerInstanceId).pipe(
+              Effect.flatMap((instance) =>
+                instance?.syncedUserSkills === undefined
+                  ? Effect.undefined
+                  : instance.syncedUserSkills,
+              ),
+              Effect.orElseSucceed(() => undefined),
+            );
+      const formatProviderSkillsKey = (skills: ServerProvider["skills"]): string =>
+        skills
+          .map(
+            (skill) =>
+              `${skill.name}|${skill.path}|${skill.enabled}|${skill.scope ?? ""}|${skill.userInvocationOnly === true}|${skill.userInvocable ?? true}`,
+          )
+          .join(",");
+      const providerSkillsChangeKey = (providers: ReadonlyArray<ServerProvider>): string =>
+        providers
+          .map(
+            (provider) =>
+              `${provider.instanceId}:${formatProviderSkillsKey(provider.skills)}|${(provider.workspaceSnapshots ?? []).map((ws) => `${ws.cwd}=${formatProviderSkillsKey(ws.skills)}`).join(";")}`,
+          )
+          .join("\n");
       const managedSkillsInputKey = (
         settings: ServerSettingsValue,
         thread: OrchestrationV2AppThread,
+        providerSyncedSkills?: ProviderSyncedUserSkillsSnapshot,
       ): string => {
         const projectOverrides = settings.projectSettingsOverrides[thread.projectId];
         return JSON.stringify({
@@ -786,6 +820,18 @@ export const layerWithOptions = (
           ).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
           bindings: thread.workspace?.bindings.map((binding) => binding.sourcePathAtBind),
           roots: thread.workspaceConfiguration?.roots.map((root) => root.sourcePath),
+          providerSyncedSkills:
+            providerSyncedSkills === undefined
+              ? undefined
+              : {
+                  entries: providerSyncedSkills.entries.map((entry) => [
+                    entry.sourceRoot,
+                    entry.destinationRoot,
+                    entry.entryName,
+                    entry.packageDigest,
+                  ]),
+                  userSkills: formatProviderSkillsKey(providerSyncedSkills.userSkills),
+                },
         });
       };
       const resolveThreadManagedSkills = Effect.fn(
@@ -796,6 +842,7 @@ export const layerWithOptions = (
         readonly settings: ServerSettingsValue;
         readonly thread: OrchestrationV2AppThread;
         readonly preserveWarmLease: boolean;
+        readonly providerSyncedSkills?: ProviderSyncedUserSkillsSnapshot | undefined;
       }): Effect.fn.Return<ResolvedThreadManagedSkills> {
         if (
           Option.isNone(skillManager) ||
@@ -864,6 +911,9 @@ export const layerWithOptions = (
         const providers = Option.isSome(providerRegistry)
           ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
+        const providerSyncedSkills =
+          input.providerSyncedSkills ??
+          (yield* readProviderSyncedUserSkills(input.providerInstanceId));
         const activeLeasedVersions = yield* skillProjectionRegistry.value.activeLeasedVersions;
         const evaluated = yield* evaluateManagedSkillsForSession({
           environmentId,
@@ -877,6 +927,7 @@ export const layerWithOptions = (
           project,
           isScratch,
           providers,
+          providerSyncedSkills,
           activeLeasedVersions,
           resolveRepositoryIdentity: Option.isSome(repositoryIdentityResolver)
             ? (workspaceRoot) => repositoryIdentityResolver.value.resolve(workspaceRoot)
@@ -926,6 +977,10 @@ export const layerWithOptions = (
               const thread = yield* projectionStore
                 .getThread(threadId)
                 .pipe(Effect.orElseSucceed(() => undefined));
+              const providerSyncedSkills =
+                thread === undefined
+                  ? undefined
+                  : yield* readProviderSyncedUserSkills(providerInstanceId);
               const skillLease: ResolvedThreadManagedSkills =
                 thread === undefined
                   ? { _tag: "unchanged", plan: undefined }
@@ -935,6 +990,7 @@ export const layerWithOptions = (
                       settings: DEFAULT_SERVER_SETTINGS,
                       thread,
                       preserveWarmLease,
+                      providerSyncedSkills,
                     });
               const managedSkills =
                 skillLease._tag === "leased" ? skillLease.lease.plan : skillLease.plan;
@@ -943,7 +999,7 @@ export const layerWithOptions = (
                 skillsInputKey:
                   thread === undefined
                     ? undefined
-                    : managedSkillsInputKey(DEFAULT_SERVER_SETTINGS, thread),
+                    : managedSkillsInputKey(DEFAULT_SERVER_SETTINGS, thread, providerSyncedSkills),
                 skillLease,
                 browser: true,
                 device: false,
@@ -971,6 +1027,10 @@ export const layerWithOptions = (
             const baseTools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides, {
               selfInvocation,
             });
+            const providerSyncedSkills =
+              providerInstanceId === undefined || Option.isNone(skillManager)
+                ? undefined
+                : yield* readProviderSyncedUserSkills(providerInstanceId);
             const skillLease: ResolvedThreadManagedSkills =
               providerInstanceId === undefined
                 ? { _tag: "unchanged", plan: undefined }
@@ -980,13 +1040,14 @@ export const layerWithOptions = (
                     settings,
                     thread,
                     preserveWarmLease,
+                    providerSyncedSkills,
                   });
             pendingSkillLease = skillLease;
             const managedSkills =
               skillLease._tag === "leased" ? skillLease.lease.plan : skillLease.plan;
             const mcp = {
               mcpProject: mcpProjectFor(settings, thread),
-              skillsInputKey: managedSkillsInputKey(settings, thread),
+              skillsInputKey: managedSkillsInputKey(settings, thread, providerSyncedSkills),
               skillLease,
               tools:
                 managedSkills === undefined
@@ -1107,6 +1168,20 @@ export const layerWithOptions = (
       }
       if (Option.isSome(tagService)) {
         yield* startDependencyWatcher("Tag registry change watcher", tagService.value.changes);
+      }
+      if (Option.isSome(skillManager) && Option.isSome(providerRegistry)) {
+        // Seed with the current providers snapshot before streamChanges (a PubSub with no replay)
+        // so startDependencyWatcher's drop(1) absorbs the baseline instead of the first real change.
+        const initialProvidersStream = Stream.fromEffect(
+          providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => [])),
+        );
+        yield* startDependencyWatcher(
+          "Provider native skills change watcher",
+          Stream.concat(initialProvidersStream, providerRegistry.value.streamChanges).pipe(
+            Stream.map(providerSkillsChangeKey),
+            Stream.changes,
+          ),
+        );
       }
       // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
       const shutdownSignal = { received: false };
@@ -1365,8 +1440,11 @@ export const layerWithOptions = (
                   selfInvocation,
                 })
               : EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+            const providerSyncedSkills = Option.isSome(skillManager)
+              ? yield* readProviderSyncedUserSkills(providerInstanceId)
+              : undefined;
             const currentSkillsInputKey = Option.isSome(skillManager)
-              ? managedSkillsInputKey(settings, thread)
+              ? managedSkillsInputKey(settings, thread, providerSyncedSkills)
               : undefined;
             const gatewayCanRefresh = Option.isSome(mcpGateway) && mcpGatewayEnabled;
             const gatewayChanged = gatewayCanRefresh && baseConfigured.fingerprint !== fingerprint;
@@ -1387,6 +1465,7 @@ export const layerWithOptions = (
                     settings,
                     thread,
                     preserveWarmLease: true,
+                    providerSyncedSkills,
                   })
                 : { _tag: "unchanged", plan: session.tools?.managedSkills };
               pendingSkillLease = resolvedManaged;
@@ -1415,6 +1494,7 @@ export const layerWithOptions = (
                   ? ""
                   : JSON.stringify({
                       contentFingerprint: plan.contentFingerprint,
+                      nativeIndexedSkillIds: plan.nativeIndexedSkillIds ?? [],
                       mcpFallbackSkills: plan.mcpFallbackSkills.map((skill) => [
                         skill.skillId,
                         skill.digest,

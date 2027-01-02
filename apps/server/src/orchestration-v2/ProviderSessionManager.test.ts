@@ -732,6 +732,7 @@ function layerTest(input: {
   readonly tagServiceLayer?: Layer.Layer<TagService.TagService>;
   readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
   readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
+  readonly providerInstanceRegistryLayer?: Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry>;
   readonly managedFoldersLayer?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem>;
 }) {
@@ -873,6 +874,9 @@ function layerTest(input: {
           ...(input.tagServiceLayer === undefined ? [] : [input.tagServiceLayer]),
           ...(input.serverConfigLayer === undefined ? [] : [input.serverConfigLayer]),
           ...(input.providerRegistryLayer === undefined ? [] : [input.providerRegistryLayer]),
+          ...(input.providerInstanceRegistryLayer === undefined
+            ? []
+            : [input.providerInstanceRegistryLayer]),
           ...(input.managedFoldersLayer === undefined ? [] : [input.managedFoldersLayer]),
           ...(input.toolCallSweepGate === undefined
             ? []
@@ -6425,6 +6429,344 @@ it.effect(
             ),
             tagServiceLayer: Layer.succeed(TagService.TagService, fakeTagService),
             serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+              isScratchProject: () => Effect.succeed(true),
+            } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "refreshGatewayTools updates Antigravity nativeIndexedSkillIds in-place without restarting the warm session when profile sync or native skills change",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-ag-native-idx-" });
+      const exportRoot = path.join(stateDir, "home", ".gemini", "config", "skills");
+      const profileRoot = path.join(stateDir, "profile", "config", "skills");
+      yield* fs.makeDirectory(path.join(exportRoot, "review"), { recursive: true });
+      yield* fs.makeDirectory(path.join(profileRoot, "review"), { recursive: true });
+      const profileSkillFile = path.join(profileRoot, "review", "SKILL.md");
+      yield* fs.writeFileString(profileSkillFile, "---\nname: review\n---\n");
+
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const envId = EnvironmentId.make("env:local");
+      const agInstanceId = ProviderInstanceId.make("antigravity");
+      const skillId = SkillId.make("sk-ag-warm-review");
+      const digestV1 = "digest-ag-warm-v1";
+      const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+      const syncedState: SkillSyncedState = {
+        environmentId: envId,
+        definitions: [
+          {
+            id: skillId,
+            createdAt: nowIso,
+            createdByEnvironmentId: envId,
+            meta: {
+              value: {
+                name: "review",
+                description: "Review diffs",
+                source: {
+                  kind: "local",
+                  sourceId: "local",
+                  locator: "/tmp/review",
+                  requestedSkill: "review",
+                },
+                policy: "manual",
+              },
+              clock,
+            },
+            desiredRelease: {
+              value: { digest: digestV1, changeKind: "manual", updatedByEnvironmentId: envId },
+              clock,
+            },
+            propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+            scope: { value: { environments: { mode: "all" }, tags: { mode: "all" } }, clock },
+            deleted: { value: null, clock },
+          },
+        ],
+        installations: [
+          {
+            skillId,
+            environmentId: envId,
+            installedDigest: digestV1,
+            actualDigest: digestV1,
+            availableUpstreamDigest: null,
+            status: "installed",
+            failureReason: null,
+            failureDetail: null,
+            localVersions: [digestV1],
+            cliExports: [
+              {
+                targetId: "antigravity",
+                directory: exportRoot,
+                entryName: "review",
+                exportedDigest: digestV1,
+                status: "exported",
+              },
+            ],
+            lastSyncedAt: nowIso,
+          },
+        ],
+        releases: [
+          {
+            skillId,
+            digest: digestV1,
+            createdAt: nowIso,
+            declaredName: "review",
+            description: "Review diffs",
+            capabilities: {
+              hasScripts: false,
+              hasReferences: false,
+              hasHooks: false,
+              disableModelInvocation: false,
+              userInvocable: true,
+              nativeFeaturesRequired: [],
+            },
+            fileCount: 1,
+            totalBytes: 64,
+          },
+        ],
+      };
+
+      const makeProviders = (skills: ServerProvider["skills"]): ReadonlyArray<ServerProvider> => [
+        {
+          instanceId: agInstanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          version: "1.5.30",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: nowIso,
+          models: [],
+          slashCommands: [],
+          skills,
+        },
+      ];
+      const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(makeProviders([]));
+      const providersChangesPubSub = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+      const publishProviders = (skills: ServerProvider["skills"]) =>
+        Effect.gen(function* () {
+          const next = makeProviders(skills);
+          yield* Ref.set(providersRef, next);
+          yield* PubSub.publish(providersChangesPubSub, next);
+        });
+      const syncedUserSkillsRef = yield* SubscriptionRef.make<{
+        readonly entries: ReadonlyArray<{
+          readonly sourceRoot: string;
+          readonly destinationRoot: string;
+          readonly entryName: string;
+          readonly packageDigest: string;
+        }>;
+        readonly userSkills: ServerProvider["skills"];
+      }>({ entries: [], userSkills: [] });
+      const testServerConfig = ServerConfig.ServerConfig.of({
+        ...(yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(stateDir, { prefix: "t3-psm-ag-native-cfg-" })),
+        )),
+        stateDir,
+      });
+      const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provide(Layer.succeed(ServerConfig.ServerConfig, testServerConfig)),
+          ),
+        ),
+      );
+      const state = yield* Ref.make(emptyState);
+      const rawMcpSessions = yield* McpProviderSessions.McpProviderSessions.pipe(
+        Effect.provide(McpProviderSessions.layer),
+      );
+      const mcpSessionsLayer = Layer.succeed(
+        McpProviderSessions.McpProviderSessions,
+        rawMcpSessions,
+      );
+      const agSelection: ModelSelection = {
+        instanceId: agInstanceId,
+        model: "gemini-3-flash",
+      };
+      const baseAdapter = yield* makeProviderAdapter(state, {
+        capabilities: ExclusiveCapabilities,
+      }).pipe(Effect.provide(mcpSessionsLayer));
+      const agAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        ...baseAdapter,
+        instanceId: agInstanceId,
+        driver: ProviderDriverKind.make("antigravity"),
+        openSession: (openInput) =>
+          baseAdapter.openSession(openInput).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              instanceId: agInstanceId,
+              driver: ProviderDriverKind.make("antigravity"),
+            })),
+          ),
+      };
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+
+        const threadId = ThreadId.make("thread-ag-native-refresh");
+        const sessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: agInstanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+
+        const runtime1 = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        const initialMcp = yield* mcpSessions.read(threadId);
+        // Cold start: empty native snapshot & empty sync cache -> full index retained (nativeIndexedSkillIds absent).
+        assert.isUndefined(initialMcp?.tools?.managedSkills?.nativeIndexedSkillIds);
+
+        // 1. Profile sync completes while ProviderRegistry native snapshot is still empty -> still retains index.
+        const validEntries = [
+          {
+            sourceRoot: exportRoot,
+            destinationRoot: profileRoot,
+            entryName: "review",
+            packageDigest: digestV1,
+          },
+        ];
+        yield* SubscriptionRef.set(syncedUserSkillsRef, {
+          entries: validEntries,
+          userSkills: [{ name: "review", path: profileSkillFile, scope: "user", enabled: true }],
+        });
+        const thread = yield* projectionStore.getThread(threadId);
+        const afterSyncOnly = yield* initialMcp!.refreshGatewayTools!(thread);
+        assert.isUndefined(afterSyncOnly?.tools?.managedSkills?.nativeIndexedSkillIds);
+
+        // 2. Native snapshot populates via first PubSub emission (no initial replay) -> watcher bumps skillsDependencyRevision and warm session refreshes in-place.
+        yield* publishProviders([
+          { name: "review", path: profileSkillFile, scope: "user", enabled: true },
+        ]);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const afterNativeDiscovery = yield* afterSyncOnly!.refreshGatewayTools!(thread);
+        assert.deepEqual(afterNativeDiscovery?.tools?.managedSkills?.nativeIndexedSkillIds, [
+          skillId,
+        ]);
+
+        // 3. Same-batch sync updates userInvocationOnly: true before ProviderRegistry catches up -> managedSkillsInputKey revokes dedupe immediately without cross-batch drift.
+        yield* SubscriptionRef.set(syncedUserSkillsRef, {
+          entries: validEntries,
+          userSkills: [
+            {
+              name: "review",
+              path: profileSkillFile,
+              scope: "user",
+              enabled: true,
+              userInvocationOnly: true,
+            },
+          ],
+        });
+        const afterSameBatchUserOnly = yield* afterNativeDiscovery!.refreshGatewayTools!(thread);
+        assert.isUndefined(afterSameBatchUserOnly?.tools?.managedSkills?.nativeIndexedSkillIds);
+
+        // 4. Restore same-batch userSkills, then flip userInvocationOnly: true on ProviderRegistry PubSub -> watcher revokes dedupe in-place.
+        yield* SubscriptionRef.set(syncedUserSkillsRef, {
+          entries: validEntries,
+          userSkills: [{ name: "review", path: profileSkillFile, scope: "user", enabled: true }],
+        });
+        const afterBatchRestored = yield* afterSameBatchUserOnly!.refreshGatewayTools!(thread);
+        assert.deepEqual(afterBatchRestored?.tools?.managedSkills?.nativeIndexedSkillIds, [
+          skillId,
+        ]);
+
+        yield* publishProviders([
+          {
+            name: "review",
+            path: profileSkillFile,
+            scope: "user",
+            enabled: true,
+            userInvocationOnly: true,
+          },
+        ]);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const afterUserOnlyFlip = yield* afterBatchRestored!.refreshGatewayTools!(thread);
+        assert.isUndefined(afterUserOnlyFlip?.tools?.managedSkills?.nativeIndexedSkillIds);
+
+        // 5. Re-enabling model invocation restores dedupe, and dropping sync cache revokes it via managedSkillsInputKey.
+        yield* publishProviders([
+          { name: "review", path: profileSkillFile, scope: "user", enabled: true },
+        ]);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        const afterRestored = yield* afterUserOnlyFlip!.refreshGatewayTools!(thread);
+        assert.deepEqual(afterRestored?.tools?.managedSkills?.nativeIndexedSkillIds, [skillId]);
+
+        yield* SubscriptionRef.set(syncedUserSkillsRef, { entries: [], userSkills: [] });
+        const afterSyncDropped = yield* afterRestored!.refreshGatewayTools!(thread);
+        assert.isUndefined(afterSyncDropped?.tools?.managedSkills?.nativeIndexedSkillIds);
+
+        // Warm session was never restarted across all transitions.
+        const runtime2 = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        assert.equal(runtime2.providerSession.id, runtime1.providerSession.id);
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registryLayer: ProviderAdapterRegistry.layerSingle(agAdapter),
+            mcpProviderSessionsLayer: mcpSessionsLayer,
+            serverSettingsLayer: ServerSettings.layerTest(DEFAULT_SERVER_SETTINGS),
+            skillManagerLayer: Layer.succeed(SkillManager.SkillManager, {
+              listSyncedState: Effect.succeed(syncedState),
+              syncedChanges: Stream.fromEffect(Effect.succeed(syncedState)),
+            } as unknown as SkillManager.SkillManager["Service"]),
+            skillProjectionRegistryLayer: Layer.succeed(
+              SkillProjectionRegistry.SkillProjectionRegistry,
+              projectionRegistry,
+            ),
+            tagServiceLayer: Layer.succeed(TagService.TagService, {
+              snapshot: Effect.succeed({
+                tags: [],
+                repositoryTags: [],
+              } satisfies TagRegistrySnapshot),
+              changes: Stream.fromEffect(
+                Effect.succeed({ tags: [], repositoryTags: [] } satisfies TagRegistrySnapshot),
+              ),
+            } as unknown as TagService.TagService["Service"]),
+            serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            providerRegistryLayer: Layer.succeed(ProviderRegistry.ProviderRegistry, {
+              getProviders: Ref.get(providersRef),
+              streamChanges: Stream.fromPubSub(providersChangesPubSub),
+            } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+            providerInstanceRegistryLayer: Layer.succeed(
+              ProviderInstanceRegistry.ProviderInstanceRegistry,
+              {
+                getInstance: (id: ProviderInstanceId) =>
+                  Effect.succeed(
+                    id === agInstanceId
+                      ? ({
+                          instanceId: agInstanceId,
+                          syncedUserSkills: SubscriptionRef.get(syncedUserSkillsRef),
+                        } as unknown as import("@t3tools/provider-core/server/driver").ProviderInstance)
+                      : undefined,
+                  ),
+              } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
+            ),
             managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
               isScratchProject: () => Effect.succeed(true),
             } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),

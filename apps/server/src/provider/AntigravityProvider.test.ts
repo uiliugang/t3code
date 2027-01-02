@@ -168,6 +168,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
     readonly rememberedMetadata?: ServerProvider;
+    readonly onUserSkillsInvalidated?: Effect.Effect<void>;
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
@@ -194,6 +195,9 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
       ...(options.rememberedMetadata ? { rememberedMetadata: options.rememberedMetadata } : {}),
+      ...(options.onUserSkillsInvalidated
+        ? { onUserSkillsInvalidated: options.onUserSkillsInvalidated }
+        : {}),
       rememberRuntimeModes: (modes) => Ref.update(savedRuntimeModes, (saved) => [...saved, modes]),
       probe: Ref.update(probeCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(probe)),
@@ -1322,6 +1326,57 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
       const auth = (yield* Ref.get(published)).map((snapshot) => snapshot.auth.status);
       expect(auth.slice(auth.indexOf("unauthenticated"))).not.toContain("authenticated");
       expect(auth.at(-1)).toBe("unauthenticated");
+    }),
+  );
+
+  it.effect(
+    "ignores older user-skill generations after newer discovery or clear and keeps signed-out snapshots empty",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.initialize;
+        const skillV1 = { name: "review", path: "/profile/skills/review/SKILL.md", enabled: true };
+        const skillV2 = { name: "deploy", path: "/profile/skills/deploy/SKILL.md", enabled: true };
+
+        yield* harness.provider.onUserSkills([skillV2], 2);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([skillV2]);
+
+        // An older generation from a slower scan must not overwrite gen 2.
+        yield* harness.provider.onUserSkills([skillV1], 1);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([skillV2]);
+
+        // Clearing at gen 3 empties user skills and rejects gen 2 replays.
+        yield* harness.provider.onUserSkillsCleared(3);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([]);
+        yield* harness.provider.onUserSkills([skillV2], 2);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([]);
+
+        // After sign-out, publishing user skills does not repopulate an unauthenticated snapshot.
+        yield* harness.provider.onSignedOut;
+        yield* harness.provider.onUserSkills([skillV2], 4);
+        expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([]);
+      }),
+  );
+
+  it.effect("invalidates cached user skills when a health check probe times out", () =>
+    Effect.gen(function* () {
+      const invalidations = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        onUserSkillsInvalidated: Ref.update(invalidations, (count) => count + 1),
+      });
+      yield* harness.initialize;
+      const skill = { name: "review", path: "/profile/skills/review/SKILL.md", enabled: true };
+      yield* harness.provider.onUserSkills([skill], 1);
+      expect((yield* harness.provider.snapshot.getSnapshot).skills).toEqual([skill]);
+
+      // Probe hangs until timeoutOption returns Option.none() -> invalidates user skills cache.
+      yield* Ref.set(harness.probe, Effect.never);
+      const refreshFiber = yield* harness.provider.snapshot.refresh.pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("90 seconds");
+      const timedOutSnapshot = yield* Fiber.join(refreshFiber);
+      expect(timedOutSnapshot.skills).toEqual([]);
+      expect(yield* Ref.get(invalidations)).toBe(1);
     }),
   );
 });

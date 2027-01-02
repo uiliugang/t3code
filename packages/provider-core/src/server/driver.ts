@@ -49,6 +49,22 @@ export interface ProviderSkillTarget {
   readonly readsSharedDirectory?: boolean;
 }
 
+export interface ProviderSyncedSkillEntry {
+  readonly sourceRoot: string;
+  readonly destinationRoot: string;
+  readonly entryName: string;
+  readonly packageDigest: string;
+}
+
+export interface ProviderSyncedUserSkillsSnapshot {
+  readonly entries: ReadonlyArray<ProviderSyncedSkillEntry>;
+  /**
+   * User-level native skills discovered in the exact same lock-serialized sync batch as `entries`,
+   * preventing cross-batch drift against asynchronously propagated provider snapshots.
+   */
+  readonly userSkills: ServerProvider["skills"];
+}
+
 export interface ProviderInstance {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind;
@@ -57,6 +73,11 @@ export interface ProviderInstance {
   readonly accentColor?: string | undefined;
   readonly enabled: boolean;
   readonly skillTarget?: ProviderSkillTarget;
+  /**
+   * Verified skills and matching native discovery materialized into an isolated provider profile
+   * during the latest completed sync batch. Absent for providers that read their skill directory directly.
+   */
+  readonly syncedUserSkills?: Effect.Effect<ProviderSyncedUserSkillsSnapshot>;
   readonly snapshot: ManagedServerProvider;
   readonly snapshotForCwd?: (
     cwd: string,

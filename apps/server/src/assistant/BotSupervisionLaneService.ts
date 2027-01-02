@@ -2587,6 +2587,51 @@ const make = Effect.gen(function* () {
         threadPullRequestKeysEqual(link, candidate),
     );
 
+  const isPullRequestLongTermWatchedOn = (
+    candidate: BotPullRequestHandoffPullRequest,
+    links: ReadonlyArray<ThreadPullRequestLink>,
+  ): boolean =>
+    links.some(
+      (link) =>
+        link.source !== "stack-dismissed" &&
+        link.watch?.until === "merged" &&
+        threadPullRequestKeysEqual(link, candidate),
+    );
+
+  const isInitializedLaneForWatch = Effect.fnUntraced(function* (
+    laneShell: OrchestrationV2ThreadShell | null,
+    settings: Pick<ServerSettings, "botGlobalSupervision" | "botAutoRemediate">,
+  ) {
+    if (
+      !settings.botGlobalSupervision ||
+      !settings.botAutoRemediate ||
+      laneShell === null ||
+      laneShell.deletedAt !== null ||
+      laneShell.archivedAt !== null ||
+      isSettledTarget(laneShell) ||
+      laneShell.latestRunId === null
+    ) {
+      return false;
+    }
+    const now = yield* DateTime.now;
+    if (laneShell.snoozedUntil != null && DateTime.isGreaterThan(laneShell.snoozedUntil, now)) {
+      return false;
+    }
+    if (typeof projections.getThreadRecords !== "function") {
+      return false;
+    }
+    const records = yield* projections
+      .getThreadRecords(laneShell.id, ["runs"], { runStatuses: ["completed"] })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (records === null) return false;
+    return records.runs.some(
+      (run) =>
+        run.status === "completed" &&
+        (laneShell.activeProviderThreadId === null ||
+          run.providerThreadId === laneShell.activeProviderThreadId),
+    );
+  });
+
   const isPullRequestAutoMergeWatchedOn = (
     candidate: BotPullRequestHandoffPullRequest,
     links: ReadonlyArray<ThreadPullRequestLink>,
@@ -2792,10 +2837,12 @@ const make = Effect.gen(function* () {
       const laneThreadId = botLaneThreadIdFor(targetThreadId);
       const excludedThreadIds = new Set<ThreadId>([botThreadId, targetThreadId, laneThreadId]);
       const botActiveLinks = threadPullRequestsOf(botShell);
+      const laneActiveLinks = laneShell === null ? [] : threadPullRequestsOf(laneShell);
       const otherActiveLinks = yield* readActiveWatchedLinksSafe([], {
         excludeThreadIds: excludedThreadIds,
       });
       const botLinks = botActiveLinks;
+      const laneInitiallyEligible = yield* isInitializedLaneForWatch(laneShell, settings);
       const projectServiceForLists =
         Option.isSome(projectService) && typeof projectService.value.listShells === "function"
           ? projectService.value
@@ -2838,35 +2885,52 @@ const make = Effect.gen(function* () {
           requestedAt: matchingLink.watch.requestedAt ?? matchingLink.watch.startedAt,
         };
       };
-      const isBotStillWatchingCandidate = Effect.fnUntraced(function* (
+      const isOwnerStillWatchingCandidate = Effect.fnUntraced(function* (
+        ownerThreadId: ThreadId,
         candidate: BotPullRequestHandoffPullRequest,
       ) {
-        // The Bot can lose its watch while this handoff awaits its queries; the source watch is
-        // only a duplicate if the Bot still holds the PR when we stop it.
-        const freshBot = yield* readShellSafe(botThreadId);
-        if (freshBot === null || freshBot.deletedAt !== null || freshBot.archivedAt !== null) {
+        // The owner can lose or downgrade its watch while handoff awaits queries; the source watch
+        // is only a duplicate if the owner still holds a long-term until-merged watch.
+        const freshOwner = yield* readShellSafe(ownerThreadId);
+        if (
+          freshOwner === null ||
+          freshOwner.deletedAt !== null ||
+          freshOwner.archivedAt !== null
+        ) {
           return false;
+        }
+        if (ownerThreadId === laneThreadId) {
+          const latest = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+          if (
+            latest === null ||
+            !latest.botEnabled ||
+            latest.botThreadId !== botThreadId ||
+            !(yield* isInitializedLaneForWatch(freshOwner, latest))
+          ) {
+            return false;
+          }
         }
         const now = yield* DateTime.now;
         const snoozed =
-          freshBot.snoozedUntil != null && DateTime.isGreaterThan(freshBot.snoozedUntil, now);
-        return threadPullRequestsOf(freshBot).some(
+          freshOwner.snoozedUntil != null && DateTime.isGreaterThan(freshOwner.snoozedUntil, now);
+        return threadPullRequestsOf(freshOwner).some(
           (link) =>
             link.source !== "stack-dismissed" &&
-            link.watch !== undefined &&
+            link.watch?.until === "merged" &&
             (!snoozed || link.watch.autoMerge !== undefined) &&
             threadPullRequestKeysEqual(link, candidate),
         );
       });
       const stopDuplicateSourceWatches = Effect.fnUntraced(function* (
         candidate: BotPullRequestHandoffPullRequest,
+        ownerThreadId: ThreadId,
       ) {
-        if (!(yield* isBotStillWatchingCandidate(candidate))) return;
+        if (!(yield* isOwnerStillWatchingCandidate(ownerThreadId, candidate))) return;
         for (const shell of [sourceShell, laneShell]) {
-          if (shell === null) continue;
+          if (shell === null || shell.id === ownerThreadId) continue;
           const original = originalWatchStampFor(shell, candidate);
           if (original === null) continue;
-          // Re-read: the user can arm auto-merge or replace the watch while the Bot watch starts.
+          // Re-read: the user can arm auto-merge or replace the watch while the owner watch starts.
           const freshShell = yield* readShellSafe(shell.id);
           if (freshShell === null) continue;
           const links = threadPullRequestsOf(freshShell);
@@ -2887,8 +2951,8 @@ const make = Effect.gen(function* () {
           ) {
             continue;
           }
-          // The Bot watch can also be cancelled while the shell is re-read or between shells.
-          if (!(yield* isBotStillWatchingCandidate(candidate))) return;
+          // The owner watch can also be cancelled while the shell is re-read or between shells.
+          if (!(yield* isOwnerStillWatchingCandidate(ownerThreadId, candidate))) return;
           yield* pullRequestWatches.value
             .setWatching({
               threadId: freshShell.id,
@@ -2904,8 +2968,8 @@ const make = Effect.gen(function* () {
               expectedWatchStartedAt: original.startedAt,
               expectedWatchRequestedAt: original.requestedAt,
               skipIfAutoMerge: true,
-              requireActiveWatchOnThreadId: botThreadId,
-              verifyStillEligible: () => isBotStillWatchingCandidate(candidate),
+              requireActiveWatchOnThreadId: ownerThreadId,
+              verifyStillEligible: () => isOwnerStillWatchingCandidate(ownerThreadId, candidate),
             })
             .pipe(
               Effect.catchCause((cause) =>
@@ -2921,23 +2985,42 @@ const make = Effect.gen(function* () {
             );
         }
       });
+      const isWatchDismissedOrEndedOn = (
+        candidate: BotPullRequestHandoffPullRequest,
+        links: ReadonlyArray<ThreadPullRequestLink>,
+      ) =>
+        links.some(
+          (link) =>
+            threadPullRequestKeysEqual(link, candidate) &&
+            (link.source === "stack-dismissed" ||
+              (link.watch === undefined &&
+                link.endedWatch !== undefined &&
+                !isRewatchableAutoMergeCancellation(link))),
+        );
       const handedOffUrls: Array<string> = [];
       for (const candidate of candidates) {
         const prKey = threadPullRequestKeyOf(candidate);
         if (prHandoffInFlight.has(prKey)) continue;
         if (isPullRequestAutoMergeWatchedOn(candidate, sourceShellLinks)) continue;
         if (isPullRequestActivelyWatchedOn(candidate, otherActiveLinks)) continue;
-        if (isPullRequestActivelyWatchedOn(candidate, botActiveLinks)) {
-          yield* stopDuplicateSourceWatches(candidate);
+        if (isPullRequestLongTermWatchedOn(candidate, botActiveLinks)) {
+          yield* stopDuplicateSourceWatches(candidate, botThreadId);
+          continue;
+        }
+        if (laneInitiallyEligible && isPullRequestLongTermWatchedOn(candidate, laneActiveLinks)) {
+          yield* stopDuplicateSourceWatches(candidate, laneThreadId);
+          continue;
+        }
+        const ownerThreadId = laneInitiallyEligible ? laneThreadId : botThreadId;
+        const ownerLinks = ownerThreadId === laneThreadId ? laneActiveLinks : botLinks;
+        // If the target owner already holds a short-lived watch (e.g. user-started "checks"),
+        // skip takeover rather than overwriting it or clearing the source watch.
+        if (isPullRequestActivelyWatchedOn(candidate, ownerLinks)) {
           continue;
         }
         if (
-          botLinks.some(
-            (link) =>
-              threadPullRequestKeysEqual(link, candidate) &&
-              (link.source === "stack-dismissed" ||
-                (link.endedWatch !== undefined && !isRewatchableAutoMergeCancellation(link))),
-          )
+          isWatchDismissedOrEndedOn(candidate, botLinks) ||
+          (ownerThreadId === laneThreadId && isWatchDismissedOrEndedOn(candidate, ownerLinks))
         ) {
           continue;
         }
@@ -2960,7 +3043,13 @@ const make = Effect.gen(function* () {
           ) {
             return false;
           }
-          const freshLane = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
+          const freshLane = yield* readShellSafe(laneThreadId);
+          if (
+            ownerThreadId === laneThreadId &&
+            !(yield* isInitializedLaneForWatch(freshLane, latest))
+          ) {
+            return false;
+          }
           if (
             isPullRequestAutoMergeWatchedOn(candidate, [
               ...threadPullRequestsOf(freshSource),
@@ -2972,14 +3061,24 @@ const make = Effect.gen(function* () {
           const currentOtherWatchedLinks = yield* readActiveWatchedLinksSafe([], {
             excludeThreadIds: excludedThreadIds,
           });
-          return (
-            !isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshBot)) &&
-            !isPullRequestActivelyWatchedOn(candidate, currentOtherWatchedLinks)
-          );
+          if (isPullRequestActivelyWatchedOn(candidate, currentOtherWatchedLinks)) {
+            return false;
+          }
+          if (isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshBot))) {
+            return false;
+          }
+          if (
+            ownerThreadId === laneThreadId &&
+            freshLane !== null &&
+            isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshLane))
+          ) {
+            return false;
+          }
+          return true;
         });
         const registered = yield* pullRequestWatches.value
           .setWatching({
-            threadId: botThreadId,
+            threadId: ownerThreadId,
             projectId: resolvedProjectId,
             target: {
               url: candidate.url,
@@ -2999,6 +3098,7 @@ const make = Effect.gen(function* () {
                 ? Effect.interrupt
                 : Effect.logWarning("Bot pull request handoff failed", {
                     sourceThreadId: targetThreadId,
+                    ownerThreadId,
                     prUrl: candidate.url,
                     reason: input.reason,
                     cause,
@@ -3011,7 +3111,7 @@ const make = Effect.gen(function* () {
             ),
           );
         if (registered !== null && registered.watching === true) {
-          yield* stopDuplicateSourceWatches(candidate);
+          yield* stopDuplicateSourceWatches(candidate, ownerThreadId);
         }
         if (
           registered !== null &&

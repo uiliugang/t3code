@@ -682,4 +682,222 @@ describe("EffectiveSkillResolver", () => {
         assert.deepEqual(codexFallback.enabledManaged, []);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "populates nativeIndexedSkillIds for Antigravity only when cliExports, private profile sync, and live provider snapshot all match",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-resolver-ag-native-" });
+        const exportRoot = path.join(baseDir, "home", ".gemini", "config", "skills");
+        const profileRoot = path.join(baseDir, "profile", "config", "skills");
+        const otherRoot = path.join(baseDir, "other", "skills");
+        yield* fs.makeDirectory(path.join(exportRoot, "review"), { recursive: true });
+        yield* fs.makeDirectory(path.join(profileRoot, "review"), { recursive: true });
+        yield* fs.makeDirectory(path.join(otherRoot, "review"), { recursive: true });
+        const profileSkillPath = path.join(profileRoot, "review", "SKILL.md");
+        const otherSkillPath = path.join(otherRoot, "review", "SKILL.md");
+        yield* fs.writeFileString(profileSkillPath, "---\nname: review\n---\n");
+        yield* fs.writeFileString(otherSkillPath, "---\nname: review\n---\n");
+
+        const envLocal = EnvironmentId.make("env:local");
+        const agInstanceId = ProviderInstanceId.make("antigravity");
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+        const syncedId = SkillId.make("sk-ag-synced");
+        const unexportedId = SkillId.make("sk-ag-unexported");
+        const digestV1 = "digest-ag-v1";
+        const stateSynced = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: syncedId,
+          name: "review",
+          digest: digestV1,
+          cliExports: [
+            {
+              targetId: "antigravity",
+              directory: exportRoot,
+              entryName: "review",
+              exportedDigest: digestV1,
+              status: "exported",
+            },
+          ],
+        });
+        const stateUnexported = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: unexportedId,
+          name: "local-only",
+          digest: "digest-local-only",
+          cliExports: [],
+        });
+        const syncedState: SkillSyncedState = {
+          environmentId: envLocal,
+          definitions: [...stateSynced.definitions, ...stateUnexported.definitions],
+          installations: [...stateSynced.installations, ...stateUnexported.installations],
+          releases: [...stateSynced.releases, ...stateUnexported.releases],
+        };
+        const makeAgProvider = (
+          skills: ServerProvider["skills"],
+        ): ReadonlyArray<ServerProvider> => [
+          {
+            instanceId: agInstanceId,
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+            installed: true,
+            version: "1.5.30",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: nowIso,
+            models: [],
+            slashCommands: [],
+            skills,
+          },
+        ];
+        const validSyncedEntry = {
+          entries: [
+            {
+              sourceRoot: exportRoot,
+              destinationRoot: profileRoot,
+              entryName: "review",
+              packageDigest: digestV1,
+            },
+          ],
+          userSkills: [{ name: "review", path: profileSkillPath, scope: "user", enabled: true }],
+        };
+        const evaluate = (input: {
+          readonly providers?: ReadonlyArray<ServerProvider>;
+          readonly providerSyncedSkills?: {
+            readonly entries: ReadonlyArray<{
+              readonly sourceRoot: string;
+              readonly destinationRoot: string;
+              readonly entryName: string;
+              readonly packageDigest: string;
+            }>;
+            readonly userSkills: ServerProvider["skills"];
+          };
+        }) =>
+          evaluateManagedSkillsForSession({
+            environmentId: envLocal,
+            providerInstanceId: agInstanceId,
+            providerKind: ProviderDriverKind.make("antigravity"),
+            thread: makeThread(ThreadId.make("thread:ag-native"), now),
+            settings: DEFAULT_SERVER_SETTINGS,
+            syncedState,
+            tagSnapshot: { tags: [], repositoryTags: [] },
+            stateDir: baseDir,
+            isScratch: true,
+            providers: input.providers,
+            providerSyncedSkills: input.providerSyncedSkills,
+            fileSystem: fs,
+            path,
+          });
+
+        // 1. All three proofs present -> synced skill omitted from index while mcpFallbackSkills stays full.
+        const fullMatch = yield* evaluate({
+          providers: makeAgProvider([
+            { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+          ]),
+          providerSyncedSkills: validSyncedEntry,
+        });
+        assert.deepEqual(fullMatch.previewPlan.nativeIndexedSkillIds, [syncedId]);
+        assert.deepEqual(
+          fullMatch.previewPlan.mcpFallbackSkills.map((skill) => skill.skillId).toSorted(),
+          [syncedId, unexportedId],
+        );
+
+        // 2. Cold-start empty native snapshot -> retain full index.
+        const coldStart = yield* evaluate({
+          providers: makeAgProvider([]),
+          providerSyncedSkills: validSyncedEntry,
+        });
+        assert.isUndefined(coldStart.previewPlan.nativeIndexedSkillIds);
+
+        // 3. Stale or missing private profile sync, or same-batch userInvocationOnly flip while provider snapshot lags -> retain full index.
+        const staleSync = yield* evaluate({
+          providers: makeAgProvider([
+            { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+          ]),
+          providerSyncedSkills: {
+            ...validSyncedEntry,
+            entries: [{ ...validSyncedEntry.entries[0]!, packageDigest: "digest-older" }],
+          },
+        });
+        assert.isUndefined(staleSync.previewPlan.nativeIndexedSkillIds);
+
+        const missingSync = yield* evaluate({
+          providers: makeAgProvider([
+            { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+          ]),
+          providerSyncedSkills: { entries: [], userSkills: [] },
+        });
+        assert.isUndefined(missingSync.previewPlan.nativeIndexedSkillIds);
+
+        const crossBatchUserOnly = yield* evaluate({
+          providers: makeAgProvider([
+            { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+          ]),
+          providerSyncedSkills: {
+            ...validSyncedEntry,
+            userSkills: [
+              {
+                name: "review",
+                path: profileSkillPath,
+                scope: "user",
+                enabled: true,
+                userInvocationOnly: true,
+              },
+            ],
+          },
+        });
+        assert.isUndefined(crossBatchUserOnly.previewPlan.nativeIndexedSkillIds);
+
+        // 4. Native snapshot skill from a different directory -> retain full index.
+        const wrongPath = yield* evaluate({
+          providers: makeAgProvider([
+            { name: "review", path: otherSkillPath, scope: "user", enabled: true },
+          ]),
+          providerSyncedSkills: validSyncedEntry,
+        });
+        assert.isUndefined(wrongPath.previewPlan.nativeIndexedSkillIds);
+
+        // 5. Internal symlink inside the synced destination escaping to another directory -> raw path must NOT bypass canonical check.
+        const escapedSymlink = yield* Effect.gen(function* () {
+          yield* fs.remove(profileSkillPath);
+          yield* fs.symlink(otherSkillPath, profileSkillPath);
+          return true;
+        }).pipe(Effect.orElseSucceed(() => false));
+        if (escapedSymlink) {
+          const symlinkBypass = yield* evaluate({
+            providers: makeAgProvider([
+              { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+            ]),
+            providerSyncedSkills: validSyncedEntry,
+          });
+          assert.isUndefined(symlinkBypass.previewPlan.nativeIndexedSkillIds);
+
+          // 6. Dangling symlink inside the synced destination -> strict realPath fails closed.
+          yield* fs.remove(profileSkillPath);
+          yield* fs.symlink(path.join(baseDir, "does-not-exist", "SKILL.md"), profileSkillPath);
+          const danglingSymlink = yield* evaluate({
+            providers: makeAgProvider([
+              { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+            ]),
+            providerSyncedSkills: validSyncedEntry,
+          });
+          assert.isUndefined(danglingSymlink.previewPlan.nativeIndexedSkillIds);
+        }
+
+        // 7. Deleted target SKILL.md after sync -> strict realPath fails closed instead of falling back to dirname+basename.
+        yield* fs.remove(profileSkillPath, { force: true });
+        const deletedSkillFile = yield* evaluate({
+          providers: makeAgProvider([
+            { name: "review", path: profileSkillPath, scope: "user", enabled: true },
+          ]),
+          providerSyncedSkills: validSyncedEntry,
+        });
+        assert.isUndefined(deletedSkillFile.previewPlan.nativeIndexedSkillIds);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

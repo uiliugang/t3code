@@ -869,7 +869,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       title={gt`Compact idle threads`}
                       footer={
                         idleCompactionManagedReason ??
-                        gt`For Claude threads over 200,000 tokens. “Before cache expires” is in beta.`
+                        gt`For Claude threads over 200,000 tokens. “Before cache expires” (beta) also compacts an idle Antigravity Bot router thread over 120,000 tokens.`
                       }
                       trailing={
                         pendingWrites === 0 && idleCompactionState.mixed ? (

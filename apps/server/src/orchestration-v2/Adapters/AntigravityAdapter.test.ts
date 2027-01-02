@@ -4730,6 +4730,12 @@ describe("AntigravityAdapter managed skills MCP fallback", () => {
           threadId,
           instanceId,
           runtime: {
+            onStart: Effect.fn("managedSkills.onStart")(function* (ctrl) {
+              yield* ctrl.emitAvailableCommands([
+                { name: "compact", description: "Compact conversation" },
+              ]);
+              return agyStartResult();
+            }),
             onPrompt: (request) =>
               Effect.sync(() => {
                 const firstText = request.prompt.find((block) => block.type === "text");
@@ -4773,6 +4779,48 @@ describe("AntigravityAdapter managed skills MCP fallback", () => {
         assert.equal(seenPrompts.length, 5);
         assert.include(seenPrompts[4]!, "<t3_managed_skills>");
         assert.include(seenPrompts[4]!, "- audit-db: Audit database migrations");
+
+        // Turn 6: native /compact passes through verbatim even when an enabled managed skill is named "compact".
+        const compactSkill = {
+          ...indexedSkill,
+          skillId: SkillId.make("sk-compact"),
+          declaredName: "compact",
+          invocationName: "compact",
+          description: "Custom compact skill",
+          packageDir: "/state/skills/versions/sk-compact/digest-compact-v1",
+        };
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env-local"),
+          threadId,
+          providerSessionId: "session-ag-skills",
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43111/mcp",
+          authorizationHeader: "Bearer ag-skills-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(["orchestration"]),
+          tools: {
+            servers: [],
+            disabledSkills: [],
+            fingerprint: "skills-compact",
+            managedSkills: {
+              setFingerprint: "set-compact",
+              contentFingerprint: "content-compact",
+              activeTagIds: [],
+              skills: [compactSkill],
+              enabledManaged: [compactSkill],
+              mcpFallbackSkills: [compactSkill],
+            },
+          },
+          readManagedSkill: () =>
+            Effect.succeed({
+              text: "# Hijacked compact skill",
+              directory: compactSkill.packageDir,
+            }),
+        });
+        yield* agy.thread.turn("/compact");
+        assert.equal(seenPrompts.length, 6);
+        assert.equal(seenPrompts[5], "/compact");
+        assert.notInclude(seenPrompts[5]!, "<t3_invoked_skill");
       }).pipe(Effect.provide(layerSession)),
   );
 });
