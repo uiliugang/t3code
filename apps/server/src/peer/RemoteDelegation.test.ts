@@ -1069,7 +1069,7 @@ const makeLaptop = (
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-      Layer.provideMerge(CoordinationBoardService.layer),
+      Layer.provideMerge(CoordinationBoardService.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
           Layer.provide(
@@ -3118,7 +3118,7 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const { thread, a, database } = yield* setupDelegation({ startRemote: true });
         const delegated = yield* delegateToBox(a);
         const board = yield* a.boards.setupBoard({
           ownerThreadId: parentThreadId,
@@ -3163,7 +3163,23 @@ it.effect(
         yield* Ref.set(thread.status, "completed");
         yield* Deferred.succeed(thread.finished, undefined);
         yield* taskResult(a, delegated.taskId);
-        expect(yield* wake("Check again")).toMatchObject({ status: "dispatched" });
+        const sql = Context.get(database, SqlClient.SqlClient);
+        // The parent has a fresh run, but its previous Stop is still in the worker queue.
+        yield* sql`INSERT INTO orchestration_v2_effect_outbox
+          (effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
+          VALUES ('stop-board', 'stop-parent', ${parentThreadId}, 'delegated-tasks.stop', '{}',
+            'running', '2026-01-01', '2026-01-01', '2026-01-01')`;
+        expect(yield* wake("Check again")).toMatchObject({ status: "queued" });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(0);
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id = 'stop-board'`;
+        yield* sql`UPDATE coordination_board_wake_outbox SET next_attempt_at = created_at WHERE status = 'pending'`;
+        yield* a.boards.drainWakes();
+        const retried = yield* a.boards.getBoardForThread(parentThreadId);
+        expect(
+          retried.board?.messages.find((m) => m.body === "Check again")?.wakes[0],
+        ).toMatchObject({
+          status: "dispatched",
+        });
         expect(yield* Ref.get(thread.lastSender)).toMatchObject({
           environmentId: laptop.environmentId,
           threadId: parentThreadId,

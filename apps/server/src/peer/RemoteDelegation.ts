@@ -131,6 +131,11 @@ export interface RemoteDelegationExtra {
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
+    readonly withThreadLock: <A, E, R>(
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      work: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     readonly delegate: (
       scope: ThreadScope,
       input: OrchestratorMcpDelegateTaskInput & {
@@ -249,6 +254,12 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
+  const threadLocks = yield* KeyedLock.make<string>();
+  const withThreadLock: RemoteDelegation["Service"]["withThreadLock"] = (
+    environmentId,
+    threadId,
+    work,
+  ) => threadLocks.withLock(JSON.stringify([environmentId, threadId]), work);
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -1624,19 +1635,24 @@ const make = Effect.gen(function* () {
       }`;
       if (task.result !== null) {
         // Best effort: the result stands whether or not the stop gets there.
-        yield* stopThere(there, remote, key, reason).pipe(
-          Effect.andThen(
-            complete(
-              task.threadId,
-              task.id,
-              terminalStatus(task.status),
-              task.result,
-              "stopped",
-              remote.stopCount,
+        // This direct cancel has no pending stop in the projection for a board wake to see.
+        yield* withThreadLock(
+          remote.environmentId,
+          remote.threadId,
+          stopThere(there, remote, key, reason).pipe(
+            Effect.andThen(
+              complete(
+                task.threadId,
+                task.id,
+                terminalStatus(task.status),
+                task.result,
+                "stopped",
+                remote.stopCount,
+              ),
             ),
+            Effect.andThen(reconcileFinished(there, remote, task.id)),
+            Effect.ignoreCause({ log: true }),
           ),
-          Effect.andThen(reconcileFinished(there, remote, task.id)),
-          Effect.ignoreCause({ log: true }),
         );
         return {
           taskId: task.id,
@@ -1745,7 +1761,7 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start, withThreadLock });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

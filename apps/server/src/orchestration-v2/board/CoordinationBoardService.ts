@@ -2751,6 +2751,13 @@ const make = Effect.gen(function* () {
         if (denied) return { status: "failed", reason: "task_budget" };
       }
       if (remote || metered) {
+        // Read the worker queue first. Once Stop leaves it, the task projection
+        // records any outstanding remote stop even if the owner has a new run.
+        const [stopping] = yield* sql`
+          SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${ownerId} AND effect_type = 'delegated-tasks.stop'
+            AND status IN ('pending', 'running') LIMIT 1
+        `;
         const owner = yield* projections
           .getThreadRecords(ownerId, ["runs", "subagents"], {
             runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
@@ -2782,8 +2789,11 @@ const make = Effect.gen(function* () {
           ) {
             return { status: "failed", reason: "owner_stopped" };
           }
-          if (tracked.some(needsRemoteStop)) {
-            return { status: "skipped_already_working", reason: "remote_stop_pending" };
+          if (stopping || tracked.some(needsRemoteStop)) {
+            return {
+              status: wake.attempt_count < 6 ? "pending" : "failed",
+              reason: "remote_stop_pending",
+            };
           }
         }
       }
@@ -2911,6 +2921,18 @@ const make = Effect.gen(function* () {
     resolution: WakeResolution,
     now: NowInfo,
   ) {
+    if (resolution.status === "pending") {
+      const retryAt = DateTime.formatIso(
+        DateTime.makeUnsafe(now.ms + Math.min(30_000, 5_000 * 2 ** wake.attempt_count)),
+      );
+      yield* sql`
+        UPDATE coordination_board_wake_outbox
+        SET next_attempt_at = ${retryAt}, attempt_count = attempt_count + 1,
+            last_error = ${resolution.reason ?? null}, updated_at = ${now.iso}
+        WHERE wake_id = ${wake.wake_id} AND status = 'pending'
+      `;
+      return null;
+    }
     const ownerRows = yield* sql<{ readonly owner_thread_id: string }>`
       SELECT owner_thread_id FROM coordination_boards WHERE board_id = ${wake.board_id}
     `;
@@ -2992,7 +3014,14 @@ const make = Effect.gen(function* () {
           (wake) =>
             Effect.gen(function* () {
               const now = yield* isoNow;
-              const resolution = yield* resolveWake(wake, now);
+              const work = resolveWake(wake, now);
+              const resolution = yield* remote && wake.target_environment_id !== hostEnvironmentId
+                ? remote.withThreadLock(
+                    EnvironmentId.make(wake.target_environment_id),
+                    ThreadId.make(wake.target_thread_id),
+                    work,
+                  )
+                : work;
               const outcomeNow = yield* isoNow;
               const updatedBoard = yield* recordWakeOutcome(wake, resolution, outcomeNow);
               if (updatedBoard !== null) {
