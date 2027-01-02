@@ -3120,9 +3120,6 @@ it.effect(
       Effect.gen(function* () {
         const { thread, a } = yield* setupDelegation({ startRemote: true });
         const delegated = yield* delegateToBox(a);
-        yield* Ref.set(thread.status, "completed");
-        yield* Deferred.succeed(thread.finished, undefined);
-        yield* taskResult(a, delegated.taskId);
         const board = yield* a.boards.setupBoard({
           ownerThreadId: parentThreadId,
           guardrails: { targetCooldownSeconds: 0 },
@@ -3159,6 +3156,13 @@ it.effect(
           status: "failed",
           reason: "untracked_remote_budget",
         });
+        expect(yield* wake("Before completion")).toMatchObject({
+          status: "skipped_already_working",
+        });
+        expect(yield* Ref.get(thread.sent)).toHaveLength(0);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* taskResult(a, delegated.taskId);
         expect(yield* wake("Check again")).toMatchObject({ status: "dispatched" });
         expect(yield* Ref.get(thread.lastSender)).toMatchObject({
           environmentId: laptop.environmentId,

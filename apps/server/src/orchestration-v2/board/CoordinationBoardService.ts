@@ -2751,15 +2751,22 @@ const make = Effect.gen(function* () {
           // A manually added peer outside this task cannot report usage to its budget.
           const tracked = yield* projections.getThreadRecords(ownerId, ["subagents"]).pipe(
             Effect.map(({ subagents }) =>
-              subagents.some(
+              subagents.filter(
                 ({ remoteChild }) =>
                   remoteChild?.environmentId === wake.target_environment_id &&
                   remoteChild.threadId === wake.target_thread_id,
               ),
             ),
-            Effect.orElseSucceed(() => false),
+            Effect.orElseSucceed(() => []),
           );
-          if (!tracked || !remote) return { status: "failed", reason: "untracked_remote_budget" };
+          if (tracked.length === 0 || !remote) {
+            return { status: "failed", reason: "untracked_remote_budget" };
+          }
+          // A follower owns only its current run. Until its result is recorded,
+          // a queued second run could start without anyone answering admission.
+          if (tracked.some((task) => task.result === null)) {
+            return { status: "skipped_already_working", reason: "target_working" };
+          }
         }
       }
       // After a local takeover, only a message from the delegating parent restores
