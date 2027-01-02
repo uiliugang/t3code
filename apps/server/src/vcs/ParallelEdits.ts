@@ -67,6 +67,20 @@ function canScopePathspecs(paths: readonly string[]) {
   return true;
 }
 
+function isAllModifiedWithoutRenames(tracked: string): boolean {
+  if (!tracked) return true;
+  const fields = tracked.split("\0");
+  if (fields.length < 3 || fields[fields.length - 1] !== "" || (fields.length - 1) % 2 !== 0) {
+    return false;
+  }
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    if (fields[i] !== "M" || !fields[i + 1] || fields[i + 1]!.includes("\uFFFD")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function extractTrackedPaths(tracked: string): string[] | null {
   if (!tracked) return [];
   const paths: string[] = [];
@@ -355,7 +369,31 @@ const make = Effect.gen(function* () {
         return { start: null, head };
       });
       // Shares the enclosing ParallelEdits.list span while avoiding repeated full working-tree scans.
-      const trackedChanges = Effect.fnUntraced(function* (cwd: string, head: string, base: string) {
+      const trackedChanges = Effect.fnUntraced(function* (
+        cwd: string,
+        head: string,
+        base: string,
+        scopedPaths?: readonly string[],
+      ) {
+        if (scopedPaths && canScopePathspecs(scopedPaths)) {
+          // A `--no-renames` pathspec probe matches every change on `scopedPaths` (including
+          // renames out of a path, which report as `D`). Empty or all-`M` outputs are identical
+          // to unscoped `-M`, while `D`/`A`/etc. fall through for full rename resolution.
+          const scopedResult = yield* run(cwd, [
+            "diff",
+            ...diffOptions,
+            "--no-renames",
+            "--name-status",
+            "-z",
+            base,
+            "--",
+            ...scopedPaths,
+          ]);
+          if (!scopedResult || scopedResult.exitCode !== 0) return null;
+          if (!scopedResult.stdoutTruncated && isAllModifiedWithoutRenames(scopedResult.stdout)) {
+            return scopedResult.stdout;
+          }
+        }
         const wtResult = yield* run(cwd, [
           "diff",
           ...diffOptions,
@@ -419,14 +457,17 @@ const make = Effect.gen(function* () {
         cwd: string,
         head: string,
         base: string,
-        untrackedPathspecs?: readonly string[],
+        scopedPaths?: readonly string[],
       ) {
-        const untrackedArgs =
-          untrackedPathspecs && canScopePathspecs(untrackedPathspecs)
-            ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...untrackedPathspecs]
-            : ["ls-files", "--others", "--exclude-standard", "-z"];
+        const canScope = scopedPaths !== undefined && canScopePathspecs(scopedPaths);
+        const untrackedArgs = canScope
+          ? ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scopedPaths]
+          : ["ls-files", "--others", "--exclude-standard", "-z"];
         const [tracked, newFiles] = yield* Effect.all(
-          [trackedChanges(cwd, head, base), text(cwd, untrackedArgs)],
+          [
+            trackedChanges(cwd, head, base, canScope ? scopedPaths : undefined),
+            text(cwd, untrackedArgs),
+          ],
           { concurrency: 2 },
         );
         return tracked === null || newFiles === null ? null : changes(tracked, newFiles);
