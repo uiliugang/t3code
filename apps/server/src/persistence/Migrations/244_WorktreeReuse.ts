@@ -21,6 +21,14 @@ export default Effect.gen(function* () {
       target_thread_id TEXT NOT NULL,
       source_path TEXT NOT NULL UNIQUE,
       target_path TEXT NOT NULL UNIQUE,
+      source_branch TEXT NOT NULL,
+      source_head_sha TEXT NOT NULL,
+      target_branch TEXT NOT NULL,
+      target_base_commit TEXT NOT NULL,
+      expected_common_dir TEXT NOT NULL,
+      expected_git_dir TEXT NOT NULL,
+      recovery_group_id TEXT,
+      recovery_ref TEXT,
       stage TEXT NOT NULL,
       created_at TEXT NOT NULL
     )`;

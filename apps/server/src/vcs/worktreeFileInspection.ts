@@ -313,6 +313,34 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
     return file === null ? null : `has ignored files (${file})`;
   });
 
+  // Detects any assume-unchanged (lowercase tag) or skip-worktree (`S`) index flag even when
+  // the working tree currently matches HEAD, because a same-commit branch switch keeps these flags.
+  const hasHiddenIndexFlags = Effect.fn("WorktreeFileInspection.hasHiddenIndexFlags")(function* (
+    cwd: string,
+  ) {
+    let foundFlag = false;
+    yield* git.execute({
+      operation: "WorktreeFileInspection.hiddenIndexFlags",
+      cwd,
+      args: ["-c", "core.quotePath=false", "ls-files", "-v", "--full-name"],
+      maxOutputBytes: 64 * 1024,
+      keepLineCallbacksAfterTruncation: true,
+      progress: {
+        onStdoutLine: (line) => {
+          if (foundFlag || line.startsWith("H ") || line.length < 2 || line[1] !== " ") {
+            return Effect.void;
+          }
+          const tag = line[0]!;
+          if (tag === "S" || (tag >= "a" && tag <= "z")) {
+            foundFlag = true;
+          }
+          return Effect.void;
+        },
+      },
+    });
+    return foundFlag;
+  });
+
   const hasSubmoduleFiles = (identity: WorkspaceCheckoutIdentity) =>
     hasWorktreeSubmoduleFiles({
       operation: "ManagedWorktrees.submodules",
@@ -327,6 +355,7 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
   return {
     localChangesReason,
     hiddenTrackedChange,
+    hasHiddenIndexFlags,
     hasSubmoduleFiles,
     isDisposableIgnoredEntry,
     collectGitlinks,

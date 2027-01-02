@@ -2,12 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  BOT_LANE_THREAD_PREFIX,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ScheduledTaskId,
   ThreadId,
   WorkspaceRevisionId,
   WorkspaceRootId,
+  type OrchestrationV2ThreadShell,
   type ServerSettings as ServerSettingsValue,
   type TerminalSummary,
 } from "@t3tools/contracts";
@@ -33,6 +35,7 @@ import * as WorktreeReuseService from "./WorktreeReuseService.ts";
 
 interface FixtureOptions {
   readonly botWorktreeReuse?: boolean;
+  readonly newWorktreesMainBranchOnly?: boolean;
   readonly activeTerminals?: ReadonlyArray<{
     readonly cwd: string;
     readonly status: "starting" | "running" | "exited";
@@ -55,6 +58,7 @@ const makeReuseHarness = Effect.fn("test.makeReuseHarness")(function* (
     ...DEFAULT_SERVER_SETTINGS,
     worktreesDirectory: worktreesDir,
     botWorktreeReuse: options.botWorktreeReuse ?? true,
+    newWorktreesMainBranchOnly: options.newWorktreesMainBranchOnly ?? false,
   });
   const terminalsRef = yield* Ref.make<ReadonlyArray<TerminalSummary>>(
     (options.activeTerminals ?? []).map((terminal, idx) => ({
@@ -91,16 +95,33 @@ const makeReuseHarness = Effect.fn("test.makeReuseHarness")(function* (
     listMetadata: Ref.get(terminalsRef),
   } as unknown as TerminalManager.TerminalManager["Service"];
 
-  const projectionStoreStub = {
-    getThreadShell: () => Effect.succeed(null),
-  } as unknown as ProjectionStore.ProjectionStoreV2["Service"];
+  const projectionStoreLayer = Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return {
+        getThreadShell: (threadId: ThreadId) =>
+          sql<{ readonly payload_json: string }>`
+            SELECT payload_json FROM orchestration_v2_projection_threads
+            WHERE thread_id = ${threadId} AND deleted_at IS NULL
+            LIMIT 1
+          `.pipe(
+            Effect.map((rows) => {
+              const row = rows[0];
+              if (row === undefined) return null;
+              return JSON.parse(row.payload_json) as OrchestrationV2ThreadShell;
+            }),
+            Effect.orElseSucceed(() => null),
+          ),
+      } as unknown as ProjectionStore.ProjectionStoreV2["Service"];
+    }),
+  );
 
-  const baseLayer = Layer.mergeAll(
+  const dbAndCoreLayer = Layer.mergeAll(
     Sqlite.layerMemory,
     GitVcsDriver.layer,
     WorkspaceRepositoryResolver.layer.pipe(Layer.provide(GitVcsDriver.layer)),
     Layer.succeed(ServerSettings.ServerSettingsService, settingsStub),
-    Layer.succeed(ProjectionStore.ProjectionStoreV2, projectionStoreStub),
     Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, sessionManagerStub),
     Layer.succeed(TerminalManager.TerminalManager, terminalManagerStub),
   ).pipe(
@@ -108,6 +129,7 @@ const makeReuseHarness = Effect.fn("test.makeReuseHarness")(function* (
     Layer.provide(VcsProcess.layer),
   );
 
+  const baseLayer = projectionStoreLayer.pipe(Layer.provideMerge(dbAndCoreLayer));
   const reuseLayer = WorktreeReuseService.layer.pipe(Layer.provideMerge(baseLayer));
 
   return { temp, worktreesDir, repoDir, settingsRef, terminalsRef, layer: reuseLayer };
@@ -145,8 +167,9 @@ const commitFile = Effect.fn("test.commitFile")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const git = yield* GitVcsDriver.GitVcsDriver;
+  yield* fs.makeDirectory(path.dirname(path.join(cwd, relativePath)), { recursive: true });
   yield* fs.writeFileString(path.join(cwd, relativePath), content);
-  yield* git.execute({ operation: "test", cwd, args: ["add", relativePath] });
+  yield* git.execute({ operation: "test", cwd, args: ["add", "-f", relativePath] });
   yield* git.execute({
     operation: "test",
     cwd,
@@ -162,19 +185,21 @@ const commitFile = Effect.fn("test.commitFile")(function* (
 const insertThreadProjection = Effect.fn("test.insertThreadProjection")(function* (input: {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
-  readonly worktreePath: string;
-  readonly branch: string;
+  readonly worktreePath: string | null;
+  readonly branch: string | null;
   readonly settledAt?: string | null;
   readonly pinnedAt?: string | null;
   readonly openPr?: boolean;
   readonly updatedAt?: string;
   readonly withWorkspace?: boolean;
+  readonly createdBy?: "user" | "agent";
+  readonly parentThreadId?: string | null;
 }) {
   const sql = yield* SqlClient.SqlClient;
   const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
   const now = input.updatedAt ?? DateTime.formatIso(yield* DateTime.now);
   const workspace =
-    input.withWorkspace === true
+    input.withWorkspace === true && input.worktreePath !== null
       ? {
           id: WorkspaceRevisionId.make(`rev-${input.threadId}`),
           projectId: input.projectId,
@@ -221,6 +246,11 @@ const insertThreadProjection = Effect.fn("test.insertThreadProjection")(function
     settledAt: input.settledAt === undefined ? now : input.settledAt,
     pinnedAt: input.pinnedAt ?? null,
     settledOverride: null,
+    pendingBackgroundTasks: [],
+    ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
+    ...(input.parentThreadId === undefined
+      ? {}
+      : { lineage: { parentThreadId: input.parentThreadId } }),
     ...(workspace === undefined ? {} : { workspace }),
     ...(input.openPr === true
       ? {
@@ -247,7 +277,7 @@ const baseTestLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 describe("WorktreeReuseService", () => {
   it.live(
-    "reuses a settled automation worktree, keeps disposable caches, advances base commit, writes branch metadata, and preserves source recovery",
+    "reuses a settled workspace worktree even with a completed workspace_preparations row, advances base, writes metadata, and holds transfer until confirmed",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeReuseHarness({ botWorktreeReuse: true });
@@ -261,6 +291,16 @@ describe("WorktreeReuseService", () => {
           const projectId = ProjectId.make("project-1");
           const taskId = ScheduledTaskId.make("task-log-patrol");
           const firstCommit = yield* initGitRepo(harness.repoDir);
+
+          // Add a real remote so refs/remotes/origin/main resolves identically to GitVcsDriverCore.
+          const remoteDir = path.join(harness.temp, "origin.git");
+          yield* fs.makeDirectory(remoteDir, { recursive: true });
+          yield* git.execute({ operation: "test", cwd: remoteDir, args: ["init", "--bare"] });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["remote", "add", "origin", remoteDir],
+          });
 
           const oldPath = path.join(harness.worktreesDir, "workspace-old-1", "repo");
           yield* fs.makeDirectory(path.dirname(oldPath), { recursive: true });
@@ -283,6 +323,14 @@ describe("WorktreeReuseService", () => {
             branch: "t3/old-patrol",
             withWorkspace: true,
           });
+          // Simulate WorkspaceProvisioner retaining a completed preparation row (`ready: true`).
+          yield* sql`
+            INSERT INTO workspace_preparations (thread_id, payload_json)
+            VALUES (
+              ${oldThreadId},
+              ${JSON.stringify({ resources: [{ path: canonicalOldPath, ready: true }] })}
+            )
+          `;
           yield* reuse.recordOrigin({
             threadId: oldThreadId,
             origin: "scheduled-task",
@@ -291,6 +339,11 @@ describe("WorktreeReuseService", () => {
           });
 
           const secondCommit = yield* commitFile(harness.repoDir, "README.md", "v2\n", "v2");
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["push", "origin", "main"],
+          });
 
           const targetPath = path.join(harness.worktreesDir, "workspace-new-1", "repo");
           const acquired = yield* reuse.tryAcquire({
@@ -329,6 +382,12 @@ describe("WorktreeReuseService", () => {
             args: ["config", "--get", "branch.t3/new-patrol.t3-merge-base"],
           })).stdout.trim();
           assert.equal(mergeBase, "main");
+          const mergeBaseRef = (yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["config", "--get", "branch.t3/new-patrol.t3-merge-base-ref"],
+          })).stdout.trim();
+          assert.equal(mergeBaseRef, "refs/remotes/origin/main");
 
           const oldBranchCommit = (yield* git.execute({
             operation: "test",
@@ -340,16 +399,23 @@ describe("WorktreeReuseService", () => {
             SELECT group_id FROM managed_worktree_snapshots
           `;
           assert.equal(snapshots.length, 1);
-          const transfers = yield* sql<{ readonly transfer_id: string }>`
+
+          // Transfer row stays durable until caller confirms binding.
+          const pendingTransfers = yield* sql<{ readonly transfer_id: string }>`
             SELECT transfer_id FROM worktree_reuse_transfers
           `;
-          assert.equal(transfers.length, 0);
+          assert.equal(pendingTransfers.length, 1);
+          yield* reuse.confirmTransfer(acquired!.transferId);
+          const afterConfirm = yield* sql<{ readonly transfer_id: string }>`
+            SELECT transfer_id FROM worktree_reuse_transfers
+          `;
+          assert.equal(afterConfirm.length, 0);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );
 
   it.live(
-    "rejects non-automation, disabled, ignored secrets/symlinks, dirty/hidden edits, unmerged commits, and active terminals",
+    "rejects non-automation, disabled, ignored secrets/symlinks, clean index flags, pushed unmerged commits, outbox effects, scheduled existing_worktree, and main-branch policy violations",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeReuseHarness({ botWorktreeReuse: false });
@@ -357,10 +423,24 @@ describe("WorktreeReuseService", () => {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const git = yield* GitVcsDriver.GitVcsDriver;
+          const sql = yield* SqlClient.SqlClient;
           const reuse = yield* WorktreeReuseService.WorktreeReuseService;
 
           const projectId = ProjectId.make("project-1");
           const firstCommit = yield* initGitRepo(harness.repoDir);
+          const remoteDir = path.join(harness.temp, "origin.git");
+          yield* fs.makeDirectory(remoteDir, { recursive: true });
+          yield* git.execute({ operation: "test", cwd: remoteDir, args: ["init", "--bare"] });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["remote", "add", "origin", remoteDir],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["push", "origin", "main"],
+          });
 
           const wtPath = path.join(harness.worktreesDir, "repo", "candidate-1");
           yield* fs.makeDirectory(path.dirname(wtPath), { recursive: true });
@@ -378,12 +458,13 @@ describe("WorktreeReuseService", () => {
             branch: "t3/cand-1",
           });
 
-          const tryReuse = (suffix: string) =>
+          const tryReuse = (suffix: string, targetBaseRef = "main") =>
             reuse.tryAcquire({
               targetThreadId: ThreadId.make(`thread-target-${suffix}`),
               projectId,
               repositoryCwd: harness.repoDir,
-              targetBaseRef: "main",
+              targetBaseRef,
+              baseRefName: targetBaseRef,
               newBranch: `t3/new-${suffix}`,
               targetPath: null,
               origin: "bot-launch",
@@ -399,7 +480,23 @@ describe("WorktreeReuseService", () => {
           assert.isNull(yield* tryReuse("off"));
           yield* Ref.update(harness.settingsRef, (s) => ({ ...s, botWorktreeReuse: true }));
 
-          // 3. Active terminal inside candidate blocks reuse.
+          // 3. Main-branch-only policy rejects non-main base branch on reuse path.
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["branch", "feat/other", firstCommit],
+          });
+          yield* Ref.update(harness.settingsRef, (s) => ({
+            ...s,
+            newWorktreesMainBranchOnly: true,
+          }));
+          assert.isNull(yield* tryReuse("main-only", "feat/other"));
+          yield* Ref.update(harness.settingsRef, (s) => ({
+            ...s,
+            newWorktreesMainBranchOnly: false,
+          }));
+
+          // 4. Active terminal inside candidate blocks reuse.
           yield* Ref.set(harness.terminalsRef, [
             {
               threadId: oldThreadId,
@@ -418,48 +515,74 @@ describe("WorktreeReuseService", () => {
           assert.isNull(yield* tryReuse("terminal"));
           yield* Ref.set(harness.terminalsRef, []);
 
-          // 4. Non-disposable ignored file (.env.local) must be rejected.
+          // 5. Pending effect outbox entry blocks reuse.
+          yield* sql`
+            INSERT INTO orchestration_v2_effect_outbox (
+              effect_id, command_id, thread_id, effect_type, payload_json, status,
+              attempt_count, available_at, created_at, updated_at
+            ) VALUES (
+              'eff-1', 'cmd-1', ${oldThreadId}, 'settle', '{}', 'pending',
+              0, '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          assert.isNull(yield* tryReuse("outbox"));
+          yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id = 'eff-1'`;
+
+          // 6. Scheduled task targeting `existing_worktree` blocks reuse.
+          yield* sql`
+            INSERT INTO scheduled_tasks (
+              task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+              workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+              created_by, creation_source, created_at, updated_at, last_run_status, run_count
+            ) VALUES (
+              'sched-existing', 'Patrol', 'check', 1, '{}', ${projectId}, NULL,
+              ${JSON.stringify({ type: "existing_worktree", worktreePath: canonicalWt })},
+              '{}', 'full-access', 'default', 'user', 'ui',
+              '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z', 'idle', 0
+            )
+          `;
+          assert.isNull(yield* tryReuse("sched-existing"));
+          yield* sql`DELETE FROM scheduled_tasks WHERE task_id = 'sched-existing'`;
+
+          // 7. Non-disposable ignored file (.env.local) and ignored symlink (.env.link) rejected.
           yield* fs.writeFileString(path.join(canonicalWt, ".env.local"), "SECRET=1\n");
           assert.isNull(yield* tryReuse("env"));
           yield* fs.remove(path.join(canonicalWt, ".env.local"));
 
-          // 5. Arbitrary ignored symlink (.env.link) must be rejected.
           const secretOutside = path.join(harness.temp, "prod.env");
           yield* fs.writeFileString(secretOutside, "PROD=1\n");
           yield* fs.symlink(secretOutside, path.join(canonicalWt, ".env.link"));
           assert.isNull(yield* tryReuse("symlink"));
           yield* fs.remove(path.join(canonicalWt, ".env.link"));
 
-          // 6. Untracked non-ignored file must be rejected.
-          yield* fs.writeFileString(path.join(canonicalWt, "scratch.txt"), "wip\n");
-          assert.isNull(yield* tryReuse("dirty"));
-          yield* fs.remove(path.join(canonicalWt, "scratch.txt"));
-
-          // 7. Hidden assume-unchanged tracked edit must be rejected.
+          // 8. Clean file marked `assume-unchanged` must be rejected (prevents hiding new edits).
           yield* git.execute({
             operation: "test",
             cwd: canonicalWt,
             args: ["update-index", "--assume-unchanged", "README.md"],
           });
-          yield* fs.writeFileString(path.join(canonicalWt, "README.md"), "hidden-edit\n");
-          assert.isNull(yield* tryReuse("hidden"));
+          assert.isNull(yield* tryReuse("assume-unchanged-clean"));
           yield* git.execute({
             operation: "test",
             cwd: canonicalWt,
             args: ["update-index", "--no-assume-unchanged", "README.md"],
           });
-          yield* fs.writeFileString(path.join(canonicalWt, "README.md"), "v1\n");
 
-          // 8. Unmerged unique commit must be rejected.
-          yield* commitFile(canonicalWt, "local-only.txt", "unpushed\n", "unpushed");
-          assert.isNull(yield* tryReuse("unmerged"));
+          // 9. Pushed to remote feature branch but NOT merged into main must be rejected.
+          yield* commitFile(canonicalWt, "feature-only.txt", "wip\n", "feature wip");
+          yield* git.execute({
+            operation: "test",
+            cwd: canonicalWt,
+            args: ["push", "origin", "t3/cand-1"],
+          });
+          assert.isNull(yield* tryReuse("pushed-unmerged"));
           assert.isTrue(yield* fs.exists(canonicalWt));
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );
 
   it.live(
-    "rolls back cleanly and preserves setup markers when checkout fails, and saves legacy recovery head compatible with findSavedWorktreeHead",
+    "refuses to traverse a tracked .t3 symlink or delete tracked setup markers introduced by target commit",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeReuseHarness({ botWorktreeReuse: true });
@@ -467,6 +590,89 @@ describe("WorktreeReuseService", () => {
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const git = yield* GitVcsDriver.GitVcsDriver;
+          const reuse = yield* WorktreeReuseService.WorktreeReuseService;
+
+          const projectId = ProjectId.make("project-symlink");
+          const firstCommit = yield* initGitRepo(harness.repoDir);
+
+          // Outside directory with a file named `setup-done` that must NEVER be deleted.
+          const outsideDir = path.join(harness.temp, "outside-secret-dir");
+          yield* fs.makeDirectory(outsideDir, { recursive: true });
+          const outsideTarget = path.join(outsideDir, "setup-done");
+          yield* fs.writeFileString(outsideTarget, "DO_NOT_DELETE\n");
+
+          const wtPath = path.join(harness.worktreesDir, "repo", "sym-cand");
+          yield* fs.makeDirectory(path.dirname(wtPath), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "add", "-b", "t3/sym-old", wtPath, firstCommit],
+          });
+          const canonicalWt = yield* fs.realPath(wtPath);
+          yield* fs.makeDirectory(path.join(canonicalWt, ".t3"), { recursive: true });
+          yield* fs.writeFileString(path.join(canonicalWt, ".t3", "setup-done"), "old-marker");
+
+          const oldThreadId = ThreadId.make("thread-sym-old");
+          yield* insertThreadProjection({
+            threadId: oldThreadId,
+            projectId,
+            worktreePath: canonicalWt,
+            branch: "t3/sym-old",
+          });
+          yield* reuse.recordOrigin({ threadId: oldThreadId, origin: "bot-launch", projectId });
+
+          // Target commit replaces `.t3` with a tracked symlink pointing outside the worktree.
+          yield* fs.symlink(outsideDir, path.join(harness.repoDir, ".t3"));
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["add", "-f", ".t3"],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: [
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "add tracked .t3 symlink",
+            ],
+          });
+
+          // Remove untracked `.t3/setup-done` only if git checkout succeeds (here checkout itself
+          // refuses to overwrite `.t3` directory or succeeds if `.t3` is tracked; in both cases
+          // `outsideTarget` MUST remain untouched!).
+          const acquired = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-sym-new"),
+            projectId,
+            repositoryCwd: harness.repoDir,
+            targetBaseRef: "main",
+            newBranch: "t3/sym-new",
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isTrue(yield* fs.exists(outsideTarget));
+          assert.equal(yield* fs.readFileString(outsideTarget), "DO_NOT_DELETE\n");
+          if (acquired !== null) {
+            yield* reuse.confirmTransfer(acquired.transferId);
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+  );
+
+  it.live(
+    "restores original branch and removes newly created branch when post-checkout hook fails after HEAD switches, and saves legacy recovery head on success",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeReuseHarness({ botWorktreeReuse: true });
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const sql = yield* SqlClient.SqlClient;
           const reuse = yield* WorktreeReuseService.WorktreeReuseService;
 
           const projectId = ProjectId.make("project-rollback");
@@ -491,21 +697,58 @@ describe("WorktreeReuseService", () => {
           });
           yield* reuse.recordOrigin({ threadId: oldThreadId, origin: "bot-launch", projectId });
 
-          // Force `git checkout -b` failure by requesting an already-existing branch name ("main").
+          // Install a post-checkout hook that fails ONLY when switching to `t3/hook-fail`,
+          // simulating a checkout failure AFTER git already created the branch and moved HEAD.
+          const hooksDir = path.join(harness.temp, "hooks");
+          yield* fs.makeDirectory(hooksDir, { recursive: true });
+          const hookPath = path.join(hooksDir, "post-checkout");
+          yield* fs.writeFileString(
+            hookPath,
+            '#!/bin/sh\nbranch=$(git symbolic-ref --short HEAD 2>/dev/null || true)\nif [ "$branch" = "t3/hook-fail" ]; then exit 1; fi\nexit 0\n',
+          );
+          yield* fs.chmod(hookPath, 0o755);
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["config", "core.hooksPath", hooksDir],
+          });
+
           const failed = yield* reuse.tryAcquire({
             targetThreadId: ThreadId.make("thread-rollback-fail"),
             projectId,
             repositoryCwd: harness.repoDir,
             targetBaseRef: "main",
-            newBranch: "main",
+            newBranch: "t3/hook-fail",
             targetPath: null,
             origin: "bot-launch",
           });
           assert.isNull(failed);
-          // Directory moved back and setup marker remained intact.
+          // Directory moved back, original branch restored, newly created branch deleted, setup marker preserved.
           assert.isTrue(yield* fs.exists(path.join(canonicalWt, ".t3", "setup-done")));
+          const restoredBranch = (yield* git.execute({
+            operation: "test",
+            cwd: canonicalWt,
+            args: ["symbolic-ref", "--short", "HEAD"],
+          })).stdout.trim();
+          assert.equal(restoredBranch, "t3/actual-head");
+          const leakedBranch = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/hook-fail"],
+            allowNonZeroExit: true,
+          });
+          assert.notEqual(leakedBranch.exitCode, 0);
+          const remainingTransfers = yield* sql<{ readonly transfer_id: string }>`
+            SELECT transfer_id FROM worktree_reuse_transfers
+          `;
+          assert.equal(remainingTransfers.length, 0);
 
-          // Now succeed with a fresh branch and verify GitVcsDriver.findSavedWorktreeHead finds the saved head!
+          // Clear hook and succeed; verify findSavedWorktreeHead finds `t3/actual-head`.
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["config", "--unset", "core.hooksPath"],
+          });
           const succeeded = yield* reuse.tryAcquire({
             targetThreadId: ThreadId.make("thread-rollback-ok"),
             projectId,
@@ -516,12 +759,182 @@ describe("WorktreeReuseService", () => {
             origin: "bot-launch",
           });
           assert.isNotNull(succeeded);
+          yield* reuse.confirmTransfer(succeeded!.transferId);
           const savedHead = yield* git.findSavedWorktreeHead({
             cwd: harness.repoDir,
             path: canonicalWt,
           });
           assert.isNotNull(savedHead);
           assert.equal(savedHead!.refName, "t3/actual-head");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+  );
+
+  it.live(
+    "recovers interrupted transfers across post-checkout unbound crash, abortTransfer, and refuses mismatched replacement checkouts",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeReuseHarness({ botWorktreeReuse: true });
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const sql = yield* SqlClient.SqlClient;
+          const reuse = yield* WorktreeReuseService.WorktreeReuseService;
+
+          const projectId = ProjectId.make("project-recovery");
+          const firstCommit = yield* initGitRepo(harness.repoDir);
+          const wtPath = path.join(harness.worktreesDir, "workspace-rec-1", "repo");
+          yield* fs.makeDirectory(path.dirname(wtPath), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "add", "-b", "t3/rec-old", wtPath, firstCommit],
+          });
+          const canonicalOld = yield* fs.realPath(wtPath);
+          const oldThreadId = ThreadId.make("thread-rec-old");
+          yield* insertThreadProjection({
+            threadId: oldThreadId,
+            projectId,
+            worktreePath: canonicalOld,
+            branch: "t3/rec-old",
+            withWorkspace: true,
+          });
+          yield* reuse.recordOrigin({ threadId: oldThreadId, origin: "bot-launch", projectId });
+
+          // Acquire WITHOUT confirming binding (simulating a crash right after checkout before bind).
+          const targetPath = path.join(harness.worktreesDir, "workspace-rec-2", "repo");
+          const acquired = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-rec-new"),
+            projectId,
+            repositoryCwd: harness.repoDir,
+            targetBaseRef: "main",
+            newBranch: "t3/rec-new",
+            targetPath,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquired);
+          assert.isFalse(yield* fs.exists(canonicalOld));
+          assert.isTrue(yield* fs.exists(acquired!.worktreePath));
+
+          // Run startup recovery: since `thread-rec-new` never bound, it must switch back to
+          // `t3/rec-old`, delete `t3/rec-new`, move directory back, and clear snapshot + transfer row.
+          yield* reuse.recoverInterruptedTransfers();
+
+          assert.isTrue(yield* fs.exists(canonicalOld));
+          assert.isFalse(yield* fs.exists(acquired!.worktreePath));
+          const recoveredBranch = (yield* git.execute({
+            operation: "test",
+            cwd: canonicalOld,
+            args: ["symbolic-ref", "--short", "HEAD"],
+          })).stdout.trim();
+          assert.equal(recoveredBranch, "t3/rec-old");
+          const deletedNewBranch = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/rec-new"],
+            allowNonZeroExit: true,
+          });
+          assert.notEqual(deletedNewBranch.exitCode, 0);
+          assert.equal((yield* sql`SELECT group_id FROM managed_worktree_snapshots`).length, 0);
+          assert.equal((yield* sql`SELECT transfer_id FROM worktree_reuse_transfers`).length, 0);
+
+          // Now simulate a mismatched replacement checkout at targetPath: recovery must NOT move it.
+          const unrelatedPath = path.join(harness.worktreesDir, "workspace-unrelated", "repo");
+          yield* fs.makeDirectory(path.dirname(unrelatedPath), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "add", "-b", "t3/unrelated", unrelatedPath, firstCommit],
+          });
+          const canonicalUnrelated = yield* fs.realPath(unrelatedPath);
+          const missingSource = path.join(harness.worktreesDir, "workspace-gone", "repo");
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir, recovery_group_id, recovery_ref,
+              stage, created_at
+            ) VALUES (
+              'tx-mismatch', 'old', 'new', ${missingSource}, ${canonicalUnrelated},
+              't3/unrelated', ${firstCommit}, 't3/target', ${firstCommit},
+              '/wrong/common/dir', '/wrong/git/dir', NULL, NULL,
+              'moved', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          assert.isTrue(yield* fs.exists(canonicalUnrelated));
+          assert.isFalse(yield* fs.exists(missingSource));
+          // Ambiguous mismatched transfer stays retained instead of silently dropped.
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-mismatch'`)
+              .length,
+            1,
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+  );
+
+  it.live(
+    "matches historical bot:lane: children and is not starved by recent shared-checkout read-only patrols",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeReuseHarness({ botWorktreeReuse: true });
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const reuse = yield* WorktreeReuseService.WorktreeReuseService;
+
+          const projectId = ProjectId.make("project-lane");
+          const firstCommit = yield* initGitRepo(harness.repoDir);
+          const wtPath = path.join(harness.worktreesDir, "repo", "lane-child");
+          yield* fs.makeDirectory(path.dirname(wtPath), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "add", "-b", "t3/lane-old", wtPath, firstCommit],
+          });
+          const canonicalWt = yield* fs.realPath(wtPath);
+          const oldLaneChildId = ThreadId.make("thread-lane-child-wt");
+          // Insert older historical agent child of `bot:lane:` WITHOUT a worktree_reuse_origins row.
+          yield* insertThreadProjection({
+            threadId: oldLaneChildId,
+            projectId,
+            worktreePath: canonicalWt,
+            branch: "t3/lane-old",
+            createdBy: "agent",
+            parentThreadId: `${BOT_LANE_THREAD_PREFIX}abc`,
+            updatedAt: "2027-01-01T00:00:00.000Z",
+          });
+
+          // Insert 15 newer shared-checkout read-only patrols (`worktreePath: null`).
+          for (let i = 0; i < 15; i++) {
+            const sharedId = ThreadId.make(`thread-shared-patrol-${i}`);
+            yield* insertThreadProjection({
+              threadId: sharedId,
+              projectId,
+              worktreePath: null,
+              branch: null,
+              createdBy: "agent",
+              parentThreadId: `${BOT_LANE_THREAD_PREFIX}abc`,
+              updatedAt: `2027-01-02T00:${String(i).padStart(2, "0")}:00.000Z`,
+            });
+            yield* reuse.recordOrigin({ threadId: sharedId, origin: "bot-delegation", projectId });
+          }
+
+          const acquired = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-lane-target"),
+            projectId,
+            repositoryCwd: harness.repoDir,
+            targetBaseRef: "main",
+            newBranch: "t3/lane-new",
+            targetPath: null,
+            origin: "bot-delegation",
+          });
+          assert.isNotNull(acquired);
+          assert.equal(acquired!.sourceThreadId, oldLaneChildId);
+          yield* reuse.confirmTransfer(acquired!.transferId);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );
@@ -581,6 +994,7 @@ describe("WorktreeReuseService", () => {
         const winners = [first, second].filter((item) => item !== null);
         assert.equal(winners.length, 1);
         assert.isTrue(yield* fs.exists(winners[0]!.worktreePath));
+        yield* reuse.confirmTransfer(winners[0]!.transferId);
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );

@@ -139,6 +139,8 @@ export class WorkspaceProvisioner extends Context.Service<
         readonly workspace: ThreadWorkspaceRevision;
         readonly completion: Effect.Effect<void, WorkspacePreparationError>;
         readonly cancel: Effect.Effect<void>;
+        readonly confirmWorktreeReuse?: Effect.Effect<void>;
+        readonly abortWorktreeReuse?: Effect.Effect<void>;
       },
       WorkspacePreparationError | GitCommandError
     >;
@@ -241,9 +243,25 @@ export const layer = Layer.effect(
       prepare: Effect.fn("WorkspaceProvisioner.prepare")(
         function* (input) {
           const terminalIds: string[] = [];
+          let activeReusedTransferId: string | null = null;
+          let persistedReusedResource = false;
           return yield* withWorkspaceLease(
             `prepare:${input.threadId}`,
             Effect.gen(function* () {
+              if (
+                input.strategy.type === "worktree" &&
+                input.worktreeReuseOrigin !== undefined &&
+                Option.isSome(worktreeReuse)
+              ) {
+                yield* worktreeReuse.value.recordOrigin({
+                  threadId: input.threadId,
+                  origin: input.worktreeReuseOrigin,
+                  projectId: input.projectId,
+                  ...(input.scheduledTaskId === undefined
+                    ? {}
+                    : { scheduledTaskId: input.scheduledTaskId }),
+                });
+              }
               const rows = yield* sql<{
                 payload_json: string;
               }>`SELECT payload_json FROM workspace_preparations WHERE thread_id = ${input.threadId}`;
@@ -254,6 +272,13 @@ export const layer = Layer.effect(
                 settings === null
                   ? null
                   : resolveProjectSettings(settings, input.projectId).settings;
+              const willAttemptWorktreeReuse =
+                input.strategy.type === "worktree" &&
+                input.carryChanges !== true &&
+                input.worktreeReuseOrigin !== undefined &&
+                Option.isSome(worktreeReuse) &&
+                settings?.botWorktreeReuse === true &&
+                input.config.roots.filter((root) => root.defaultSelected).length === 1;
               const strictBase =
                 !input.mainBranchBaseline &&
                 projectSettings !== null &&
@@ -525,7 +550,7 @@ export const layer = Layer.effect(
                       projectSettings?.newWorktreesStartFromOrigin ??
                       true)
                   ) {
-                    if (settings?.fastWorktreeCheckout === true) {
+                    if (settings?.fastWorktreeCheckout === true && !willAttemptWorktreeReuse) {
                       preparedCheckouts.set(
                         root.id,
                         yield* git
@@ -783,6 +808,11 @@ export const layer = Layer.effect(
                           targetBaseRef: item.baseCommit,
                           baseRefName: item.baseRef,
                           newBranch: item.branch!,
+                          ...(state.generatedBranchName === undefined
+                            ? {}
+                            : { generatedBranchName: state.generatedBranchName }),
+                          ...(input.childWorktree ? { childWorktree: true } : {}),
+                          ...(input.mainBranchBaseline ? { inheritedSourceBase: true } : {}),
                           targetPath: item.path,
                           origin: input.worktreeReuseOrigin!,
                           ...(input.scheduledTaskId === undefined
@@ -792,6 +822,7 @@ export const layer = Layer.effect(
                       : null;
                     if (reused !== null) {
                       reusedIdleWorktree = true;
+                      activeReusedTransferId = reused.transferId;
                       createdThisPass = true;
                       item = yield* update(index, { branch: reused.branch });
                     } else {
@@ -960,6 +991,9 @@ export const layer = Layer.effect(
                       ownership: "managed",
                     },
                   });
+                  if (activeReusedTransferId !== null) {
+                    persistedReusedResource = true;
+                  }
                 }
                 yield* resolver.verify(item.resource!.identity);
               }
@@ -972,20 +1006,6 @@ export const layer = Layer.effect(
                   ? WorktreeReuseService.WORKTREE_REUSED_CHECKOUT_DETAIL
                   : undefined,
               );
-              if (
-                input.strategy.type === "worktree" &&
-                input.worktreeReuseOrigin !== undefined &&
-                Option.isSome(worktreeReuse)
-              ) {
-                yield* worktreeReuse.value.recordOrigin({
-                  threadId: input.threadId,
-                  origin: input.worktreeReuseOrigin,
-                  projectId: input.projectId,
-                  ...(input.scheduledTaskId === undefined
-                    ? {}
-                    : { scheduledTaskId: input.scheduledTaskId }),
-                });
-              }
               let initializedSubmodules = false;
               for (let index = 0; index < state.resources.length; index++) {
                 let item = state.resources[index]!;
@@ -1211,9 +1231,18 @@ export const layer = Layer.effect(
                     .pipe(Effect.ignore),
                 { discard: true },
               );
+              const transferIdToFinalize = activeReusedTransferId;
               return {
                 workspace,
                 cancel,
+                confirmWorktreeReuse:
+                  transferIdToFinalize !== null && Option.isSome(worktreeReuse)
+                    ? worktreeReuse.value.confirmTransfer(transferIdToFinalize)
+                    : Effect.void,
+                abortWorktreeReuse:
+                  transferIdToFinalize !== null && Option.isSome(worktreeReuse)
+                    ? worktreeReuse.value.abortTransfer(transferIdToFinalize)
+                    : Effect.void,
                 completion: Effect.gen(function* () {
                   let failure: WorkspacePreparationError | undefined;
                   yield* Effect.forEach(
@@ -1240,18 +1269,28 @@ export const layer = Layer.effect(
             }),
           ).pipe(
             Effect.onError((cause) =>
-              Effect.forEach(
-                terminalIds,
-                (terminalId) =>
-                  terminals
-                    .close({
-                      threadId: input.threadId,
-                      terminalId,
-                      deleteHistory: Cause.hasInterruptsOnly(cause),
-                    })
-                    .pipe(Effect.ignore),
-                { discard: true },
-              ),
+              Effect.gen(function* () {
+                if (activeReusedTransferId !== null && Option.isSome(worktreeReuse)) {
+                  if (Cause.hasInterruptsOnly(cause) || !persistedReusedResource) {
+                    yield* worktreeReuse.value.abortTransfer(activeReusedTransferId);
+                  } else {
+                    yield* worktreeReuse.value.confirmTransfer(activeReusedTransferId);
+                  }
+                  activeReusedTransferId = null;
+                }
+                yield* Effect.forEach(
+                  terminalIds,
+                  (terminalId) =>
+                    terminals
+                      .close({
+                        threadId: input.threadId,
+                        terminalId,
+                        deleteHistory: Cause.hasInterruptsOnly(cause),
+                      })
+                      .pipe(Effect.ignore),
+                  { discard: true },
+                );
+              }),
             ),
           );
         },

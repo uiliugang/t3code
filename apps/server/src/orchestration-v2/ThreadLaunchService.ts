@@ -1096,6 +1096,7 @@ const make = Effect.gen(function* () {
             ),
           );
         let naming: Fiber.Fiber<unknown> | null = null;
+        let workspaceBound = false;
         yield* Effect.gen(function* () {
           yield* threads
             .dispatch({
@@ -1107,6 +1108,8 @@ const make = Effect.gen(function* () {
               workspace: prepared.workspace,
             })
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
+          workspaceBound = true;
+          yield* prepared.confirmWorktreeReuse ?? Effect.void;
           if (branchName !== null) {
             naming = yield* Fiber.join(branchName).pipe(
               Effect.matchEffect({
@@ -1194,6 +1197,7 @@ const make = Effect.gen(function* () {
         }).pipe(
           Effect.onInterrupt(() =>
             Effect.gen(function* () {
+              if (!workspaceBound) yield* prepared.abortWorktreeReuse ?? Effect.void;
               if (naming !== null) yield* Fiber.interrupt(naming);
               if (branchName !== null) yield* Fiber.interrupt(branchName);
               if (!workspaceReleased) yield* prepared.cancel;
@@ -1201,6 +1205,7 @@ const make = Effect.gen(function* () {
           ),
           Effect.onError((cause) =>
             Effect.gen(function* () {
+              if (!workspaceBound) yield* prepared.abortWorktreeReuse ?? Effect.void;
               if (naming !== null) yield* Fiber.interrupt(naming);
               if (branchName !== null) yield* Fiber.interrupt(branchName);
               yield* skipRunningNaming;
@@ -1227,6 +1232,7 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
+    let reusedTransferId: string | null = null;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let workspaceReleased = false;
@@ -1435,11 +1441,30 @@ const make = Effect.gen(function* () {
             : null;
         const shouldFetch = remote !== null;
         yield* setupTracker.stageStatus(threadId, "fetch", shouldFetch ? "running" : "skipped");
+        if (input.worktreeReuseOrigin !== undefined && Option.isSome(worktreeReuse)) {
+          yield* worktreeReuse.value.recordOrigin({
+            threadId,
+            origin: input.worktreeReuseOrigin,
+            projectId: input.projectId,
+            ...(input.initialMessage?.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+          });
+        }
+        const willAttemptWorktreeReuse =
+          taskPlan === null &&
+          !pins &&
+          !carryChanges &&
+          input.verificationRun === undefined &&
+          projectIsRepository &&
+          input.worktreeReuseOrigin !== undefined &&
+          Option.isSome(worktreeReuse) &&
+          settings.botWorktreeReuse === true;
         let fetchedBase = false;
         // Closed once the worktree exists: the setup script this waits for can run for minutes.
         const checkoutScope = yield* Scope.fork(yield* Effect.scope);
         const preparedCheckout =
-          remote !== null && taskPlan === null
+          remote !== null && taskPlan === null && !willAttemptWorktreeReuse
             ? yield* git
                 .prepareWorktreeCheckout(project.workspaceRoot, requestedBaseRef)
                 .pipe(Scope.provide(checkoutScope))
@@ -1595,6 +1620,10 @@ const make = Effect.gen(function* () {
                 targetBaseRef: startRef,
                 baseRefName,
                 newBranch: branch!,
+                ...(childWorktree ? { childWorktree: true } : {}),
+                ...(mainBranchBaseline || (missingCarrySource && inheritedSourceBase)
+                  ? { inheritedSourceBase: true }
+                  : {}),
                 targetPath: null,
                 origin: input.worktreeReuseOrigin,
                 ...(input.initialMessage?.scheduledTaskId === undefined
@@ -1604,6 +1633,7 @@ const make = Effect.gen(function* () {
             : null;
         if (reusedAcquisition !== null) {
           reusedIdleWorktree = true;
+          reusedTransferId = reusedAcquisition.transferId;
           createdWorktreePath = reusedAcquisition.worktreePath;
           createdBranch = reusedAcquisition.branch;
         }
@@ -1715,16 +1745,6 @@ const make = Effect.gen(function* () {
               reusedIdleWorktree ? WorktreeReuseService.WORKTREE_REUSED_CHECKOUT_DETAIL : undefined,
             )
           : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
-        if (input.worktreeReuseOrigin !== undefined && Option.isSome(worktreeReuse)) {
-          yield* worktreeReuse.value.recordOrigin({
-            threadId,
-            origin: input.worktreeReuseOrigin,
-            projectId: input.projectId,
-            ...(input.initialMessage?.scheduledTaskId === undefined
-              ? {}
-              : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
-          });
-        }
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
@@ -1747,8 +1767,13 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.mapError(mapError(input, "update-thread", threadId)),
             Effect.tap(() =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 workspaceRecorded = true;
+                if (reusedTransferId !== null && Option.isSome(worktreeReuse)) {
+                  const id = reusedTransferId;
+                  reusedTransferId = null;
+                  yield* worktreeReuse.value.confirmTransfer(id);
+                }
               }),
             ),
             Effect.uninterruptible,
@@ -1958,6 +1983,12 @@ const make = Effect.gen(function* () {
           ) {
             if (branchRename !== null) yield* Fiber.interrupt(branchRename);
             yield* stopBranchName;
+            if (!workspaceRecorded && reusedTransferId !== null && Option.isSome(worktreeReuse)) {
+              const id = reusedTransferId;
+              reusedTransferId = null;
+              yield* worktreeReuse.value.abortTransfer(id);
+              return;
+            }
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
             const removedTaskFolder = createdTaskFolder;
