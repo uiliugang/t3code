@@ -566,9 +566,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       });
     const mapRpcError = (error: Parameters<typeof mapSessionRpcError>[0]) =>
       mapSessionRpcError(error, via, socketFailure);
-    // Noise sockets do not negotiate `?ackWindow=<n>`, so their server runs 1-for-1 Acks.
+    // Noise negotiates wsAckWindow in its handshake reply; older servers omit it and stay 1-for-1.
     const resolveSessionAckWindow = (advertised: number | undefined) =>
-      connection.transport === "noise" ? 1 : resolveAckWindow(advertised);
+      connection.transport === "noise"
+        ? resolveAckWindow(approved?.wsAckWindow)
+        : resolveAckWindow(advertised);
     let effectiveAckWindow = resolveSessionAckWindow(
       connection.descriptor?.capabilities.wsAckWindow,
     );

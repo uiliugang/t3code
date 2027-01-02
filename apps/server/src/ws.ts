@@ -420,6 +420,7 @@ import {
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
+import { AllowNoiseFrameCompression } from "@t3tools/shared/noiseRpcSocket";
 import {
   parseSocketAckWindow,
   SOCKET_ACK_WINDOW_QUERY_PARAM,
@@ -6198,19 +6199,75 @@ export const layer = Layer.unwrap(
           ),
         ),
       );
+    // Only non-credential read/sync responses deflate over Noise; serverNoiseHttp keeps its own diff-only policy.
+    const NOISE_COMPRESSIBLE_RPC_METHODS: ReadonlySet<string> = new Set([
+      WS_METHODS.subscribeServerConfig,
+      ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+      ORCHESTRATION_V2_WS_METHODS.subscribeThread,
+      ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage,
+      ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+      ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
+      WS_METHODS.pullRequestsList,
+      WS_METHODS.workItemsSubscribe,
+    ]);
+
+    function withNoiseResponseCompression(
+      protocol: RpcServer.Protocol["Service"],
+    ): RpcServer.Protocol["Service"] {
+      const compressibleRequests = new Set<string>();
+      return {
+        ...protocol,
+        run: (write) =>
+          protocol.run((clientId, message) => {
+            if (message._tag === "Request") {
+              const id = message.id;
+              if (typeof id === "string" || typeof id === "number") {
+                const key = String(id);
+                const isNotification =
+                  "isNotification" in message && message.isNotification === true;
+                if (!isNotification && NOISE_COMPRESSIBLE_RPC_METHODS.has(message.tag)) {
+                  compressibleRequests.add(key);
+                } else {
+                  compressibleRequests.delete(key);
+                }
+              }
+            } else if (message._tag === "Interrupt") {
+              compressibleRequests.delete(String(message.requestId));
+            }
+            return write(clientId, message);
+          }),
+        send: (clientId, response, transferables) => {
+          const requestId =
+            response._tag === "Chunk" || response._tag === "Exit"
+              ? String(response.requestId)
+              : null;
+          const allowCompress = requestId !== null && compressibleRequests.has(requestId);
+          if (response._tag === "Exit" && requestId !== null) {
+            compressibleRequests.delete(requestId);
+          }
+          const send = protocol.send(clientId, response, transferables);
+          return allowCompress
+            ? Effect.provideService(send, AllowNoiseFrameCompression, true)
+            : send;
+        },
+      };
+    }
+
     // Connection residency spans hours; auth, session lifecycle, and per-RPC handlers own their spans.
     const serveNoiseRpc = Effect.fnUntraced(function* (
       request: HttpServerRequest.HttpServerRequest,
       session: EnvironmentAuth.AuthenticatedSession,
       noiseSocket: Socket.Socket,
+      wsAckWindow = 1,
     ) {
       const sessions = yield* SessionStore.SessionStore;
       const connectionScope = yield* Effect.scope;
+      const ackWindow = parseSocketAckWindow(String(wsAckWindow));
       const connection: WsConnectionContext = {
         session,
         settingsClient: { secretReferences: true },
         directFileAttachments: undefined,
-        wsAckWindow: 1,
+        wsAckWindow: ackWindow,
         middleware: Layer.merge(
           RpcAuthorization.layer(session.scopes, { noiseSession: true }),
           RpcInstrumentation.makeRpcInstrumentationLayer({
@@ -6222,7 +6279,10 @@ export const layer = Layer.unwrap(
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startServerRpc(connection, connectionScope).pipe(
-          Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, {})),
+          Effect.provideService(
+            RpcServer.Protocol,
+            withOutputWindow(withNoiseResponseCompression(protocol), { ackWindow }),
+          ),
           Effect.forkScoped,
         );
         return httpEffect;
@@ -6262,10 +6322,10 @@ export const layer = Layer.unwrap(
     return Layer.merge(
       websocket,
       ConnectNoise.routeLayer(
-        (request, session, socket, media) =>
+        (request, session, socket, media, wsAckWindow) =>
           media
             ? serveNoiseMedia(request, session, socket, router)
-            : serveNoiseRpc(request, session, socket).pipe(Effect.orDie),
+            : serveNoiseRpc(request, session, socket, wsAckWindow).pipe(Effect.orDie),
         (request, guest, socket) =>
           serveNoiseMedia(request, guest, socket, router).pipe(
             Effect.provideService(NoiseGuestCall, true),

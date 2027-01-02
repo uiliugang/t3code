@@ -263,6 +263,8 @@ describe("ConnectionDriver", () => {
         const lease = yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped);
         expect(lease.prepared.transport).toBe("noise");
         expect(lease.prepared.target).toBe(learned.target);
+        expect(lease.prepared.descriptor?.environmentId).toBe(environmentId);
+        expect(yield* driver.checkHost(lease.prepared)).toBe("answered");
         expect(endpoints).toEqual([
           { httpBaseUrl: "http://192.168.0.1:3773", wsBaseUrl: "ws://192.168.0.1:3773" },
         ]);

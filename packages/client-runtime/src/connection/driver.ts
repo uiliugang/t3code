@@ -1,3 +1,4 @@
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import * as Clock from "effect/Clock";
@@ -333,8 +334,14 @@ export const make = Effect.gen(function* () {
 
   // One subscription for as long as the driver lives: a new one first has to learn which network
   // the device is on, and misses a change until then.
+  const CHECKED_DESCRIPTOR_TTL_NANOS = 5_000_000_000n;
+  const checkedDescriptors = new Map<
+    string,
+    { readonly descriptor: ExecutionEnvironmentDescriptor; readonly at: bigint }
+  >();
   let networkChange = yield* Deferred.make<void>();
   const leaveNetwork = () => {
+    checkedDescriptors.clear();
     const changed = networkChange;
     networkChange = Deferred.makeUnsafe();
     return Deferred.succeed(changed, undefined);
@@ -380,7 +387,17 @@ export const make = Effect.gen(function* () {
       // The connect this check leads to skips its own read. Every answer, even a
       // failure, replaces what an older check remembered.
       Effect.tap((descriptor) =>
-        remote.rememberCheckedDescriptor(httpBaseUrl, descriptor, keepsItsHost),
+        Effect.gen(function* () {
+          if (Option.isSome(descriptor) && descriptor.value.environmentId === environmentId) {
+            checkedDescriptors.set(httpBaseUrl, {
+              descriptor: descriptor.value,
+              at: yield* Clock.monotonicTimeNanos,
+            });
+          } else {
+            checkedDescriptors.delete(httpBaseUrl);
+          }
+          yield* remote.rememberCheckedDescriptor(httpBaseUrl, descriptor, keepsItsHost);
+        }),
       ),
       Effect.map((descriptor): RouteCheck =>
         Option.exists(descriptor, (value) => value.environmentId === environmentId)
@@ -402,19 +419,21 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const checkHost = (prepared: PreparedConnection) =>
-    prepared.transport === "noise"
-      ? Effect.succeed<RouteCheck>("unchecked")
-      : checkDescriptor(
-          prepared.httpBaseUrl,
-          prepared.environmentId,
-          prepared.httpBaseUrl.startsWith("https:"),
-          prepared.bridgeAuth?.httpClient ?? httpClient,
-        ).pipe(
-          Effect.withSpan("ConnectionDriver.checkHost", {
-            attributes: { "connection.target.kind": prepared.target._tag },
-          }),
-        );
+  const checkHost = (prepared: PreparedConnection) => {
+    const probeUrl =
+      prepared.transport === "noise" ? prepared.probeHttpBaseUrl : prepared.httpBaseUrl;
+    if (probeUrl === undefined) return Effect.succeed<RouteCheck>("unchecked");
+    return checkDescriptor(
+      probeUrl,
+      prepared.environmentId,
+      probeUrl.startsWith("https:"),
+      prepared.bridgeAuth?.httpClient ?? httpClient,
+    ).pipe(
+      Effect.withSpan("ConnectionDriver.checkHost", {
+        attributes: { "connection.target.kind": prepared.target._tag },
+      }),
+    );
+  };
 
   const connectNoise = Effect.fn("ConnectionDriver.connectNoise")(function* (
     target: ConnectionTarget,
@@ -426,12 +445,23 @@ export const make = Effect.gen(function* () {
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
     endpoint?: NoiseEndpointOverride,
   ) {
+    const checked =
+      endpoint !== undefined ? checkedDescriptors.get(endpoint.httpBaseUrl) : undefined;
+    if (endpoint !== undefined) checkedDescriptors.delete(endpoint.httpBaseUrl);
+    const descriptor =
+      checked !== undefined &&
+      checked.descriptor.environmentId === target.environmentId &&
+      (yield* Clock.monotonicTimeNanos) - checked.at <= CHECKED_DESCRIPTOR_TTL_NANOS
+        ? checked.descriptor
+        : undefined;
     const prepared: PreparedConnection = {
       environmentId: target.environmentId,
       label: target.label,
       target,
       transport: "noise",
       httpBaseUrl: "t3noise://environment",
+      ...(endpoint !== undefined ? { probeHttpBaseUrl: endpoint.httpBaseUrl } : {}),
+      ...(descriptor !== undefined ? { descriptor } : {}),
       socketUrl: "t3noise://environment",
       httpAuthorization: null,
     };
