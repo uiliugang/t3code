@@ -361,7 +361,6 @@
   "03f05e395eb0ecad": "proactive automatically open subagents agents diff pull request pr right panel agent completion",
   "0408f69f10dfe816": "This machine could not look up the latest version. A newer one may be out.",
   "040f1a995e264cab": "Resize browser viewport from bottom-right corner",
-  "0419a86dcbff1088": "beta popout pop out detach floating standalone thread window",
   "041b79d69a47936f": "Steer with a queued message",
   "041ee8b4635da2e2": ["Every connected machine is already on ", ["label"], "."],
   "0424f7ef1bbd30f8": "Limits",
@@ -21589,5 +21588,7 @@
     "Parameter ",
     ["number"],
     " needs a unique name. Use a secret parameter for credentials."
-  ]
+  ],
+  "433177f68d0a7245": "popout pop out detach floating standalone thread window",
+  "b3f9704b27135733": "previous thread highlight style return icon trail anchor sidebar"
 }
