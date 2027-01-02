@@ -1132,6 +1132,58 @@ describe("WorktreeReuseService", () => {
             1,
           );
 
+          // A detached worktree rebasing `target_branch` still reserves it; recovery must retain it.
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          const rebasingWt = path.join(harness.worktreesDir, "workspace-rebasing", "repo");
+          yield* fs.makeDirectory(path.dirname(rebasingWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["branch", "t3/rebasing-branch", firstCommit],
+          });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["worktree", "add", "--detach", rebasingWt, firstCommit],
+          });
+          const rebasingIdentity = yield* resolver.inspect(rebasingWt);
+          yield* fs.makeDirectory(path.join(rebasingIdentity.gitDir, "rebase-merge"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            path.join(rebasingIdentity.gitDir, "rebase-merge", "head-name"),
+            "refs/heads/t3/rebasing-branch\n",
+          );
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-branch-rebasing', ${oldThreadId}, 'new', ${canonicalOld}, ${missingTarget},
+              't3/rec-old', ${firstCommit}, 't3/rebasing-branch', ${firstCommit},
+              ${canonicalOldIdentity.commonDir}, ${canonicalOldIdentity.gitDir},
+              ${JSON.stringify(canonicalOldIdentity.commonDirIdentity)},
+              ${JSON.stringify(canonicalOldIdentity.gitDirIdentity)},
+              NULL, NULL, 'rolling_back', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          const rebasingStillExists = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/rebasing-branch"],
+            allowNonZeroExit: true,
+          });
+          assert.equal(rebasingStillExists.exitCode, 0);
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-branch-rebasing'`)
+              .length,
+            1,
+          );
+
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
           yield* git.execute({

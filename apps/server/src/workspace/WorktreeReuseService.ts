@@ -546,27 +546,122 @@ const make = Effect.gen(function* () {
               if (stage === "cleaning_metadata") {
                 return false;
               }
-              const worktrees = yield* git
+              // Detached worktrees rebasing or bisecting `branch` still reserve it in Git.
+              const isBranchReservedByDetachedWorktree = Effect.fnUntraced(function* (
+                worktreePath: string,
+              ): Effect.fn.Return<boolean> {
+                const presence = yield* statPathPresence(worktreePath);
+                if (presence === "missing") return false;
+                if (presence === "unknown") return true;
+                const dotGit = path.join(worktreePath, ".git");
+                const dotGitStat = yield* fs.lstat(dotGit).pipe(Effect.orElseSucceed(() => null));
+                if (dotGitStat === null) return true;
+                let gitDir: string;
+                if (dotGitStat.type === "Directory") {
+                  gitDir = dotGit;
+                } else if (dotGitStat.type === "File") {
+                  const content = yield* fs
+                    .readFileString(dotGit)
+                    .pipe(Effect.orElseSucceed(() => null));
+                  if (content === null || !content.trim().startsWith("gitdir: ")) return true;
+                  gitDir = path.resolve(worktreePath, content.trim().slice("gitdir: ".length));
+                } else {
+                  return true;
+                }
+                const names = yield* fs
+                  .readDirectory(gitDir)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (names === null) return true;
+                const readOptionalTrimmed = (filePath: string) =>
+                  fs.readFileString(filePath).pipe(
+                    Effect.map((text) => ({ ok: true as const, value: text.trim() })),
+                    Effect.catchIf(
+                      (error) => error.reason._tag === "NotFound",
+                      () => Effect.succeed({ ok: true as const, value: null }),
+                    ),
+                    Effect.orElseSucceed(() => ({ ok: false as const, value: null })),
+                  );
+                for (const state of ["rebase-merge", "rebase-apply"] as const) {
+                  if (!names.includes(state)) continue;
+                  const headName = yield* readOptionalTrimmed(
+                    path.join(gitDir, state, "head-name"),
+                  );
+                  if (!headName.ok || headName.value === fullRef) return true;
+                }
+                if (names.includes("BISECT_START")) {
+                  const bisectStart = yield* readOptionalTrimmed(path.join(gitDir, "BISECT_START"));
+                  if (!bisectStart.ok || bisectStart.value === branch) return true;
+                }
+                return false;
+              });
+
+              const worktreesZ = yield* git
                 .execute({
                   operation: "WorktreeReuseService.checkBranchWorktreeUse",
                   cwd: commonDir,
-                  args: ["--git-dir", commonDir, "worktree", "list", "--porcelain"],
+                  args: ["--git-dir", commonDir, "worktree", "list", "--porcelain", "-z"],
                   allowNonZeroExit: true,
                   routine: true,
                 })
                 .pipe(Effect.option);
-              if (
-                Option.isNone(worktrees) ||
-                worktrees.value.exitCode !== 0 ||
-                worktrees.value.stdoutTruncated
-              ) {
+              const worktreeTokens = Option.isNone(worktreesZ)
+                ? null
+                : worktreesZ.value.stdoutTruncated
+                  ? null
+                  : worktreesZ.value.exitCode === 0
+                    ? worktreesZ.value.stdout.split("\0")
+                    : yield* git
+                        .execute({
+                          operation: "WorktreeReuseService.checkBranchWorktreeUse",
+                          cwd: commonDir,
+                          args: ["--git-dir", commonDir, "worktree", "list", "--porcelain"],
+                          allowNonZeroExit: true,
+                          routine: true,
+                        })
+                        .pipe(
+                          Effect.map((res) =>
+                            res.exitCode === 0 && !res.stdoutTruncated
+                              ? res.stdout.split(/\r?\n/)
+                              : null,
+                          ),
+                          Effect.orElseSucceed(() => null),
+                        );
+              if (worktreeTokens === null) {
                 return false;
               }
-              const checkedOutElsewhere = worktrees.value.stdout
-                .split(/\r?\n/)
-                .some((line) => line.trim() === `branch ${fullRef}`);
+              const detachedWorktrees: Array<string> = [];
+              let currentWorktree: string | null = null;
+              let currentDetached = false;
+              let checkedOutElsewhere = false;
+              for (const token of worktreeTokens) {
+                if (token === "") {
+                  if (currentDetached && currentWorktree !== null) {
+                    detachedWorktrees.push(currentWorktree);
+                  }
+                  currentWorktree = null;
+                  currentDetached = false;
+                  continue;
+                }
+                if (token.startsWith("worktree ")) {
+                  currentWorktree = token.slice("worktree ".length);
+                  currentDetached = false;
+                } else if (token === `branch ${fullRef}`) {
+                  checkedOutElsewhere = true;
+                  break;
+                } else if (token === "detached") {
+                  currentDetached = true;
+                }
+              }
+              if (currentDetached && currentWorktree !== null) {
+                detachedWorktrees.push(currentWorktree);
+              }
               if (checkedOutElsewhere) {
                 return false;
+              }
+              for (const detachedPath of detachedWorktrees) {
+                if (yield* isBranchReservedByDetachedWorktree(detachedPath)) {
+                  return false;
+                }
               }
               // Persist deletion intent BEFORE mutating Git refs so an interrupted delete never
               // deletes a subsequently recreated branch on restart.

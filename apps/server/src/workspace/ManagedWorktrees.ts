@@ -67,7 +67,12 @@ import {
   managedWorktreesDirectories,
 } from "../worktreesDirectory.ts";
 import * as WorkspaceRepositoryResolver from "./WorkspaceRepositoryResolver.ts";
-import { withCheckpointRestoreReservation, withWorkspaceLeases } from "./workspaceLease.ts";
+import {
+  withCheckpointRestoreReservation,
+  withGitWorktreeRegistrationLeases,
+  withSharedRepositoryBranchLease,
+  withWorkspaceLeases,
+} from "./workspaceLease.ts";
 import { sameDirectoryIdentity } from "./directoryIdentity.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import {
@@ -2451,76 +2456,84 @@ const make = Effect.gen(function* () {
             }
             const common = yield* fs.realPath(resource.identity.commonDir);
             yield* resolver.verifyRepository(resource.identity);
-            const hasCommitRef = (refName: string) =>
-              git
-                .execute({
-                  operation: "ManagedWorktrees.restoreInspectRef",
-                  cwd: common,
-                  args: [
-                    "--git-dir",
-                    common,
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    "--end-of-options",
-                    `${refName}^{commit}`,
-                  ],
-                  allowNonZeroExit: true,
-                })
-                .pipe(Effect.map((result) => result.exitCode === 0));
-            const branch = resource.branch;
-            let restoreArgs: string[];
-            if (branch === null) {
-              if (!(yield* hasCommitRef(resource.ref))) {
-                return yield* new ManagedWorktreeError({
-                  detail: `Cannot rebuild worktree: retained reference '${resource.ref}' no longer exists.`,
-                });
-              }
-              restoreArgs = [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                "--detach",
-                "--",
-                resource.identity.checkoutRoot,
-                resource.ref,
-              ];
-            } else if (yield* hasCommitRef(`refs/heads/${branch}`)) {
-              restoreArgs = [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                "--",
-                resource.identity.checkoutRoot,
-                branch,
-              ];
-            } else if (yield* hasCommitRef(resource.ref)) {
-              restoreArgs = [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                "--",
-                resource.identity.checkoutRoot,
-                resource.ref,
-              ];
-            } else {
-              return yield* new ManagedWorktreeError({
-                detail: `Cannot rebuild worktree for branch '${branch}': neither the branch nor its retained reference exists.`,
-              });
-            }
-            yield* fs.makeDirectory(path.dirname(resource.identity.checkoutRoot), {
-              recursive: true,
-            });
-            yield* git.execute({
-              operation: "ManagedWorktrees.restore",
-              cwd: common,
-              args: restoreArgs,
-            });
+            yield* withSharedRepositoryBranchLease(
+              common,
+              withGitWorktreeRegistrationLeases(
+                [common],
+                Effect.gen(function* () {
+                  const hasCommitRef = (refName: string) =>
+                    git
+                      .execute({
+                        operation: "ManagedWorktrees.restoreInspectRef",
+                        cwd: common,
+                        args: [
+                          "--git-dir",
+                          common,
+                          "rev-parse",
+                          "--verify",
+                          "--quiet",
+                          "--end-of-options",
+                          `${refName}^{commit}`,
+                        ],
+                        allowNonZeroExit: true,
+                      })
+                      .pipe(Effect.map((result) => result.exitCode === 0));
+                  const branch = resource.branch;
+                  let restoreArgs: string[];
+                  if (branch === null) {
+                    if (!(yield* hasCommitRef(resource.ref))) {
+                      return yield* new ManagedWorktreeError({
+                        detail: `Cannot rebuild worktree: retained reference '${resource.ref}' no longer exists.`,
+                      });
+                    }
+                    restoreArgs = [
+                      "--git-dir",
+                      common,
+                      "worktree",
+                      "add",
+                      "--detach",
+                      "--",
+                      resource.identity.checkoutRoot,
+                      resource.ref,
+                    ];
+                  } else if (yield* hasCommitRef(`refs/heads/${branch}`)) {
+                    restoreArgs = [
+                      "--git-dir",
+                      common,
+                      "worktree",
+                      "add",
+                      "--",
+                      resource.identity.checkoutRoot,
+                      branch,
+                    ];
+                  } else if (yield* hasCommitRef(resource.ref)) {
+                    restoreArgs = [
+                      "--git-dir",
+                      common,
+                      "worktree",
+                      "add",
+                      "-b",
+                      branch,
+                      "--",
+                      resource.identity.checkoutRoot,
+                      resource.ref,
+                    ];
+                  } else {
+                    return yield* new ManagedWorktreeError({
+                      detail: `Cannot rebuild worktree for branch '${branch}': neither the branch nor its retained reference exists.`,
+                    });
+                  }
+                  yield* fs.makeDirectory(path.dirname(resource.identity.checkoutRoot), {
+                    recursive: true,
+                  });
+                  yield* git.execute({
+                    operation: "ManagedWorktrees.restore",
+                    cwd: common,
+                    args: restoreArgs,
+                  });
+                }),
+              ),
+            );
             const restoredIdentity = yield* resolver.inspect(resource.identity.checkoutRoot);
             if (
               !sameDirectoryIdentity(
