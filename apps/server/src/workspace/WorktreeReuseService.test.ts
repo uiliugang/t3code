@@ -1076,6 +1076,61 @@ describe("WorktreeReuseService", () => {
             "USER_DATA\n",
           );
           assert.equal((yield* sql`SELECT transfer_id FROM worktree_reuse_transfers`).length, 1);
+          // Preparation retry must refuse to adopt `ignTarget` while the failed rollback remains unresolved.
+          assert.isFalse(yield* reuse.ensurePathFreeOfTransfers(ignTarget));
+
+          // Verify resumed rollback refuses to delete `target_branch` if another worktree checked it out.
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          const checkedOutElsewherePath = path.join(
+            harness.worktreesDir,
+            "workspace-branch-in-use",
+            "repo",
+          );
+          yield* fs.makeDirectory(path.dirname(checkedOutElsewherePath), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: [
+              "worktree",
+              "add",
+              "-b",
+              "t3/in-use-branch",
+              checkedOutElsewherePath,
+              firstCommit,
+            ],
+          });
+          const canonicalOldIdentity = yield* resolver.inspect(canonicalOld);
+          const missingTarget = path.join(harness.worktreesDir, "workspace-missing-target", "repo");
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-branch-in-use', ${oldThreadId}, 'new', ${canonicalOld}, ${missingTarget},
+              't3/rec-old', ${firstCommit}, 't3/in-use-branch', ${firstCommit},
+              ${canonicalOldIdentity.commonDir}, ${canonicalOldIdentity.gitDir},
+              ${JSON.stringify(canonicalOldIdentity.commonDirIdentity)},
+              ${JSON.stringify(canonicalOldIdentity.gitDirIdentity)},
+              NULL, NULL, 'rolling_back', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          // Checked-out branch must remain intact and transfer row must be retained.
+          const branchStillExists = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/in-use-branch"],
+            allowNonZeroExit: true,
+          });
+          assert.equal(branchStillExists.exitCode, 0);
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-branch-in-use'`)
+              .length,
+            1,
+          );
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );

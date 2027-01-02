@@ -228,6 +228,8 @@ export class WorktreeReuseService extends Context.Service<
     readonly abortTransfer: (transferId: string) => Effect.Effect<void>;
     /** Reconciles any incomplete transfer rows persisted before a crash or interruption. */
     readonly recoverInterruptedTransfers: () => Effect.Effect<void>;
+    /** Reconciles transfers referencing `targetPath`; returns true only when none remain unresolved. */
+    readonly ensurePathFreeOfTransfers: (targetPath: string) => Effect.Effect<boolean>;
   }
 >()("t3/workspace/WorktreeReuseService") {}
 
@@ -455,85 +457,109 @@ const make = Effect.gen(function* () {
   });
 
   // Small internal helper called inside traced service operations.
+  // Returns true only when every transfer-owned key was unset (exit 0) or confirmed absent (exit 5).
   const unsetTransferBranchMetadata = Effect.fnUntraced(function* (
     commonDir: string,
     branch: string,
-  ) {
+  ): Effect.fn.Return<boolean> {
     const keys = [
       worktreeStartShaConfigKey(branch),
       `branch.${branch}.t3-merge-base`,
       `branch.${branch}.t3-merge-base-ref`,
     ] as const;
-    yield* withWorkspaceLease(
+    return yield* withWorkspaceLease(
       commonDir,
-      Effect.forEach(
-        keys,
-        (key) =>
-          git
+      Effect.gen(function* () {
+        for (const key of keys) {
+          const ok = yield* git
             .execute({
               operation: "WorktreeReuseService.unsetBranchMetadata",
               cwd: commonDir,
               args: ["--git-dir", commonDir, "config", "--unset-all", key],
               allowNonZeroExit: true,
             })
-            .pipe(Effect.ignore),
-        { discard: true },
-      ),
+            .pipe(
+              Effect.map((res) => res.exitCode === 0 || res.exitCode === 5),
+              Effect.orElseSucceed(() => false),
+            );
+          if (!ok) return false;
+        }
+        return true;
+      }),
     );
   });
 
   // Small internal helper called inside traced service operations.
   // Returns true once the branch is confirmed absent (deleted at expectedCommit or already gone)
-  // and transfer-owned branch metadata has been cleared.
+  // and transfer-owned branch metadata has been cleared. Refuses to delete a branch checked out
+  // by any registered worktree.
   const deleteBranchIfAtCommit = Effect.fnUntraced(function* (
     commonDir: string,
     branch: string,
     expectedCommit: string,
   ): Effect.fn.Return<boolean> {
     const fullRef = `refs/heads/${branch}`;
-    const branchState = yield* withWorkspaceLease(
+    const branchStatus = yield* withWorkspaceLease(
       commonDir,
-      git
-        .execute({
-          operation: "WorktreeReuseService.checkBranchBeforeDelete",
-          cwd: commonDir,
-          args: ["--git-dir", commonDir, "show-ref", "--verify", "--quiet", fullRef],
-          allowNonZeroExit: true,
-          routine: true,
-        })
-        .pipe(
-          Effect.map((res) =>
-            res.exitCode === 0
-              ? ("present" as const)
-              : res.exitCode === 1
-                ? ("absent" as const)
-                : ("error" as const),
-          ),
-          Effect.orElseSucceed(() => "error" as const),
-        ),
+      Effect.gen(function* () {
+        const refState = yield* git
+          .execute({
+            operation: "WorktreeReuseService.checkBranchBeforeDelete",
+            cwd: commonDir,
+            args: ["--git-dir", commonDir, "show-ref", "--verify", "--quiet", fullRef],
+            allowNonZeroExit: true,
+            routine: true,
+          })
+          .pipe(
+            Effect.map((res) =>
+              res.exitCode === 0
+                ? ("present" as const)
+                : res.exitCode === 1
+                  ? ("absent" as const)
+                  : ("error" as const),
+            ),
+            Effect.orElseSucceed(() => "error" as const),
+          );
+        if (refState !== "present") return refState;
+
+        // Protect against deleting a branch checked out in another registered worktree.
+        const worktrees = yield* git
+          .execute({
+            operation: "WorktreeReuseService.checkBranchWorktreeUse",
+            cwd: commonDir,
+            args: ["--git-dir", commonDir, "worktree", "list", "--porcelain"],
+            allowNonZeroExit: true,
+            routine: true,
+          })
+          .pipe(Effect.option);
+        if (Option.isNone(worktrees) || worktrees.value.exitCode !== 0) {
+          return "error" as const;
+        }
+        const checkedOutElsewhere = worktrees.value.stdout
+          .split(/\r?\n/)
+          .some((line) => line.trim() === `branch ${fullRef}`);
+        if (checkedOutElsewhere) {
+          return "in_use" as const;
+        }
+
+        const deleted = yield* git
+          .execute({
+            operation: "WorktreeReuseService.deleteCreatedBranch",
+            cwd: commonDir,
+            args: ["--git-dir", commonDir, "update-ref", "-d", fullRef, expectedCommit],
+            allowNonZeroExit: true,
+          })
+          .pipe(
+            Effect.map((res) => res.exitCode === 0),
+            Effect.orElseSucceed(() => false),
+          );
+        return deleted ? ("deleted" as const) : ("error" as const);
+      }),
     );
-    if (branchState === "error") return false;
-    if (branchState === "absent") {
-      yield* unsetTransferBranchMetadata(commonDir, branch);
-      return true;
+    if (branchStatus !== "absent" && branchStatus !== "deleted") {
+      return false;
     }
-    const deleted = yield* withWorkspaceLease(
-      commonDir,
-      git
-        .execute({
-          operation: "WorktreeReuseService.deleteCreatedBranch",
-          cwd: commonDir,
-          args: ["--git-dir", commonDir, "update-ref", "-d", fullRef, expectedCommit],
-          allowNonZeroExit: true,
-        })
-        .pipe(
-          Effect.map((res) => res.exitCode === 0),
-          Effect.orElseSucceed(() => false),
-        ),
-    );
-    if (!deleted) return false;
-    yield* unsetTransferBranchMetadata(commonDir, branch);
-    return true;
+    return yield* unsetTransferBranchMetadata(commonDir, branch);
   });
 
   // Small internal helper called inside traced service operations.
@@ -726,17 +752,25 @@ const make = Effect.gen(function* () {
   });
 
   const reconcileTransferUnderLocks = Effect.fn("WorktreeReuseService.reconcileTransferUnderLocks")(
-    function* (row: TransferRow, options: { readonly allowBoundCheck: boolean }) {
-      const sourcePath = row.source_path;
-      const targetPath = row.target_path;
-      const stillPresent = yield* sql<{ readonly transfer_id: string }>`
-        SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${row.transfer_id} LIMIT 1
+    function* (initialRow: TransferRow, options: { readonly allowBoundCheck: boolean }) {
+      const liveRows = yield* sql<TransferRow>`
+        SELECT
+          transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+          source_branch, source_head_sha, target_branch, target_base_commit,
+          expected_common_dir, expected_git_dir,
+          expected_common_dir_identity_json, expected_git_dir_identity_json,
+          recovery_group_id, recovery_ref, stage
+        FROM worktree_reuse_transfers
+        WHERE transfer_id = ${initialRow.transfer_id}
+        LIMIT 1
       `.pipe(
         NodeSqliteClient.readOnly,
-        Effect.map((rows) => rows.length > 0),
-        Effect.orElseSucceed(() => false),
+        Effect.orElseSucceed((): ReadonlyArray<TransferRow> => []),
       );
-      if (!stillPresent) return;
+      const row = liveRows[0];
+      if (row === undefined) return;
+      const sourcePath = row.source_path;
+      const targetPath = row.target_path;
 
       const deleteRow = sql`
         DELETE FROM worktree_reuse_transfers WHERE transfer_id = ${row.transfer_id}
@@ -942,6 +976,16 @@ const make = Effect.gen(function* () {
           });
           return;
         }
+        // Recheck cleanliness after restoring source branch in case a post-checkout hook dirtied it.
+        if (!(yield* isWorkingTreeClean(targetPath))) {
+          yield* Effect.logWarning("worktree_reuse_recovered", {
+            transferId: row.transfer_id,
+            action: "retained_dirty_after_branch_restore",
+            sourcePath,
+            targetPath,
+          });
+          return;
+        }
         if (row.target_branch !== row.source_branch) {
           needsTargetBranchCleanup = true;
         }
@@ -1108,6 +1152,50 @@ const make = Effect.gen(function* () {
           Effect.ignore({ log: true }),
         );
       }
+    });
+
+  const ensurePathFreeOfTransfers: WorktreeReuseService["Service"]["ensurePathFreeOfTransfers"] =
+    Effect.fn("WorktreeReuseService.ensurePathFreeOfTransfers")(function* (targetPath) {
+      const canonicalTarget = yield* canonical(targetPath);
+      const loadMatching = () =>
+        sql<TransferRow>`
+          SELECT
+            transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+            source_branch, source_head_sha, target_branch, target_base_commit,
+            expected_common_dir, expected_git_dir,
+            expected_common_dir_identity_json, expected_git_dir_identity_json,
+            recovery_group_id, recovery_ref, stage
+          FROM worktree_reuse_transfers
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.flatMap((rows) =>
+            Effect.filter(rows, (row) =>
+              Effect.gen(function* () {
+                const src = yield* canonical(row.source_path);
+                const dst = yield* canonical(row.target_path);
+                return (
+                  contains(canonicalTarget, src) ||
+                  contains(src, canonicalTarget) ||
+                  contains(canonicalTarget, dst) ||
+                  contains(dst, canonicalTarget)
+                );
+              }),
+            ),
+          ),
+          Effect.option,
+        );
+
+      const initialOpt = yield* loadMatching();
+      if (Option.isNone(initialOpt)) return false;
+      if (initialOpt.value.length === 0) return true;
+
+      for (const row of initialOpt.value) {
+        yield* reconcileTransferRow(row, { allowBoundCheck: true }).pipe(
+          Effect.ignore({ log: true }),
+        );
+      }
+      const remainingOpt = yield* loadMatching();
+      return Option.isSome(remainingOpt) && remainingOpt.value.length === 0;
     });
 
   yield* recoverInterruptedTransfers().pipe(Effect.ignore({ log: true }));
@@ -2062,6 +2150,7 @@ const make = Effect.gen(function* () {
           o.thread_id IS NOT NULL
           OR (
             json_extract(t.payload_json, '$.createdBy') = 'agent'
+            AND COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') != 'fork'
             AND (
               (${botThreadId} IS NOT NULL AND json_extract(t.payload_json, '$.lineage.parentThreadId') = ${botThreadId})
               OR json_extract(t.payload_json, '$.lineage.parentThreadId') LIKE ${BOT_LANE_SQL_PATTERN}
@@ -2452,6 +2541,7 @@ const make = Effect.gen(function* () {
     confirmTransfer,
     abortTransfer,
     recoverInterruptedTransfers,
+    ensurePathFreeOfTransfers,
   });
 });
 
