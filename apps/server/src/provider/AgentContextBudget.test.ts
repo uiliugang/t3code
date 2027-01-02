@@ -75,6 +75,7 @@ import * as PreviewManager from "../preview/Manager.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import * as BrowserTests from "../preview/BrowserTests.ts";
 import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -240,6 +241,7 @@ const layerIdentityAndStores = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerSecrets));
 
 const layerVcs = Layer.mergeAll(
+  BrowserTests.layer,
   ServerBrowser.layer,
   GitVcsDriver.layer,
   VcsDriverRegistry.layer,

@@ -360,6 +360,32 @@ function findDiffReviewLineIndex(
     : findOnSide(selectedSide === "left" ? "right" : "left");
 }
 
+export function selectedDiffSource(file: FileDiffMetadata, range: SelectedLineRange) {
+  const side = range.side ?? "additions";
+  if (side !== (range.endSide ?? side)) return null;
+  const startLine = Math.min(range.start, range.end);
+  const endLine = Math.max(range.start, range.end);
+  const startIndex = findDiffReviewLineIndex(file, startLine, side);
+  const endIndex = findDiffReviewLineIndex(file, endLine, side);
+  if (startIndex < 0 || endIndex < startIndex || endLine - startLine >= 100) return null;
+  const old = side === "deletions";
+  const rows = buildDiffReviewLines(file, !file.isPartial, { startIndex, endIndex }).filter(
+    (row) => (old ? row.oldLineNumber : row.newLineNumber) !== null,
+  );
+  if (
+    rows.length !== endLine - startLine + 1 ||
+    rows.some((row, index) => (old ? row.oldLineNumber : row.newLineNumber) !== startLine + index)
+  )
+    return null;
+  const blob = old ? file.prevObjectId : file.newObjectId;
+  return {
+    startLine,
+    side: old ? ("old" as const) : ("new" as const),
+    lines: rows.map((row) => row.content.replace(/\r$/, "")),
+    ...(blob ? { blob } : {}),
+  };
+}
+
 export function resolveDiffReviewPosition(
   fileDiff: FileDiffMetadata,
   lineNumber: number,

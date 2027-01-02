@@ -96,4 +96,56 @@ describe("query persistence", () => {
         yield* Fiber.interrupt(fiber);
       }),
   );
+
+  it.effect(
+    "flushes immediately at 0ms when signaled during debounce, interval backoff, or an in-flight write",
+    () =>
+      Effect.gen(function* () {
+        const queue = yield* Queue.sliding<string>(1);
+        const flush = yield* Queue.sliding<void>(1);
+        const persisted = yield* Ref.make<ReadonlyArray<string>>([]);
+        const blockSecond = yield* Deferred.make<void>();
+        const secondStarted = yield* Deferred.make<void>();
+        let writes = 0;
+        const fiber = yield* runCachePersistence(
+          queue,
+          (value) =>
+            Effect.gen(function* () {
+              writes += 1;
+              if (writes === 2) {
+                yield* Deferred.succeed(secondStarted, undefined);
+                yield* Deferred.await(blockSecond);
+              }
+              yield* Ref.update(persisted, (current) => [...current, value]);
+            }),
+          "2 minutes",
+          "500 millis",
+          flush,
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+
+        yield* Queue.offer(queue, "snap-1");
+        yield* Effect.yieldNow;
+        // Flush breaks debounce immediately without advancing the clock.
+        yield* Queue.offer(flush, undefined);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(persisted)).toEqual(["snap-1"]);
+
+        // Queue a newer snapshot while sleeping in the 2-minute interval, then flush at 0ms (no debounce wait).
+        yield* Queue.offer(queue, "snap-2");
+        yield* Queue.offer(flush, undefined);
+        yield* Deferred.await(secondStarted);
+
+        // While snap-2 is still writing, queue snap-3 and signal flush -> persists immediately when snap-2 finishes.
+        yield* Queue.offer(queue, "snap-3");
+        yield* Queue.offer(flush, undefined);
+        yield* Deferred.succeed(blockSecond, undefined);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(persisted)).toEqual(["snap-1", "snap-2", "snap-3"]);
+
+        yield* Fiber.interrupt(fiber);
+      }),
+  );
 });

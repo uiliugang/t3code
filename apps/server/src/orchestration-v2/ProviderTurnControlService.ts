@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import { isLaunchCompletion } from "./NotificationMailbox.ts";
+import * as TaskBudgets from "./TaskBudgets.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -115,6 +116,7 @@ export const layer: Layer.Layer<
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const budgets = yield* Effect.serviceOption(TaskBudgets.TaskBudgets);
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
@@ -435,6 +437,27 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          if (Option.isSome(budgets)) {
+            const reason = yield* budgets.value.check(input.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderTurnControlError({
+                    threadId: input.threadId,
+                    operation: "steer",
+                    providerTurnId: input.providerTurnId,
+                    cause,
+                  }),
+              ),
+            );
+            if (reason)
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                cause: reason,
+                steerDeclined: true,
+              });
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

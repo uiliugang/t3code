@@ -42,6 +42,9 @@ vi.mock("../state/entities", () => ({
   waitForThreadShellRemoval: async () => true,
 }));
 vi.mock("../state/terminalSessions", () => ({ useKnownTerminalSessions: () => null }));
+vi.mock("./useSettings", () => ({
+  getClientSettings: () => ({ terminalCommandBlocksSince: 0 }),
+}));
 vi.mock("../composerDraftStore", async () => {
   const Schema = await import("effect/Schema");
   return {

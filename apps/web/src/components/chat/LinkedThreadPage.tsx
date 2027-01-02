@@ -1,7 +1,9 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
+import type { EnvironmentId, ThreadId, VerificationThreadOrigin } from "@t3tools/contracts";
 import { Navigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
+import { useState } from "react";
 
 import { isElectron } from "~/env";
 import { textDirection } from "~/textDirection";
@@ -9,6 +11,7 @@ import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { useEnvironment } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
@@ -32,7 +35,24 @@ export function LinkedThreadPage(props: {
   const linkedLabel = useLinkedEnvironments(connected ? null : viaEnvironmentId, environmentId).get(
     environmentId,
   );
-  if (connected) {
+  const surface = linkedThreadSurface({
+    viaEnvironmentId,
+    environmentId,
+    threadId,
+    label: own?.label ?? linkedLabel ?? gt`a linked environment`,
+    title: null,
+  });
+  const [pending, setPending] = useState<{
+    surfaceId: string;
+    verificationRun: VerificationThreadOrigin;
+  } | null>(null);
+  const requested = pending?.surfaceId === surface.id ? pending.verificationRun : undefined;
+  if (connected && (!requested || own.serverConfig)) {
+    const task = verificationTaskLink(
+      { environmentId, verificationRun: requested },
+      own.serverConfig?.environment.capabilities,
+    );
+    if (task) return <Navigate to="/requirements" search={{ environmentId, ...task }} replace />;
     return (
       <Navigate
         to="/$environmentId/$threadId"
@@ -41,13 +61,6 @@ export function LinkedThreadPage(props: {
       />
     );
   }
-  const surface = linkedThreadSurface({
-    viaEnvironmentId,
-    environmentId,
-    threadId,
-    label: own?.label ?? linkedLabel ?? gt`a linked environment`,
-    title: null,
-  });
   return (
     <SidebarInset className="h-(--app-viewport-height) min-h-0 overflow-hidden overscroll-y-none">
       <LinkedThread
@@ -56,7 +69,7 @@ export function LinkedThreadPage(props: {
         surface={surface}
         visible
         autoConnect={props.autoConnect === true}
-        renderHeader={(title) => (
+        renderHeader={(title, task) => (
           <WorkspacePageHeader electron={isElectron} className="relative bg-background">
             <WorkspaceBreadcrumb ariaLabel={gt`Thread breadcrumb`}>
               <WorkspaceBreadcrumbItem current>
@@ -65,6 +78,26 @@ export function LinkedThreadPage(props: {
                 </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
+            {task ? (
+              <div className="shrink-0 [-webkit-app-region:no-drag]">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={task.connecting || requested !== undefined}
+                  onClick={async () => {
+                    const request = {
+                      surfaceId: surface.id,
+                      verificationRun: task.verificationRun,
+                    };
+                    setPending(request);
+                    if (!(await task.connect()))
+                      setPending((current) => (current === request ? null : current));
+                  }}
+                >
+                  {gt`Connect to open task`}
+                </Button>
+              </div>
+            ) : null}
           </WorkspacePageHeader>
         )}
       />

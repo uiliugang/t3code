@@ -9,6 +9,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -5347,44 +5348,57 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               ],
               { concurrency: "unbounded" },
             ).pipe(Effect.map((lists) => lists.flat()));
-      const [recentCommits, ...pathLists] = yield* Effect.all(
+      const headReflogProbe = listLines(
         [
-          listLines(["rev-list", `--max-age=${capturedAt}`, `${startHead}..${endHead}`]),
-          listPaths(["diff", startHead, `${turnStart}^{commit}`]),
-          listPaths(["diff", endHead, `${to}^{commit}`]),
-          listCommitPaths([`${endHead}..${startHead}`]),
+          "log",
+          "--walk-reflogs",
+          `--max-count=${HEAD_MOVES_SCAN_LIMIT}`,
+          "HEAD",
+          `--max-age=${capturedAt}`,
+          "--format=%H %gD %gs",
         ],
-        { concurrency: "unbounded" },
-      );
-      // Local creation evidence already overrides fetched history in the full scan.
-      const unprovenCommits = new Set(recentCommits);
-      if (recentCommits.length > 0 && recentCommits.length <= HEAD_MOVES_SCAN_LIMIT) {
-        yield* listLines(
-          [
-            "log",
-            "--walk-reflogs",
-            `--max-count=${HEAD_MOVES_SCAN_LIMIT}`,
-            "HEAD",
-            `--max-age=${capturedAt}`,
-            "--format=%H %gD %gs",
-          ],
-          undefined,
-          LOCAL_AUTHORSHIP_PROBE_TIMEOUT_MS,
-        ).pipe(
-          Effect.map((lines) => {
-            for (const line of lines) {
-              const entry = parseCheckpointReflogEntry(line);
-              if (isLocalReflogCreation(entry)) unprovenCommits.delete(entry.commit);
-            }
+        undefined,
+        LOCAL_AUTHORSHIP_PROBE_TIMEOUT_MS,
+      ).pipe(
+        Effect.map((lines) =>
+          lines.flatMap((line) => {
+            const entry = parseCheckpointReflogEntry(line);
+            return isLocalReflogCreation(entry) ? [entry.commit] : [];
           }),
-          Effect.catch((error) =>
-            Effect.logDebug("local authorship probe failed; using full reflogs", {
-              operation,
-              errorTag: error._tag,
-            }),
-          ),
-        );
-      }
+        ),
+        Effect.catch((error) =>
+          Effect.logDebug("local authorship probe failed; using full reflogs", {
+            operation,
+            errorTag: error._tag,
+          }).pipe(Effect.as([])),
+        ),
+      );
+      const [recentCommits, pathLists, unprovenCommits] = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const headReflogFiber = yield* Effect.forkScoped(headReflogProbe, {
+            startImmediately: true,
+          });
+          const [recentCommits, ...pathLists] = yield* Effect.all(
+            [
+              listLines(["rev-list", `--max-age=${capturedAt}`, `${startHead}..${endHead}`]),
+              listPaths(["diff", startHead, `${turnStart}^{commit}`]),
+              listPaths(["diff", endHead, `${to}^{commit}`]),
+              listCommitPaths([`${endHead}..${startHead}`]),
+            ],
+            { concurrency: "unbounded" },
+          );
+          // Local creation evidence already overrides fetched history in the full scan.
+          const unprovenCommits = new Set(recentCommits);
+          if (recentCommits.length > 0 && recentCommits.length <= HEAD_MOVES_SCAN_LIMIT) {
+            for (const commit of yield* Fiber.join(headReflogFiber)) {
+              unprovenCommits.delete(commit);
+            }
+          } else {
+            yield* Fiber.interrupt(headReflogFiber);
+          }
+          return [recentCommits, pathLists, unprovenCommits] as const;
+        }),
+      );
       // Without readable reflogs every recent commit stays attributed, as before.
       const importedCommits =
         unprovenCommits.size === 0

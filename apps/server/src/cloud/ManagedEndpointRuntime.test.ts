@@ -25,7 +25,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as RelayClient from "@t3tools/shared/relayClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -442,7 +442,7 @@ describe("CloudManagedEndpointRuntime", () => {
               Deferred.doneUnsafe(exit, Exit.succeed(ChildProcessSpawner.ExitCode(143)));
             },
           }),
-          isRunning: options.isRunning ?? Effect.succeed(true),
+          isRunning: options.isRunning ?? Deferred.isDone(exit).pipe(Effect.map((done) => !done)),
         });
         yield* Effect.addFinalizer(() => handle.kill().pipe(Effect.ignore));
         yield* Queue.offer(started, index);
@@ -935,8 +935,574 @@ describe("CloudManagedEndpointRuntime", () => {
         expect(yield* Queue.take(fixture.started)).toBe(0);
         expect(yield* Queue.take(fixture.started)).toBe(1);
         expect(fixture.spawned[1]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
+        // Registered QUIC connector stays alive until the HTTP/2 replacement registers.
+        expect(fixture.killed).toEqual([]);
+        yield* fixture.observe(runtime, 1, http2Registered);
+        yield* TestClock.adjust(Duration.zero);
+        expect(fixture.killed).toEqual([800]);
       }),
     ),
+  );
+
+  it.effect("switches to HTTP/2 after a sustained multi-connection QUIC outage", () =>
+    withObservedOutput((observed) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeTransportSpawner();
+        const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+        yield* fixture.observe(runtime, 0);
+        let markerId = 0;
+        const send = (lines: string) => {
+          const marker = `WRN marker-${++markerId}`;
+          return fixture
+            .emit(0, `${lines}${marker}\n`)
+            .pipe(Effect.andThen(awaitObserved(observed, marker)));
+        };
+        const stallLine = (index: number) =>
+          `2026-12-08T10:00:00Z ERR Serve tunnel error error="timeout: no recent network activity" connIndex=${index} event=0 ip=198.41.192.7\n`;
+
+        // Single-connection sustained timeouts do not trigger transport fallback.
+        yield* send(stallLine(2));
+        yield* TestClock.adjust(Duration.seconds(15));
+        yield* send(stallLine(2));
+        yield* TestClock.adjust(Duration.seconds(15));
+        yield* send(stallLine(2));
+        yield* TestClock.adjust(Duration.seconds(15));
+        yield* send(stallLine(2));
+        expect(fixture.spawned).toHaveLength(1);
+
+        // Reset after the single-conn stall check before testing the 10s re-registration boundary.
+        yield* send(
+          "2026-12-08T10:01:00Z INF Registered tunnel connection connIndex=2 connection=c2 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+        );
+
+        // Re-registration inside the 10s grouping window must reset the sustained-outage clock,
+        // indexes, and count so later single-conn timeouts cannot trigger early HTTP/2 fallback.
+        yield* send(stallLine(0) + stallLine(0));
+        yield* TestClock.adjust(Duration.seconds(2));
+        yield* send(
+          "2026-12-08T10:01:02Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+        );
+        yield* TestClock.adjust(Duration.seconds(5));
+        yield* send(stallLine(1));
+        yield* TestClock.adjust(Duration.seconds(18));
+        yield* send(stallLine(1));
+        expect(fixture.spawned).toHaveLength(1);
+
+        // Reset with a clean registration, then trigger a sustained >=25s outage across >=2 conns.
+        yield* send(
+          "2026-12-08T10:01:30Z INF Registered tunnel connection connIndex=2 connection=c2 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+        );
+        yield* TestClock.adjust(Duration.seconds(15));
+        yield* send(stallLine(0) + stallLine(1));
+        yield* TestClock.adjust(Duration.seconds(15));
+        yield* send(stallLine(0));
+        expect(fixture.spawned).toHaveLength(1);
+        yield* TestClock.adjust(Duration.seconds(11));
+        yield* fixture.emit(0, stallLine(1));
+        expect(yield* Queue.take(fixture.started)).toBe(1);
+        expect(fixture.spawned[1]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
+        // Old registered QUIC connector remains running until HTTP/2 registers.
+        expect(fixture.killed).toEqual([]);
+        yield* fixture.observe(runtime, 1, http2Registered);
+        yield* TestClock.adjust(Duration.zero);
+        expect(fixture.killed).toEqual([800]);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "fails to start", failure: "spawn" },
+    { name: "exits unregistered", failure: "exit" },
+    { name: "stays unregistered", failure: "watchdog" },
+  ] as const)(
+    "keeps the registered QUIC connector alive and rolls back HTTP/2 when replacement $name",
+    ({ failure }) =>
+      withObservedOutput((observed) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeTransportSpawner(failure === "spawn" ? { failSpawn: 1 } : {});
+          const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(fixture.started)).toBe(0);
+          let markerId = 0;
+          const send = (lines: string) => {
+            const marker = `WRN marker-${++markerId}`;
+            return fixture
+              .emit(0, `${lines}${marker}\n`)
+              .pipe(Effect.andThen(awaitObserved(observed, marker)));
+          };
+          yield* send(
+            "2026-12-08T10:00:00Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+          );
+          const stallLine = (index: number) =>
+            `2026-12-08T10:00:00Z ERR Serve tunnel error error="timeout: no recent network activity" connIndex=${index} event=0 ip=198.41.192.7\n`;
+
+          yield* send(stallLine(0) + stallLine(1));
+          yield* TestClock.adjust(Duration.seconds(26));
+          yield* send(stallLine(0) + stallLine(1));
+
+          if (failure === "spawn") {
+            expect(yield* runtime.applyConfig(tunnelConfig)).toMatchObject({
+              status: "running",
+              pid: 800,
+            });
+          } else {
+            expect(yield* Queue.take(fixture.started)).toBe(1);
+            expect(fixture.spawned[1]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
+            expect(fixture.killed).toEqual([]);
+            if (failure === "exit") {
+              yield* fixture.exit(1, 1);
+            } else {
+              yield* TestClock.adjust(Duration.minutes(2));
+            }
+            yield* TestClock.adjust(Duration.zero);
+            expect(yield* runtime.applyConfig(tunnelConfig)).toMatchObject({
+              status: "running",
+              pid: 800,
+            });
+          }
+
+          expect(fixture.killed).not.toContain(800);
+          const facts = yield* runtime.inspectConnector;
+          expect(facts).toMatchObject({ pid: 800, protocol: "quic" });
+          // Confirm HTTP/2 was rolled back: a later restart uses automatic transport.
+          yield* TestClock.adjust(Duration.seconds(31));
+          yield* fixture.finishOutput(0);
+          yield* fixture.exit(0, 143);
+          expect(yield* Queue.take(fixture.started)).toBe(2);
+          expect(fixture.spawned[2]!.args).not.toContain("--protocol");
+        }),
+      ),
+  );
+
+  it.effect("tracks unique Cloudflare edge locations and removes unregistered connections", () =>
+    withObservedOutput((observed) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeTransportSpawner();
+        const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+        yield* runtime.applyConfig(tunnelConfig);
+        expect(yield* Queue.take(fixture.started)).toBe(0);
+        const send = (lines: string) =>
+          fixture
+            .emit(0, lines)
+            .pipe(Effect.andThen(awaitObserved(observed, lines.trim().split("\n").at(-1)!)));
+
+        yield* send(
+          "2026-12-08T10:00:01Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n" +
+            "2026-12-08T10:00:02Z INF Registered tunnel connection connIndex=1 connection=c1 event=0 ip=198.41.200.14 location=HKG01 protocol=quic\n" +
+            "2026-12-08T10:00:03Z INF Registered tunnel connection connIndex=2 connection=c2 event=0 ip=198.41.200.15 location=sjc06 protocol=quic\n",
+        );
+        expect(yield* runtime.inspectConnector).toMatchObject({
+          protocol: "quic",
+          edgeLocations: ["hkg01", "sjc06"],
+        });
+
+        yield* send(
+          "2026-12-08T10:00:10Z INF Unregistered tunnel connection connIndex=1 connection=c1 event=0 ip=198.41.200.14 location=HKG01 protocol=quic\n",
+        );
+        expect(yield* runtime.inspectConnector).toMatchObject({
+          protocol: "quic",
+          edgeLocations: ["sjc06"],
+        });
+
+        // Re-registering without a location clears the stale entry for that connIndex.
+        yield* send(
+          "2026-12-08T10:00:15Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 protocol=quic\n" +
+            "2026-12-08T10:00:16Z INF Registered tunnel connection connIndex=2 connection=c2 event=0 ip=198.41.200.15 protocol=quic\n",
+        );
+        const factsWithoutLocations = yield* runtime.inspectConnector;
+        expect(factsWithoutLocations?.edgeLocations).toBeUndefined();
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps serving the registered QUIC connector in inspectConnector across candidate resolve, wait, and registration cutover",
+    () =>
+      withObservedOutput((observed) =>
+        Effect.gen(function* () {
+          const fixture = yield* makeTransportSpawner();
+          let resolveCalls = 0;
+          const secondResolveEntered = yield* Deferred.make<void>();
+          const releaseSecondResolve = yield* Deferred.make<void>();
+          const holdOldMetrics = yield* Deferred.make<void>();
+          const oldMetricsStarted = yield* Deferred.make<void>();
+          let holdNextOldMetrics = false;
+
+          const availableClient = {
+            status: "available" as const,
+            executablePath: "/usr/local/bin/cloudflared",
+            source: "path" as const,
+            version: "2026.2.0",
+          };
+          const gatedRelayClient = Layer.succeed(
+            RelayClient.RelayClient,
+            RelayClient.RelayClient.of({
+              resolve: Effect.gen(function* () {
+                resolveCalls += 1;
+                if (resolveCalls === 2) {
+                  yield* Deferred.succeed(secondResolveEntered, undefined);
+                  yield* Deferred.await(releaseSecondResolve);
+                }
+                return availableClient;
+              }),
+              install: Effect.succeed(availableClient),
+              installWithProgress: () => Effect.succeed(availableClient),
+              pruneManagedVersions: Effect.void,
+            }),
+          );
+
+          const metricsHttpClient = HttpClient.make((request) => {
+            if (request.url === "http://127.0.0.1:4100/ready") {
+              if (holdNextOldMetrics) {
+                return Deferred.succeed(oldMetricsStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(holdOldMetrics)),
+                  Effect.andThen(
+                    Effect.fail(
+                      new HttpClientError.HttpClientError({
+                        reason: new HttpClientError.TransportError({
+                          request,
+                          cause: new Error("connection closed after cutover"),
+                        }),
+                      }),
+                    ),
+                  ),
+                );
+              }
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ readyConnections: 2 }), { status: 200 }),
+                ),
+              );
+            }
+            if (request.url === "http://127.0.0.1:4100/config") {
+              if (holdNextOldMetrics) {
+                return Deferred.await(holdOldMetrics).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new HttpClientError.HttpClientError({
+                        reason: new HttpClientError.TransportError({
+                          request,
+                          cause: new Error("connection closed after cutover"),
+                        }),
+                      }),
+                    ),
+                  ),
+                );
+              }
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    JSON.stringify({
+                      config: {
+                        ingress: [{ hostname: "live.example", service: "http://127.0.0.1:3773" }],
+                      },
+                    }),
+                    { status: 200 },
+                  ),
+                ),
+              );
+            }
+            if (request.url === "http://127.0.0.1:4101/ready") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ readyConnections: 4 }), { status: 200 }),
+                ),
+              );
+            }
+            if (request.url === "http://127.0.0.1:4101/config") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    JSON.stringify({
+                      config: {
+                        ingress: [{ hostname: "live.example", service: "http://127.0.0.1:3773" }],
+                      },
+                    }),
+                    { status: 200 },
+                  ),
+                ),
+              );
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response("", { status: 404 })),
+            );
+          });
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            fixture.spawner,
+            gatedRelayClient,
+            metricsHttpClient,
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(fixture.started)).toBe(0);
+          let markerId = 0;
+          const send = (index: number, lines: string) => {
+            const marker = `WRN marker-${++markerId}`;
+            return fixture
+              .emit(index, `${lines}${marker}\n`)
+              .pipe(Effect.andThen(awaitObserved(observed, marker)));
+          };
+          yield* send(
+            0,
+            "2026-12-08T10:00:00Z INF Starting metrics server on 127.0.0.1:4100/metrics\n" +
+              "2026-12-08T10:00:00Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+          );
+          const stallLine = (index: number) =>
+            `2026-12-08T10:00:00Z ERR Serve tunnel error error="timeout: no recent network activity" connIndex=${index} event=0 ip=198.41.192.7\n`;
+          yield* send(0, stallLine(0) + stallLine(1));
+          yield* TestClock.adjust(Duration.seconds(26));
+          yield* fixture.emit(0, stallLine(0) + stallLine(1));
+
+          // 1) While candidate binary resolution is in flight (activeRef cleared), old QUIC stays inspectable.
+          yield* Deferred.await(secondResolveEntered);
+          expect(yield* runtime.inspectConnector).toMatchObject({
+            pid: 800,
+            hostname: "live.example",
+            readyConnections: 2,
+            protocol: "quic",
+            edgeLocations: ["sjc06"],
+          });
+
+          // Release candidate spawn; before HTTP/2 registers, inspectConnector still reports PID 800.
+          yield* Deferred.succeed(releaseSecondResolve, undefined);
+          expect(yield* Queue.take(fixture.started)).toBe(1);
+          expect(yield* runtime.inspectConnector).toMatchObject({
+            pid: 800,
+            hostname: "live.example",
+            readyConnections: 2,
+            protocol: "quic",
+            edgeLocations: ["sjc06"],
+          });
+
+          // 2) Metrics read straddling registration cutover retries against the new HTTP/2 connector.
+          holdNextOldMetrics = true;
+          const straddlingInspect = yield* Effect.forkChild(runtime.inspectConnector);
+          yield* Deferred.await(oldMetricsStarted);
+          yield* send(
+            1,
+            "2026-12-08T10:00:30Z INF Starting metrics server on 127.0.0.1:4101/metrics\n" +
+              "2026-12-08T10:00:30Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=hkg01 protocol=http2\n",
+          );
+          yield* TestClock.adjust(Duration.zero);
+          expect(fixture.killed).toEqual([800]);
+          yield* Deferred.succeed(holdOldMetrics, undefined);
+          expect(yield* Fiber.join(straddlingInspect)).toMatchObject({
+            pid: 801,
+            hostname: "live.example",
+            readyConnections: 4,
+            protocol: "http2",
+            edgeLocations: ["hkg01"],
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "preserves the registered QUIC connector when a binary upgrade overlaps an unregistered HTTP/2 handoff",
+    () =>
+      withObservedOutput((observed) =>
+        Effect.gen(function* () {
+          const olderClient = {
+            status: "available",
+            executablePath: "/managed/2025.9.0/cloudflared",
+            source: "managed",
+            version: "2025.9.0",
+          } as const;
+          const pinnedClient = {
+            status: "available",
+            executablePath: "/managed/pinned/cloudflared",
+            source: "managed",
+            version: RelayClient.CLOUDFLARED_VERSION,
+          } as const;
+          let installed = false;
+          const releaseInstall = yield* Deferred.make<void>();
+          const fixture = yield* makeTransportSpawner();
+          const installPinned = Deferred.await(releaseInstall).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                installed = true;
+                return pinnedClient;
+              }),
+            ),
+          );
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            fixture.spawner,
+            Layer.succeed(
+              RelayClient.RelayClient,
+              RelayClient.RelayClient.of({
+                resolve: Effect.sync(() => (installed ? pinnedClient : olderClient)),
+                install: installPinned,
+                installWithProgress: () => installPinned,
+                pruneManagedVersions: Effect.void,
+              }),
+            ),
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(fixture.started)).toBe(0);
+          let markerId = 0;
+          const send = (index: number, lines: string) => {
+            const marker = `WRN marker-${++markerId}`;
+            return fixture
+              .emit(index, `${lines}${marker}\n`)
+              .pipe(Effect.andThen(awaitObserved(observed, marker)));
+          };
+          yield* send(
+            0,
+            "2026-12-08T10:00:00Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+          );
+          const stallLine = (index: number) =>
+            `2026-12-08T10:00:00Z ERR Serve tunnel error error="timeout: no recent network activity" connIndex=${index} event=0 ip=198.41.192.7\n`;
+          yield* send(0, stallLine(0) + stallLine(1));
+          yield* TestClock.adjust(Duration.seconds(26));
+          yield* fixture.emit(0, stallLine(0) + stallLine(1));
+          // Candidate B (HTTP/2 on older binary) starts while A stays alive.
+          expect(yield* Queue.take(fixture.started)).toBe(1);
+          expect(fixture.killed).toEqual([]);
+
+          // Pinned binary finishes installing while B is still unregistered; C replaces B directly
+          // without creating a multi-hop chain that could kill A when B stops.
+          yield* Deferred.succeed(releaseInstall, undefined);
+          expect(yield* Queue.take(fixture.started)).toBe(2);
+          expect(fixture.spawned[2]!.command).toBe(pinnedClient.executablePath);
+          expect(fixture.killed).toContain(801);
+          expect(fixture.killed).not.toContain(800);
+
+          // When C times out without registering, A is restored and HTTP/2 is rolled back.
+          yield* TestClock.adjust(Duration.minutes(2));
+          yield* TestClock.adjust(Duration.zero);
+          expect(fixture.killed).not.toContain(800);
+          expect(yield* runtime.inspectConnector).toMatchObject({ pid: 800, protocol: "quic" });
+          expect(yield* runtime.applyConfig(tunnelConfig)).toMatchObject({
+            status: "running",
+            pid: 800,
+          });
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps serving the registered QUIC connector while stopping an unregistered upgrade candidate on HTTP/2 fallback",
+    () =>
+      withObservedOutput((observed) =>
+        Effect.gen(function* () {
+          const olderClient = {
+            status: "available",
+            executablePath: "/managed/2025.9.0/cloudflared",
+            source: "managed",
+            version: "2025.9.0",
+          } as const;
+          const pinnedClient = {
+            status: "available",
+            executablePath: "/managed/pinned/cloudflared",
+            source: "managed",
+            version: RelayClient.CLOUDFLARED_VERSION,
+          } as const;
+          let installed = false;
+          const releaseInstall = yield* Deferred.make<void>();
+          const stoppingCandidate = yield* Deferred.make<void>();
+          const releaseCandidateStop = yield* Deferred.make<void>();
+          const outputs: Array<Queue.Queue<Uint8Array, Cause.Done>> = [];
+          const exits: Array<Deferred.Deferred<ChildProcessSpawner.ExitCode>> = [];
+          const started = yield* Queue.unbounded<number>();
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (!ChildProcess.isStandardCommand(command)) {
+                return yield* Effect.die("Expected standard command.");
+              }
+              const index = outputs.length;
+              const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+              const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+              outputs.push(output);
+              exits.push(exit);
+              const handle = ChildProcessSpawner.makeHandle({
+                ...makeHandle({
+                  pid: 800 + index,
+                  exitCode: Deferred.await(exit),
+                  output: Stream.fromQueue(output),
+                  onKill: () => {
+                    Deferred.doneUnsafe(exit, Exit.succeed(ChildProcessSpawner.ExitCode(143)));
+                  },
+                }),
+                kill: () =>
+                  (index === 1
+                    ? Deferred.succeed(stoppingCandidate, undefined).pipe(
+                        Effect.andThen(Deferred.await(releaseCandidateStop)),
+                      )
+                    : Effect.void
+                  ).pipe(
+                    Effect.andThen(
+                      Deferred.succeed(exit, ChildProcessSpawner.ExitCode(143)).pipe(Effect.asVoid),
+                    ),
+                  ),
+                isRunning: Deferred.isDone(exit).pipe(Effect.map((done) => !done)),
+              });
+              yield* Effect.addFinalizer(() => handle.kill().pipe(Effect.ignore));
+              yield* Queue.offer(started, index);
+              return handle;
+            }),
+          );
+          const installPinned = Deferred.await(releaseInstall).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                installed = true;
+                return pinnedClient;
+              }),
+            ),
+          );
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            spawner,
+            Layer.succeed(
+              RelayClient.RelayClient,
+              RelayClient.RelayClient.of({
+                resolve: Effect.sync(() => (installed ? pinnedClient : olderClient)),
+                install: installPinned,
+                installWithProgress: () => installPinned,
+                pruneManagedVersions: Effect.void,
+              }),
+            ),
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(yield* Queue.take(started)).toBe(0);
+          let markerId = 0;
+          const send = (index: number, lines: string) => {
+            const marker = `WRN marker-${++markerId}`;
+            return Queue.offer(
+              outputs[index]!,
+              new TextEncoder().encode(`${lines}${marker}\n`),
+            ).pipe(Effect.andThen(awaitObserved(observed, marker)));
+          };
+          yield* send(
+            0,
+            "2026-12-08T10:00:00Z INF Registered tunnel connection connIndex=0 connection=c0 event=0 ip=198.41.200.13 location=sjc06 protocol=quic\n",
+          );
+          // Upgrade spawns unregistered candidate #1 holding #0 as superseded.
+          yield* Deferred.succeed(releaseInstall, undefined);
+          expect(yield* Queue.take(started)).toBe(1);
+          expect(yield* runtime.inspectConnector).toMatchObject({ pid: 800, protocol: "quic" });
+
+          // Candidate #1 hits 3x TLS EOF -> switchToHttp2(keepPrevious=false) stops #1; while #1
+          // is mid-shutdown, #0 must remain inspectable without dropping to null.
+          yield* Queue.offer(
+            outputs[1]!,
+            new TextEncoder().encode(
+              'WRN Serve tunnel error error="TLS handshake with edge error: EOF" connIndex=0\n'.repeat(
+                3,
+              ),
+            ),
+          );
+          yield* Deferred.await(stoppingCandidate);
+          expect(yield* runtime.inspectConnector).toMatchObject({ pid: 800, protocol: "quic" });
+
+          yield* Deferred.succeed(releaseCandidateStop, undefined);
+          expect(yield* Queue.take(started)).toBe(2);
+          expect(yield* runtime.inspectConnector).toMatchObject({ pid: 800, protocol: "quic" });
+        }),
+      ),
   );
 
   it.effect("switches to HTTP/2 after three QUIC handshake timeouts at startup", () =>

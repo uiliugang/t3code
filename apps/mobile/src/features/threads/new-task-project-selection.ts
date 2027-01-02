@@ -1,4 +1,7 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import type { DevelopmentPreset } from "@t3tools/client-runtime/development-presets";
+import { chooseLoadBalancedEnvironment } from "@t3tools/client-runtime/load-balancing";
+import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import {
   derivePhysicalProjectKey,
@@ -8,8 +11,18 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  resolveRequiredSessionRepositories,
+  resolveTargetEnvironmentSessionMatch,
+} from "@t3tools/client-runtime/state/session-machine-targets";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { repositoryGroupingKeyOf, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import {
+  isRuntimeModeAbove,
+  repositoryGroupingKeyOf,
+  type EnvironmentId,
+  type HostResourcesSnapshot,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { fileBasename, foldLatinDiacritics } from "@t3tools/shared/path";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
@@ -143,6 +156,96 @@ export function resolveNewTaskScratchOption(input: {
 /** A workspace root's folder name on any host OS. Empty placeholder roots and drive roots have none. */
 export function workspaceFolderName(workspaceRoot: string): string | null {
   return /^(?:[a-zA-Z]:)?[/\\]*$/.test(workspaceRoot) ? null : fileBasename(workspaceRoot);
+}
+
+export function resolvePresetProject(
+  projects: readonly EnvironmentProject[],
+  selected: EnvironmentProject | null,
+  environmentId: EnvironmentId | null,
+) {
+  if (!selected || !environmentId || !isPickableProjectMember(selected)) return null;
+  if (selected.environmentId === environmentId) return selected;
+  const targets = projects.filter((project) => project.environmentId === environmentId);
+  const folders = targets.filter((project) => !isMultiRootProject(project));
+  if (!isMultiRootProject(selected))
+    return findSameRepositoryFolderProject(selected, folders) ?? null;
+  const required = resolveRequiredSessionRepositories({
+    activeProject: selected,
+    allProjects: projects,
+  });
+  if (
+    required?.kind !== "portable" ||
+    required.repositories.some(
+      ({ sourceProject }) =>
+        !sourceProject || !findSameRepositoryFolderProject(sourceProject, folders),
+    )
+  )
+    return null;
+  const match = resolveTargetEnvironmentSessionMatch({
+    required: required.repositories,
+    targetEnvironmentId: environmentId,
+    allProjects: targets,
+    sameFolder: true,
+    canCreateWorkspace: false,
+  });
+  return match?.kind === "existing-group" ? match.project : null;
+}
+
+export function presetEditorEnvironments(
+  requestedId: EnvironmentId | null,
+  target: EnvironmentProject | null,
+  currentId: EnvironmentId | null,
+) {
+  const targetId = requestedId ?? target?.environmentId ?? null;
+  return { targetId, optionsId: targetId ?? currentId };
+}
+
+export function automaticPresetProject(
+  projects: readonly EnvironmentProject[],
+  selected: EnvironmentProject | null,
+  preset: Pick<DevelopmentPreset, "instanceId" | "model" | "runtimeMode" | "workspace">,
+  environments: readonly { environmentId: EnvironmentId }[],
+  readHost: (id: EnvironmentId) => {
+    canOperate: boolean;
+    canWrite: boolean;
+    config: Pick<ServerConfig, "providers" | "settings" | "managedPolicy">;
+    alwaysOn?: boolean | undefined;
+  } | null,
+  readLoad: (id: EnvironmentId) => {
+    resources: HostResourcesSnapshot | null;
+    receivedAt: number;
+    pending: boolean;
+  },
+  now: number,
+) {
+  const candidates = environments.flatMap(({ environmentId }) => {
+    const project = resolvePresetProject(projects, selected, environmentId);
+    if (!project) return [];
+    const host = readHost(environmentId);
+    if (!host?.canOperate || (preset.workspace === "worktree" && !host.canWrite)) return [];
+    const { providers, settings, managedPolicy } = host.config;
+    const provider = providers.find((item) => item.instanceId === preset.instanceId);
+    if (
+      !provider ||
+      !provider.enabled ||
+      !provider.installed ||
+      (preset.model && !provider.models.some((model) => model.slug === preset.model)) ||
+      isRuntimeModeAbove(preset.runtimeMode, managedPolicy?.limits?.maxRuntimeMode) ||
+      (provider.supportedRuntimeModes?.length &&
+        !provider.supportedRuntimeModes.includes(preset.runtimeMode)) ||
+      !projectHasReadyProvider(true, { providers: [provider], settings, managedPolicy }, project.id)
+    )
+      return [];
+    return [{ project, environmentId, alwaysOn: host.alwaysOn, weight: 50 }];
+  });
+  if (candidates.length < 2) return candidates[0]?.project ?? null;
+  const snapshots = candidates.map((candidate) => ({
+    ...candidate,
+    ...readLoad(candidate.environmentId),
+  }));
+  if (snapshots.some((sample) => sample.pending)) return null;
+  const chosen = chooseLoadBalancedEnvironment(snapshots, now);
+  return candidates.find((candidate) => candidate.environmentId === chosen)?.project ?? null;
 }
 
 export function resolveEnvironmentProjectMatch(

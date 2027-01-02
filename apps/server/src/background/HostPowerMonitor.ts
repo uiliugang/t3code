@@ -53,7 +53,7 @@ export const make = Effect.fn("background.hostPower.make")(function* (
 ) {
   const initial = initialSnapshot ?? makeUnknownSnapshot("unknown", yield* DateTime.now);
   const latestRef = yield* Ref.make(initial);
-  const changes = yield* PubSub.sliding<HostPowerSnapshot>(1);
+  const changes = yield* PubSub.sliding<HostPowerSnapshot>(16);
 
   const report: HostPowerMonitor["Service"]["report"] = (snapshot) =>
     Ref.modify(latestRef, (current) => {

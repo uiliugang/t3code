@@ -37,6 +37,26 @@ beforeEach(() => {
   });
 });
 
+it("keeps a comparison per batch beside other tabs, and does not reopen a dismissed one on reload", async () => {
+  const store = useRightPanelStore.getState();
+  store.open(refA, "pull-requests");
+  store.openComparison(refA, refB.threadId);
+  store.openComparison(refA, refB.threadId);
+  const key = scopedThreadKey(refA);
+  const current = () => useRightPanelStore.getState().byThreadKey[key]!;
+  expect(current().surfaces.map((surface) => surface.kind)).toEqual([
+    "pull-requests",
+    "model-comparison",
+  ]);
+  store.openComparison(refA, ThreadId.make("later"));
+  expect(current().surfaces).toHaveLength(3);
+  store.closeSurface(refA, "model-comparison:later");
+  expect(current().activeSurfaceId).toBe("model-comparison:thread-B");
+  store.closeSurface(refA, "model-comparison:thread-B");
+  await reloadRightPanelStore();
+  expect(current().surfaces.map((surface) => surface.kind)).toEqual(["pull-requests"]);
+});
+
 async function reloadRightPanelStore() {
   const { storage, name } = useRightPanelStore.persist.getOptions();
   const persisted = await storage!.getItem(name!);

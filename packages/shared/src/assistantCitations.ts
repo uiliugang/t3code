@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   ASSISTANT_CITATION_CONTEXT_LENGTH,
   ASSISTANT_CITATION_MAX_COMMENT_LENGTH,
@@ -7,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import { codeProvenanceCitationsToPlainText } from "./codeProvenanceCitations.ts";
 
 const CITATION_PROTOCOL = "t3-citation:";
 const CITATION_HREF_PREFIX = `${CITATION_PROTOCOL}//v1/`;
@@ -52,6 +56,8 @@ export function formatAssistantCitationHref(citation: AssistantCitation): string
     suffix: citation.suffix,
   });
   if (citation.comment !== undefined) query.set("comment", citation.comment);
+  if (citation.bookmarkTextHash !== undefined)
+    query.set("bookmarkTextHash", citation.bookmarkTextHash);
   return `${CITATION_HREF_PREFIX}${path}?${query}`;
 }
 
@@ -76,8 +82,11 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
     }
     const requiredKeys = ["text", "start", "end", "prefix", "suffix"];
     const comment = url.searchParams.get("comment");
+    const bookmarkTextHash = url.searchParams.get("bookmarkTextHash");
+    if (comment !== null) requiredKeys.push("comment");
+    if (bookmarkTextHash !== null) requiredKeys.push("bookmarkTextHash");
     if (
-      url.searchParams.size !== requiredKeys.length + (comment === null ? 0 : 1) ||
+      url.searchParams.size !== requiredKeys.length ||
       requiredKeys.some((key) => url.searchParams.getAll(key).length !== 1)
     ) {
       return null;
@@ -97,6 +106,7 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
         prefix: url.searchParams.get("prefix"),
         suffix: url.searchParams.get("suffix"),
         ...(comment === null ? {} : { comment }),
+        ...(bookmarkTextHash === null ? {} : { bookmarkTextHash }),
       }),
     );
   } catch {
@@ -137,18 +147,21 @@ export function collectAssistantCitations(text: string) {
 }
 
 export function assistantCitationsToPlainText(prompt: string): string {
-  return prompt.replace(CITATION_LINK, (source: string, href: string) => {
-    const citation = parseAssistantCitationHref(href);
-    if (!citation) return source;
-    return citation.comment === undefined
-      ? citation.text
-      : `${citation.text}\nComment: ${citation.comment}`;
-  });
+  return codeProvenanceCitationsToPlainText(
+    prompt.replace(CITATION_LINK, (source: string, href: string) => {
+      const citation = parseAssistantCitationHref(href);
+      if (!citation) return source;
+      return citation.comment === undefined
+        ? citation.text
+        : `${citation.text}\nComment: ${citation.comment}`;
+    }),
+  );
 }
 
 export function expandAssistantCitationsForProvider(prompt: string): string {
-  const matches = collectAssistantCitations(prompt);
-  if (matches.length === 0) return prompt;
+  const source = codeProvenanceCitationsToPlainText(prompt);
+  const matches = collectAssistantCitations(source);
+  if (matches.length === 0) return source;
   const citations: { id: string; citation: AssistantCitation }[] = [];
   const idsBySource = new Map<string, string>();
   let cursor = 0;
@@ -158,12 +171,13 @@ export function expandAssistantCitationsForProvider(prompt: string): string {
     if (!id) {
       id = `assistant-quote-${citations.length + 1}`;
       idsBySource.set(match.source, id);
-      citations.push({ id, citation: match.citation });
+      const { bookmarkTextHash: _localAnchor, ...citation } = match.citation;
+      citations.push({ id, citation });
     }
-    text += `${prompt.slice(cursor, match.start)}[${id}]`;
+    text += `${source.slice(cursor, match.start)}[${id}]`;
     cursor = match.end;
   }
-  text += prompt.slice(cursor);
+  text += source.slice(cursor);
   const data = JSON.stringify(citations, null, 2)
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
@@ -227,6 +241,7 @@ export type AssistantTextSelector = {
   readonly end: number;
   readonly prefix: string;
   readonly suffix: string;
+  readonly bookmarkTextHash?: string;
 };
 
 function normalizeWhitespace(text: string): string {
@@ -267,7 +282,7 @@ export function createAssistantTextSelector(
   };
 }
 
-/** Offsets use normalized UTF-16 units. Saved offsets may drift, so they cannot break context ties. */
+/** Only bookmarks bound to the same rendered text can use an offset to break context ties. */
 export function findAssistantCitationText(
   text: string,
   selector: AssistantTextSelector,
@@ -291,6 +306,12 @@ export function findAssistantCitationText(
     matchesContext(selector.start, selector.end)
       ? { start: selector.start, end: selector.end }
       : null;
+  if (selector.bookmarkTextHash !== undefined) {
+    return match &&
+      bytesToHex(sha256(utf8ToBytes(normalized.trimEnd()))) === selector.bookmarkTextHash
+      ? match
+      : null;
+  }
   let onlyQuote: { start: number; end: number } | null = null;
   let quoteCount = 0;
 

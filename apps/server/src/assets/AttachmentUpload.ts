@@ -1,3 +1,4 @@
+import * as IncidentLog from "../diagnostics/IncidentLog.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- exclusive copy and streaming hashes are filesystem boundaries missing from Effect's API.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -134,7 +135,9 @@ export const validateAttachmentUploadToken = Effect.fn("AttachmentUpload.validat
   const signer = yield* AssetSigner.AssetSigner;
   const verified = yield* signer.verify(encodedPayload, signature).pipe(
     Effect.tapError((cause) =>
-      Effect.logError("Failed to load the attachment upload signing key.", { cause }),
+      Effect.logError("Failed to load the attachment upload signing key.", { cause }).pipe(
+        Effect.andThen(IncidentLog.record("AttachmentUpload.signingKey")),
+      ),
     ),
     Effect.orElseSucceed(() => false),
   );

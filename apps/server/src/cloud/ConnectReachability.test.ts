@@ -28,6 +28,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import { CLOUD_ENDPOINT_RUNTIME_CONFIG } from "./config.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import {
@@ -822,6 +823,65 @@ describe("ConnectReachability tailscale and edge probes", () => {
       expect(result).toMatchObject({ cause: "dns_failed", hint: exitNodeHint });
       expect(tcpCalls).toBe(0);
       expect(counter.spawns).toBe(1);
+    }),
+  );
+
+  it.effect("annotates probe RTT, probe kind, protocol, and edge locations on spans", () =>
+    Effect.gen(function* () {
+      const okCollector = makeSpanCollector();
+      const okResult = yield* runCheck(
+        reachabilityLayer(
+          Effect.succeed({ status: 200, body: JSON.stringify(descriptor) }),
+          noRestart,
+          {
+            connector: { ...connected, edgeLocations: ["hkg01", "sjc06"] },
+          },
+        ),
+      ).pipe(Effect.withTracer(okCollector.tracer));
+      expect(okResult).toMatchObject({ status: "reachable" });
+      const okProbeSpan = okCollector.ended.find(
+        (span) => span.name === "ConnectReachability.probeEndpoint",
+      );
+      expect(okProbeSpan?.attributes.get("connect.probe.kind")).toBe("status");
+      expect(okProbeSpan?.attributes.get("connect.probe.status")).toBe(200);
+      expect(typeof okProbeSpan?.attributes.get("connect.probe.rtt_ms")).toBe("number");
+      const okCheckSpan = okCollector.ended.find(
+        (span) => span.name === "ConnectReachability.check",
+      );
+      expect(okCheckSpan?.attributes.get("connect.connector.protocol")).toBe("quic");
+      expect(okCheckSpan?.attributes.get("connect.connector.edge_locations")).toBe("hkg01,sjc06");
+
+      const dnsCollector = makeSpanCollector();
+      const endpointStarted = yield* Deferred.make<void>();
+      const dohStarted = yield* Deferred.make<void>();
+      const dnsFiber = yield* runCheck(
+        reachabilityLayer(
+          (request) =>
+            request.url.startsWith("https://1.1.1.1/dns-query")
+              ? Deferred.succeed(dohStarted, undefined).pipe(
+                  Effect.andThen(Effect.sleep(Duration.millis(2_500))),
+                  Effect.andThen(
+                    Effect.succeed({ status: 200, body: JSON.stringify({ Status: 0 }) }),
+                  ),
+                )
+              : Deferred.succeed(endpointStarted, undefined).pipe(
+                  Effect.andThen(Effect.sleep(Duration.millis(120))),
+                  Effect.andThen(lookupFailed("ENOTFOUND")),
+                ),
+          noRestart,
+        ),
+      ).pipe(Effect.withTracer(dnsCollector.tracer), Effect.forkChild);
+      yield* Deferred.await(endpointStarted);
+      yield* TestClock.adjust(Duration.millis(120));
+      yield* Deferred.await(dohStarted);
+      yield* TestClock.adjust(Duration.millis(2_500));
+      const dnsResult = yield* Fiber.join(dnsFiber);
+      expect(dnsResult).toMatchObject({ cause: "dns_failed" });
+      const dnsProbeSpan = dnsCollector.ended.find(
+        (span) => span.name === "ConnectReachability.probeEndpoint",
+      );
+      expect(dnsProbeSpan?.attributes.get("connect.probe.kind")).toBe("dns_failed");
+      expect(dnsProbeSpan?.attributes.get("connect.probe.rtt_ms")).toBe(120);
     }),
   );
 });

@@ -168,6 +168,7 @@ vi.mock("./use-composer-drafts", async () => {
     appendComposerDraftAttachments: vi.fn(),
     clearComposerDraft: vi.fn(),
     clearComposerDraftContent: vi.fn(),
+    dropUnreadableComposerDrafts: () => [],
     flushComposerDrafts: vi.fn(async () => {}),
     getComposerDraftSnapshot: vi.fn(() => ({ text: state.draftText, attachments: [] })),
     mergeComposerDraftContent: vi.fn(async (_key: string, input: { text: string }) => {

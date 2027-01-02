@@ -299,6 +299,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const reportStatus: PreviewManager["Service"]["reportStatus"] = Effect.fn(
     "PreviewManager.reportStatus",
   )(function* (input) {
+    // Status reports can lag behind a close or arrive from another client; ignore them like close does.
     yield* mutateExistingSession(
       input.threadId,
       input.tabId,
@@ -344,7 +345,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           result: undefined as void,
         };
       }),
-    );
+    ).pipe(Effect.catchTags({ PreviewSessionLookupError: () => Effect.void }));
   });
 
   const markHeadless: PreviewManager["Service"]["markHeadless"] = Effect.fn(

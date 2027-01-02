@@ -3993,6 +3993,102 @@ describe("UsageService", () => {
   );
 
   it.effect(
+    "slices a settled month across restart and midnight, then replaces corrected days without counting sessions twice",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        const month = { ...WINDOW, sinceDay: UsageDay.make("2026-07-04") };
+        const week = { ...WINDOW, sinceDay: UsageDay.make("2026-07-27") };
+        const tomorrow = {
+          ...week,
+          sinceDay: UsageDay.make("2026-07-28"),
+          untilDay: UsageDay.make("2026-08-03"),
+        };
+        const lines =
+          claudeLine(1, 100, "claude-fable-5", "old").replace("08-01", "07-05") +
+          claudeLine(2, 5) +
+          claudeLine(3, 7).replace("08-01", "08-02") +
+          claudeLine(4, 11, "other") +
+          claudeLine(5, 13, "other", "second");
+        yield* TestClock.setTime(Date.parse("2026-08-02T18:00:00Z"));
+        yield* Effect.promise(() => NodeFSP.writeFile(transcript, lines));
+        yield* Effect.gen(function* () {
+          const first = yield* UsageService.make;
+          const original = yield* first.readSummary(month);
+          assert.strictEqual(original.sources[0]?.distinctSessions, 3);
+          yield* first.awaitPersisted;
+          yield* TestClock.setTime(Date.parse("2026-08-03T11:00:00Z"));
+          const restarted = yield* UsageService.make;
+          for (const service of [first, restarted]) {
+            const saved = yield* service.readSummary({ ...week, provisional: true });
+            assert.strictEqual(saved.readAt, original.readAt);
+            assert.strictEqual(saved.sinceDay, week.sinceDay);
+            assert.strictEqual(saved.sources[0]?.distinctSessions, 2);
+            assert.isTrue(saved.sources[0]?.refreshing);
+            assert.strictEqual(totalOutputTokens(saved), 36);
+            assert.notStrictEqual(saved.revision, original.revision);
+            const rolled = yield* service.readSummary({ ...tomorrow, provisional: true });
+            assert.strictEqual(rolled.readAt, original.readAt);
+            assert.strictEqual(rolled.untilDay, tomorrow.untilDay);
+            assert.deepStrictEqual(rolled.buckets, saved.buckets);
+            assert.notStrictEqual(rolled.revision, saved.revision);
+          }
+          const exact = yield* restarted.readSummary(tomorrow);
+          const repeated = yield* restarted.readSummary({
+            ...tomorrow,
+            provisional: true,
+            ifRevision: exact.revision,
+          });
+          assert.isTrue(repeated.notModified);
+          assert.isTrue(repeated.sources[0]?.refreshing);
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(
+              transcript,
+              lines.replace(claudeLine(2, 5), claudeLine(2, 50)) +
+                claudeLine(6, 9).replace("08-01", "08-03"),
+            ),
+          );
+          const corrected = yield* restarted.readSummary({ ...tomorrow, awaitRefresh: true });
+          assert.strictEqual(totalOutputTokens(corrected), 90);
+          assert.closeTo(
+            corrected.buckets.find((bucket) => bucket.model === "claude-fable-5")?.costUsd ?? -1,
+            10 * 1e-5 + 50 * 5e-5,
+            1e-12,
+          );
+          assert.notStrictEqual(corrected.revision, exact.revision);
+          yield* restarted.awaitPersisted;
+          const reloaded = yield* UsageService.make;
+          const saved = yield* reloaded.readSummary({ ...tomorrow, provisional: true });
+          assert.deepStrictEqual(saved.buckets, corrected.buckets);
+          assert.strictEqual(saved.revision, corrected.revision);
+          const shifted = yield* reloaded.readSummary({
+            ...tomorrow,
+            timeZone: "Pacific/Honolulu",
+            provisional: true,
+          });
+          assert.strictEqual(shifted.timeZone, "Pacific/Honolulu");
+          assert.strictEqual(saved.sources[0]?.distinctSessions, 2);
+          const filtered = yield* reloaded.readSummary({
+            ...tomorrow,
+            modelFilter: { include: [{ model: "other" }] },
+            provisional: true,
+          });
+          assert.strictEqual(totalOutputTokens(filtered), 24);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-daily",
+              home,
+              settings,
+              ratesDocument: COPY_RATES,
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
     "answers cold provisional reads from the persisted summary snapshot, omits secrets from its cache key, and invalidates it when rates change",
     () =>
       Effect.gen(function* () {
@@ -4057,7 +4153,7 @@ describe("UsageService", () => {
           yield* service.awaitPersisted;
 
           const { stateDir } = yield* ServerConfig.ServerConfig;
-          const summaryPath = NodePath.join(stateDir, "usage-summary-cache-v1.json");
+          const summaryPath = NodePath.join(stateDir, "usage-summary-cache-v2.json");
           const fileSystem = yield* FileSystem.FileSystem;
           assert.isTrue(yield* fileSystem.exists(summaryPath));
           const persistedText = yield* fileSystem.readFileString(summaryPath);
@@ -4069,7 +4165,7 @@ describe("UsageService", () => {
           assert.include(persistedText, piSessionDir);
           assert.include(persistedText, "sha256:");
 
-          // Restart serves provisional directly from usage-summary-cache-v1.json with refreshing: true.
+          // Restart serves provisional directly from usage-summary-cache-v2.json with refreshing: true.
           yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 9)));
           const restarted = yield* UsageService.make;
           const fast = yield* restarted.readSummary({ ...WINDOW, provisional: true });

@@ -66,6 +66,8 @@ export interface ConnectorFacts {
   /** The local origin that remote config routes the public hostname to. */
   readonly origin: string | null;
   readonly protocol: string | null;
+  /** Unique Cloudflare edge IATA location codes reported by registered tunnel connections. */
+  readonly edgeLocations?: ReadonlyArray<string>;
   /** When this tunnel last connected, or was configured if later. Restarts alone keep it. */
   readonly connectedOrConfiguredAt: Effect.Effect<number>;
 }
@@ -115,6 +117,7 @@ interface ActiveConnector {
   readonly registered: Deferred.Deferred<void>;
   readonly metricsAddress: Deferred.Deferred<string>;
   readonly protocol: Ref.Ref<string | null>;
+  readonly edgeLocations: Ref.Ref<ReadonlyMap<string, string>>;
   /** `--protocol http2` came from the automatic fallback, so it rolls back if it never registers. */
   readonly automaticHttp2: boolean;
   readonly superseded: Ref.Ref<ActiveConnector | null>;
@@ -141,6 +144,7 @@ const RELAY_CLIENT_FORCE_KILL_AFTER = Duration.seconds(5);
 const RELAY_CLIENT_METRICS_LINE = /\bStarting metrics server on (127\.0\.0\.1:\d+)\/metrics\b/u;
 const RELAY_CLIENT_PROTOCOL = /\bprotocol=(\w+)/u;
 const RELAY_CLIENT_CONN_INDEX = /\bconnIndex=(\d+)/u;
+const RELAY_CLIENT_LOCATION = /\blocation=([a-z0-9_-]+)/iu;
 // cloudflared's metrics server: `/ready` answers 200 or 503 with this body, and
 // `/config` holds the ingress rules the edge pushed after the first connection.
 const ConnectorReadyBody = Schema.Struct({ readyConnections: Schema.Number });
@@ -164,6 +168,8 @@ const ConnectorConfigBody = Schema.Struct({
 const QUIC_STALLS_BEFORE_HTTP2 = 30;
 const QUIC_OUTAGES_BEFORE_HTTP2 = 3;
 const QUIC_OUTAGE_SPAN_MS = 10_000;
+const QUIC_SUSTAINED_OUTAGE_DURATION_MS = 25_000;
+const QUIC_SUSTAINED_OUTAGE_MIN_STALLS = 4;
 const QUIC_STALL_WINDOW_MS = 5 * 60_000;
 const TRANSPORT_WARNING_INTERVAL_MS = 30_000;
 // cloudflared exits when its first QUIC registration times out, before its own fallback runs.
@@ -291,6 +297,8 @@ export const make = Effect.gen(function* () {
   // Without T3 Connect no connector ever runs, whoever asks for one.
   const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
   const activeRef = yield* Ref.make<ActiveConnector | null>(null);
+  // Keeps a detached live registered connector inspectable while its replacement resolves/spawns.
+  const handoffPreviousRef = yield* Ref.make<ActiveConnector | null>(null);
   const desiredConfigRef = yield* Ref.make<RelayManagedEndpointRuntimeConfig | null>(null);
   const connectedOrConfiguredAtRef = yield* Ref.make(0);
   const tunnelWanted = yield* SubscriptionRef.make(false);
@@ -499,6 +507,7 @@ export const make = Effect.gen(function* () {
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const previous = yield* detachPrevious;
+        yield* Ref.set(handoffPreviousRef, previous);
         const status = yield* restore(reconcileConfig(config, previous)).pipe(
           Effect.onInterrupt(() =>
             Ref.get(activeRef).pipe(
@@ -512,13 +521,43 @@ export const make = Effect.gen(function* () {
         if (!next) {
           yield* onStartFailure(status);
           if (yield* restorePreviousConnector(previous, null)) {
+            if (previous && (yield* Ref.get(http2Ref))) {
+              const previousUsesHttp2 =
+                previous.automaticHttp2 || (yield* Ref.get(previous.protocol)) === "http2";
+              if (!previousUsesHttp2) {
+                yield* rollBackHttp2("failed to start");
+                yield* Ref.update(savedHintRef, (hint) => (hint === "saved" ? "suspect" : hint));
+              }
+            }
             return;
           }
           yield* stopConnector(previous);
           yield* offerRecovery(config);
         }
-      }),
+      }).pipe(Effect.ensuring(Ref.set(handoffPreviousRef, null))),
     );
+
+  // Preserve the single live registered rollback target so overlapping handoffs never build a
+  // multi-hop superseded chain whose intermediate failure tears down the serving connector.
+  const detachLiveFallback = Effect.gen(function* () {
+    const active = yield* Ref.get(activeRef);
+    if (!active) return null;
+    if (yield* Deferred.isDone(active.registered)) {
+      yield* Ref.set(handoffPreviousRef, active);
+      yield* Ref.set(activeRef, null);
+      yield* stopSuperseded(active);
+      return active;
+    }
+    const previous = yield* Ref.getAndSet(active.superseded, null);
+    if (previous) {
+      yield* Ref.set(handoffPreviousRef, previous);
+      yield* Ref.set(activeRef, null);
+      yield* stopConnector(active);
+      return previous;
+    }
+    yield* Ref.set(activeRef, null);
+    return active;
+  });
 
   // Lives until connector exit and starts replacements; avoid nested lifetime spans.
   const superviseConnector = Effect.fnUntraced(
@@ -695,11 +734,8 @@ export const make = Effect.gen(function* () {
                         version: installed.version,
                         previousVersion: active?.executable.version,
                       });
-                      yield* handoffConnector(
-                        desiredConfig,
-                        Ref.getAndSet(activeRef, null),
-                        (status) =>
-                          Effect.logWarning("Relay client did not start after the update", status),
+                      yield* handoffConnector(desiredConfig, detachLiveFallback, (status) =>
+                        Effect.logWarning("Relay client did not start after the update", status),
                       );
                     }),
                   ),
@@ -884,10 +920,25 @@ export const make = Effect.gen(function* () {
       tunnelId: connector.config.tunnelId,
       tunnelName: connector.config.tunnelName,
     });
-    // Shutdown must not interrupt cleanup after active ownership is cleared.
+    // Keep an already-registered QUIC connector running as superseded until HTTP/2 registers
+    // so live remote sessions do not drop during transport fallback; unregistered startup
+    // connectors have no live traffic to preserve and stop immediately.
+    const keepPrevious = yield* Deferred.isDone(connector.registered);
     yield* handoffConnector(
       desiredConfig,
-      Ref.getAndSet(connector.superseded, null).pipe(Effect.tap(() => stopActive)),
+      keepPrevious
+        ? stopSuperseded(connector).pipe(
+            Effect.andThen(Ref.set(handoffPreviousRef, connector)),
+            Effect.andThen(Ref.getAndSet(activeRef, null)),
+          )
+        : Ref.getAndSet(connector.superseded, null).pipe(
+            Effect.tap((previous) => Ref.set(handoffPreviousRef, previous)),
+            Effect.tap(() => stopActive),
+          ),
+      () =>
+        Ref.get(http2Ref).pipe(
+          Effect.flatMap((http2) => (http2 ? rollBackHttp2("failed to start") : Effect.void)),
+        ),
     );
   }, reconcileSemaphore.withPermits(1));
 
@@ -945,6 +996,13 @@ export const make = Effect.gen(function* () {
       readonly start: number;
       readonly indexes: ReadonlySet<string>;
     }> = [];
+    // Track sustained post-registration outages separately from the 10s repeated-outage grouping
+    // so a re-registration strictly resets the sustained outage window, indexes, and stall count.
+    let sustainedOutage: {
+      readonly start: number;
+      readonly indexes: ReadonlySet<string>;
+      readonly count: number;
+    } | null = null;
     // A timeout came after the last registration, so later timeouts continue that outage.
     let quicOutageOpen = false;
 
@@ -968,14 +1026,36 @@ export const make = Effect.gen(function* () {
         ? [...recent.slice(0, -1), { ...newest, indexes: new Set([...newest.indexes, ...added]) }]
         : [...recent, { start: now, indexes: new Set(added) }];
       quicOutageOpen = true;
+      if (registered) {
+        sustainedOutage =
+          sustainedOutage !== null && now - sustainedOutage.start < QUIC_STALL_WINDOW_MS
+            ? {
+                start: sustainedOutage.start,
+                indexes: new Set([...sustainedOutage.indexes, ...added]),
+                count: sustainedOutage.count + 1,
+              }
+            : { start: now, indexes: new Set(added), count: 1 };
+      }
       // Before registration only connIndex=0 dials, so each startup outage counts.
       const outages = quicOutages.filter((outage) => !registered || outage.indexes.size >= 2);
       const repeated = outages.length >= QUIC_OUTAGES_BEFORE_HTTP2;
-      if (!repeated && stalls.length < QUIC_STALLS_BEFORE_HTTP2) return;
+      const isSustainedOutage =
+        registered &&
+        sustainedOutage !== null &&
+        sustainedOutage.indexes.size >= 2 &&
+        sustainedOutage.count >= QUIC_SUSTAINED_OUTAGE_MIN_STALLS &&
+        now - sustainedOutage.start >= QUIC_SUSTAINED_OUTAGE_DURATION_MS;
+      if (!repeated && !isSustainedOutage && stalls.length < QUIC_STALLS_BEFORE_HTTP2) return;
       quicOutages = [];
+      sustainedOutage = null;
+      quicOutageOpen = false;
       yield* Ref.set(quicStallsRef, []);
       yield* Effect.logWarning("Relay client QUIC connections keep timing out; requesting HTTP/2", {
-        reason: repeated ? "repeated-outages" : "sustained-stall",
+        reason: repeated
+          ? "repeated-outages"
+          : isSustainedOutage
+            ? "sustained-outage"
+            : "sustained-stall",
         outages: outages.length,
         stalls: stalls.length,
         windowMs: QUIC_STALL_WINDOW_MS,
@@ -1005,14 +1085,31 @@ export const make = Effect.gen(function* () {
             rejectedRegistrations = 0;
             warningTracker.registered();
             const protocol = RELAY_CLIENT_PROTOCOL.exec(line)?.[1] ?? null;
+            const connIndex = RELAY_CLIENT_CONN_INDEX.exec(line)?.[1] ?? "0";
+            const location = RELAY_CLIENT_LOCATION.exec(line)?.[1]?.toLowerCase() ?? null;
             return Deferred.succeed(connector.registered, undefined).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
                   quicOutageOpen = false;
+                  sustainedOutage = null;
                 }),
               ),
               Effect.andThen(Ref.set(quicStartupFailuresRef, 0)),
               Effect.andThen(Ref.set(connector.protocol, protocol)),
+              Effect.andThen(
+                Ref.update(connector.edgeLocations, (current) => {
+                  if (location === null) {
+                    if (!current.has(connIndex)) return current;
+                    const next = new Map(current);
+                    next.delete(connIndex);
+                    return next;
+                  }
+                  if (current.get(connIndex) === location) return current;
+                  const next = new Map(current);
+                  next.set(connIndex, location);
+                  return next;
+                }),
+              ),
               Effect.andThen(Effect.all([Ref.get(activeRef), Clock.currentTimeMillis])),
               Effect.tap(([active, now]) =>
                 active === connector
@@ -1035,7 +1132,10 @@ export const make = Effect.gen(function* () {
                 ),
               ),
               Effect.andThen(
-                Effect.logInfo("Relay client tunnel connection registered", attributes),
+                Effect.logInfo("Relay client tunnel connection registered", {
+                  ...attributes,
+                  ...(location !== null ? { edgeLocation: location } : {}),
+                }),
               ),
               Effect.andThen(Queue.offer(tunnelConnections, undefined)),
               Effect.andThen(Queue.offer(readinessChanges, undefined)),
@@ -1051,8 +1151,23 @@ export const make = Effect.gen(function* () {
               Effect.asVoid,
             );
           }
-          case "unregistered":
-            return Effect.logInfo("Relay client tunnel connection unregistered", attributes);
+          case "unregistered": {
+            const connIndex = RELAY_CLIENT_CONN_INDEX.exec(line)?.[1];
+            return (
+              connIndex === undefined
+                ? Effect.void
+                : Ref.update(connector.edgeLocations, (current) => {
+                    if (!current.has(connIndex)) return current;
+                    const next = new Map(current);
+                    next.delete(connIndex);
+                    return next;
+                  })
+            ).pipe(
+              Effect.andThen(
+                Effect.logInfo("Relay client tunnel connection unregistered", attributes),
+              ),
+            );
+          }
           case "warning":
             return Effect.gen(function* () {
               // Every timeout/rejection still counts toward transport recovery, including suppressed logs.
@@ -1286,6 +1401,7 @@ export const make = Effect.gen(function* () {
                   registered: yield* Deferred.make<void>(),
                   metricsAddress: yield* Deferred.make<string>(),
                   protocol: yield* Ref.make<string | null>(null),
+                  edgeLocations: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
                   automaticHttp2: http2,
                   superseded: yield* Ref.make<ActiveConnector | null>(superseded),
                 } satisfies ActiveConnector;
@@ -1393,41 +1509,84 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
 
-  const inspectConnector = Effect.gen(function* () {
+  // During a make-before-break handoff, keep reporting the live registered superseded connector
+  // until the replacement registers so reachability, failover, and guest-share checks stay green.
+  const resolveServingConnector = Effect.gen(function* () {
     const active = yield* Ref.get(activeRef);
-    if (!active || !(yield* active.child.isRunning.pipe(Effect.orElseSucceed(() => false)))) {
+    if (!active) {
+      const handoffPrevious = yield* Ref.get(handoffPreviousRef);
+      if (
+        handoffPrevious &&
+        (yield* Deferred.isDone(handoffPrevious.registered)) &&
+        (yield* handoffPrevious.child.isRunning.pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return handoffPrevious;
+      }
       return null;
     }
-    const pid = Number(active.child.pid);
-    const protocol = yield* Ref.get(active.protocol);
-    const connectedOrConfiguredAt = Ref.get(connectedOrConfiguredAtRef);
-    if (!(yield* Deferred.isDone(active.metricsAddress))) {
+    const activeRunning = yield* active.child.isRunning.pipe(Effect.orElseSucceed(() => false));
+    if (activeRunning && (yield* Deferred.isDone(active.registered))) {
+      return active;
+    }
+    const superseded = yield* Ref.get(active.superseded);
+    if (
+      superseded &&
+      superseded.configKey === active.configKey &&
+      (yield* Deferred.isDone(superseded.registered)) &&
+      (yield* superseded.child.isRunning.pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      return superseded;
+    }
+    return activeRunning ? active : null;
+  });
+
+  const inspectConnector = Effect.gen(function* () {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const active = yield* resolveServingConnector;
+      if (!active) {
+        return null;
+      }
+      const pid = Number(active.child.pid);
+      const protocol = yield* Ref.get(active.protocol);
+      const edgeLocations = Array.from(
+        new Set((yield* Ref.get(active.edgeLocations)).values()),
+      ).toSorted();
+      const connectedOrConfiguredAt = Ref.get(connectedOrConfiguredAtRef);
+      if (!(yield* Deferred.isDone(active.metricsAddress))) {
+        const current = yield* resolveServingConnector;
+        if (attempt === 0 && current !== null && current !== active) continue;
+        return {
+          pid,
+          readyConnections: null,
+          hostname: null,
+          origin: null,
+          protocol,
+          ...(edgeLocations.length > 0 ? { edgeLocations } : {}),
+          connectedOrConfiguredAt,
+        } satisfies ConnectorFacts;
+      }
+      const metricsUrl = `http://${yield* Deferred.await(active.metricsAddress)}`;
+      const [ready, config] = yield* Effect.all(
+        [
+          readMetrics(`${metricsUrl}/ready`, ConnectorReadyBody),
+          readMetrics(`${metricsUrl}/config`, ConnectorConfigBody),
+        ],
+        { concurrency: 2 },
+      );
+      const current = yield* resolveServingConnector;
+      if (attempt === 0 && current !== null && current !== active) continue;
+      const hostnameRule = config?.config.ingress?.find((rule) => rule.hostname);
       return {
         pid,
-        readyConnections: null,
-        hostname: null,
-        origin: null,
+        readyConnections: ready?.readyConnections ?? null,
+        hostname: hostnameRule?.hostname ?? null,
+        origin: hostnameRule?.service ?? null,
         protocol,
+        ...(edgeLocations.length > 0 ? { edgeLocations } : {}),
         connectedOrConfiguredAt,
       } satisfies ConnectorFacts;
     }
-    const metricsUrl = `http://${yield* Deferred.await(active.metricsAddress)}`;
-    const [ready, config] = yield* Effect.all(
-      [
-        readMetrics(`${metricsUrl}/ready`, ConnectorReadyBody),
-        readMetrics(`${metricsUrl}/config`, ConnectorConfigBody),
-      ],
-      { concurrency: 2 },
-    );
-    const hostnameRule = config?.config.ingress?.find((rule) => rule.hostname);
-    return {
-      pid,
-      readyConnections: ready?.readyConnections ?? null,
-      hostname: hostnameRule?.hostname ?? null,
-      origin: hostnameRule?.service ?? null,
-      protocol,
-      connectedOrConfiguredAt,
-    } satisfies ConnectorFacts;
+    return null;
   });
 
   const runtime = CloudManagedEndpointRuntime.of({

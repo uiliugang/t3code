@@ -1480,14 +1480,17 @@ function deliveryFixture(
   };
 }
 
-it("creates an MCM plan and navigates when the server reuses an existing session", async () => {
-  using fixture = deliveryFixture(makeDeliveryItem());
+it("offers manual MCM actions after acceptance and opens a reused session only on click", async () => {
+  const item = { ...makeDeliveryItem(), status: "done" as const, acceptedAt: DELIVERY_NOW };
+  using fixture = deliveryFixture(item);
   mocks.createMcmCommand.mockResolvedValueOnce({
     _tag: "Success",
-    value: { threadId: MCM_THREAD, reused: true, item: makeDeliveryItem() },
+    value: { threadId: MCM_THREAD, reused: true, item },
   });
   await using screen = await render(fixture.panel);
 
+  await expect.element(screen.getByRole("button", { name: "Skip release & finish" })).toBeEnabled();
+  expect(mocks.createMcmCommand).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Create MCM" }));
   await vi.waitFor(() => expect(mocks.createMcmCommand).toHaveBeenCalledTimes(1));
   expect(mocks.createMcmCommand).toHaveBeenCalledWith({

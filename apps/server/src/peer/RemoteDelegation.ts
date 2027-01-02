@@ -20,6 +20,7 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
+  type OrchestratorMcpThreadWaitResult,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2RunStatus,
   type OrchestrationV2Subagent,
@@ -57,6 +58,7 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
+import * as TaskBudgets from "../orchestration-v2/TaskBudgets.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -65,6 +67,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { remoteQuestionNotice } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -200,6 +203,31 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
 
+/**
+ * Whether a failed launch is known not to have started a thread there. A lost transport that may
+ * have delivered the request, or an unstructured failure, leaves the outcome unknown so its
+ * reservation must stay held for verification or manual release.
+ */
+const launchDefinitelyNotStarted = (error: OrchestratorMcpFailure) => {
+  if (PeerMcpClient.isPeerLinkExpiredFailure(error)) return true;
+  if (PeerMcpClient.isPeerTransportFailure(error)) {
+    return (
+      error.loss.kind === "unreachable" ||
+      error.loss.kind === "sessionNotStarted" ||
+      (error.loss.kind === "gateway" && !error.loss.toolRequestSent)
+    );
+  }
+  return (
+    error.code === "provider_unavailable" ||
+    error.code === "model_unavailable" ||
+    error.code === "invalid_request" ||
+    error.code === "target_required" ||
+    error.code === "capability_denied" ||
+    isModeRefusal(error) ||
+    isFinal(error)
+  );
+};
+
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -207,6 +235,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const budgets = Option.getOrUndefined(yield* Effect.serviceOption(TaskBudgets.TaskBudgets));
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const crypto = yield* Digest.Digest;
@@ -535,8 +564,59 @@ const make = Effect.gen(function* () {
           : input.isolation === "shared"
             ? ({ type: "root" } as const)
             : undefined;
+      const commandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      const budgetSlot = IdAllocator.derive.delegatedTaskNode({ commandId });
+      let reservation: { readonly existing: boolean; verifiedAbsent: boolean } | undefined;
+      let launchScope = scope;
+      if (budgets) {
+        const claim = yield* budgets.reserveRemoteSlot(parent.thread.id, budgetSlot).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Task budget reservation failed", { cause }),
+          ),
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Cannot verify the task budget.",
+              }),
+          ),
+        );
+        if (claim.blocked)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: claim.blocked,
+          });
+        reservation = { existing: claim.existing, verifiedAbsent: false };
+        if (claim.tracked) launchScope = { ...scope, budgetAdmission: "owner" };
+        // A reservation left by an earlier attempt may already have launched there. Verify
+        // before replaying, and never release or replay when it cannot be verified.
+        if (claim.existing) {
+          reservation.verifiedAbsent = yield* forwarding
+            .call(scope, RemoteThreadListTool, target.environmentId, {
+              allProjects: true,
+              clientRequestId: remoteLaunchKey,
+              includeSubagents: true,
+            })
+            .pipe(
+              Effect.map((listed) => listed.threads.length === 0),
+              Effect.tapError((cause) =>
+                Effect.logWarning("Could not verify an unconfirmed remote launch", {
+                  parentThreadId: parent.thread.id,
+                  environmentId: target.environmentId,
+                  cause,
+                }).pipe(
+                  Effect.andThen(
+                    budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore),
+                  ),
+                ),
+              ),
+            );
+        }
+      }
       const launched = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
+        .call(launchScope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
           title,
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
@@ -555,6 +635,14 @@ const make = Effect.gen(function* () {
           },
         })
         .pipe(
+          Effect.tapError((error) =>
+            budgets && reservation
+              ? launchDefinitelyNotStarted(error) &&
+                (!reservation.existing || reservation.verifiedAbsent)
+                ? budgets.reserveRemote(parent.thread.id, budgetSlot, true).pipe(Effect.ignore)
+                : budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore)
+              : Effect.void,
+          ),
           Effect.catchIf(
             (error) =>
               input.isolation === "worktree" &&
@@ -572,9 +660,7 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
+
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
@@ -619,9 +705,14 @@ const make = Effect.gen(function* () {
                 message: "Unable to record the delegated task.",
               }),
           ),
-          // Nothing here follows a thread the task was never recorded for, so stop it there.
-          // A crash between the launch and this record still leaves it running there
-          // until a retry with the same clientRequestId records it.
+          // The thread did start there; without a record here its usage stays unresolved
+          // until verified and manually released rather than freed automatically. A crash
+          // between launch and record still lets a retry record it there.
+          Effect.tapError(() =>
+            budgets && reservation
+              ? budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore)
+              : Effect.void,
+          ),
           Effect.tapError(() =>
             stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
               Effect.ignoreCause({ log: true }),
@@ -643,6 +734,8 @@ const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => undefined),
             );
       if (taskId === undefined) {
+        if (budgets && reservation)
+          yield* budgets.markRemoteUncertain(parent.thread.id, budgetSlot).pipe(Effect.ignore);
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
           message: "The delegated task was not recorded.",
@@ -881,6 +974,34 @@ const make = Effect.gen(function* () {
         ),
       );
   };
+
+  const settledReceipt = (waited: OrchestratorMcpThreadWaitResult) =>
+    !waited.timedOut &&
+    waited.budgetRequest === undefined &&
+    waited.pendingQuestionRequestIds === undefined &&
+    isTerminal(waited.status);
+
+  // Stop can win the wait, or two followers can both report while the other
+  // is active. Verify outstanding retries again after completion is recorded.
+  const reconcileFinished = Effect.fn("RemoteDelegation.reconcileFinished")(
+    function* (scope: ThreadScope, remote: OrchestrationV2RemoteTaskChild, taskId: NodeId) {
+      const parent = scope.thread.threadId;
+      if (!budgets || !(yield* budgets.hasRemoteRetry(parent, remote))) return;
+      const waited = yield* forwarding.waitForThread(
+        scope,
+        remote.environmentId,
+        {
+          threadId: remote.threadId,
+          timeoutMs: 1,
+          untilDelegatedWorkSettled: true,
+        },
+        canonicalJsonDigest([]),
+      );
+      if (waited.threadId === remote.threadId && waited.linkedTaskUsage && settledReceipt(waited))
+        yield* budgets.reportRemote(parent, remote, waited.linkedTaskUsage, taskId);
+    },
+    (effect) => Effect.ignore(effect),
+  );
 
   /**
    * Finds the last reply and error of `runId` on the task's thread there, newest page first.
@@ -1159,7 +1280,7 @@ const make = Effect.gen(function* () {
       const noDefect = Effect.sync(() => {
         defects = 0;
       });
-      return followOnce(parentThreadId, taskId, questions).pipe(
+      return followOnce(parentThreadId, taskId, questions, { decision: undefined }).pipe(
         Effect.tap(noDefect),
         // `false` means it is still running there: follow again straight away.
         Effect.repeat({ while: (done) => !done }),
@@ -1214,6 +1335,7 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     questions: Set<RuntimeRequestId>,
+    admission: { decision: string | undefined },
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
@@ -1253,6 +1375,7 @@ const make = Effect.gen(function* () {
           "stopped",
           remote.stopCount,
         );
+        yield* reconcileFinished(scope, remote, taskId);
         return yield* settled(parentThreadId, taskId);
       }
       return true;
@@ -1279,7 +1402,7 @@ const make = Effect.gen(function* () {
     yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
     const waited = yield* forwarding
       .waitForThread(
-        scope,
+        budgets ? { ...scope, budgetAdmission: admission.decision ?? "owner" } : scope,
         remote.environmentId,
         {
           threadId: remote.threadId,
@@ -1296,6 +1419,33 @@ const make = Effect.gen(function* () {
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
+    admission.decision = undefined;
+    if (budgets && waited.threadId === remote.threadId) {
+      const reconciled = waited.linkedTaskUsage
+        ? yield* budgets
+            .reportRemote(
+              parentThreadId,
+              remote,
+              waited.linkedTaskUsage,
+              settledReceipt(waited) ? taskId : undefined,
+            )
+            .pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("Could not reconcile remote task usage", { cause }),
+              ),
+              Effect.isSuccess,
+            )
+        : true;
+      if (waited.budgetRequest) {
+        const allowed =
+          reconciled &&
+          (yield* budgets
+            .admitRemote(parentThreadId, remote, waited.budgetRequest)
+            .pipe(Effect.orElseSucceed(() => false)));
+        admission.decision = (allowed ? "allow:" : "deny:") + waited.budgetRequest.id;
+        return false;
+      }
+    }
     if (waited.pendingQuestionRequestIds !== undefined) {
       yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
     }
@@ -1332,6 +1482,7 @@ const make = Effect.gen(function* () {
         reply.text ?? "The thread in the linked environment has no run to follow.",
         "ran-out",
       );
+      yield* reconcileFinished(scope, remote, taskId);
       return yield* settled(parentThreadId, taskId);
     }
     if (!isTerminal(waited.status)) return false;
@@ -1391,6 +1542,7 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+    yield* reconcileFinished(scope, remote, taskId);
     return yield* settled(parentThreadId, taskId);
   });
 
@@ -1484,6 +1636,7 @@ const make = Effect.gen(function* () {
               remote.stopCount,
             ),
           ),
+          Effect.andThen(reconcileFinished(there, remote, task.id)),
           Effect.ignoreCause({ log: true }),
         );
         return {
@@ -1522,6 +1675,7 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      if (unstopped === undefined) yield* reconcileFinished(there, remote, task.id);
       return {
         taskId: task.id,
         status: "cancel_requested",

@@ -26,9 +26,9 @@ import { pendingSubagentRequestsByThread, sameQuietThread } from "./threadShell.
  * An environment that has not answered can be down, so this only groups those that answer
  * close together.
  */
-const STEADY_SHELL_GROUP_WINDOW_MS = 500;
+export const STEADY_SHELL_GROUP_WINDOW_MS = 150;
 /** How long fresh rows wait for environments that answered, whose rows are about to land. */
-const STEADY_SHELL_SYNC_WINDOW_MS = 3_000;
+export const STEADY_SHELL_SYNC_WINDOW_MS = 800;
 /**
  * How long rows must stay uncertain before they show as syncing. A resume whose socket answers
  * at once shows nothing.
@@ -68,6 +68,8 @@ export interface SteadyShellInput {
    * it: its `synchronizing` status can come and go between two updates.
    */
   readonly synchronizedSession: object | null;
+  /** Hidden by an environment filter; never holds back visible environments or header status. */
+  readonly excluded?: boolean;
 }
 
 const now = () => {
@@ -328,6 +330,7 @@ export function stepSteadyShells(
   let firstRetryAt = Infinity;
 
   for (const input of inputs) {
+    const excluded = input.excluded === true;
     const current = previous.shells.get(input.environmentId);
     // A closing socket can still deliver data. Only a probe reply or a synchronized replacement
     // confirms the rows, even when the list never saw the replacement start synchronizing.
@@ -371,7 +374,7 @@ export function stepSteadyShells(
       // the environment's rows follow the live data until it is live.
       const userActed = input.rowActions !== current.rowActions;
       const rowActions = live ? input.rowActions : current.rowActions;
-      const offScreen = !signals.onScreen && complete;
+      const offScreen = (!signals.onScreen || excluded) && complete;
       if ((userActed && live) || (offScreen && isReady)) mode = "following";
       if (userActed || local || offScreen || (mode === "following" && live)) {
         put(
@@ -382,7 +385,7 @@ export function stepSteadyShells(
         // This includes a following environment finishing a sync it already showed: it holds the
         // replayed events until it is live, like any other replay.
         held.add(input.environmentId);
-        rowsWait ||= mode !== "following" && complete;
+        if (!excluded) rowsWait ||= mode !== "following" && complete;
         put(input.environmentId, {
           ...current,
           shown: complete ? showUrgentRows(current.shown, input.snapshot) : current.shown,
@@ -397,15 +400,17 @@ export function stepSteadyShells(
       }
     }
 
-    if (isReady) {
-      ready.add(input.environmentId);
-      rowsWait ||= mode !== "following";
-    } else if (input.active) {
-      owed = true;
-      owedByAnswered ||= mode !== "stalled" && answered;
-      awaited ||= mode === "waiting" || (mode === "late" && answered);
-    } else if (input.retryAt !== null) {
-      firstRetryAt = Math.min(firstRetryAt, input.retryAt);
+    if (!excluded) {
+      if (isReady) {
+        ready.add(input.environmentId);
+        rowsWait ||= mode !== "following";
+      } else if (input.active) {
+        owed = true;
+        owedByAnswered ||= mode !== "stalled" && answered;
+        awaited ||= mode === "waiting" || (mode === "late" && answered);
+      } else if (input.retryAt !== null) {
+        firstRetryAt = Math.min(firstRetryAt, input.retryAt);
+      }
     }
   }
 
@@ -429,6 +434,7 @@ export function stepSteadyShells(
     releaseAt = null;
     awaited = false;
     for (const input of inputs) {
+      if (input.excluded) continue;
       const shell = shells.get(input.environmentId);
       if (shell === undefined || shell.mode === "following") continue;
       const isReady = ready.has(input.environmentId);
@@ -536,7 +542,13 @@ export function createSteadyShellAtoms<E>(input: {
   readonly appOpenedAtAtom?: Atom.Atom<AppOpenedAt>;
   /** Whether a list shows the rows. Without it, one always does. */
   readonly onScreenAtom?: Atom.Atom<boolean>;
+  /** Environments hidden by a user filter; they neither hold visible rows nor drive sync status. */
+  readonly excludedEnvironmentIdsAtom?: Atom.Atom<ReadonlySet<EnvironmentId>>;
 }) {
+  const excludedIds = (get: Atom.AtomContext): ReadonlySet<EnvironmentId> =>
+    input.excludedEnvironmentIdsAtom === undefined
+      ? NO_ENVIRONMENTS
+      : get(input.excludedEnvironmentIdsAtom);
   // Config pushes arrive every few minutes; this value changes about once a day.
   const alwaysOnAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => get(input.serverConfigValueAtom(environmentId))?.environment.alwaysOn),
@@ -548,6 +560,7 @@ export function createSteadyShellAtoms<E>(input: {
   // Outlives the atom's rebuilds, and its unmount while no list is on screen.
   let state = EMPTY_STEADY_SHELLS_STATE;
   const stateAtom = Atom.make((get) => {
+    const excluded = excludedIds(get);
     const inputs: Array<SteadyShellInput> = [];
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const snapshot = get(input.snapshotAtom(environmentId));
@@ -570,6 +583,7 @@ export function createSteadyShellAtoms<E>(input: {
         rowActions: get(input.rowActionsAtom(environmentId)),
         confirmedResumes: connection.confirmedResumes ?? 0,
         synchronizedSession: shell.commandHistory?.synchronizedSession ?? null,
+        excluded: excluded.has(environmentId),
       });
     }
     state = stepSteadyShells(state, inputs, now(), {
@@ -594,8 +608,10 @@ export function createSteadyShellAtoms<E>(input: {
   // Reads the live snapshots too, so it is current when a handler reads it once.
   const holdingEnvironmentIdsAtom = Atom.make((get): ReadonlySet<EnvironmentId> => {
     const { shells } = get(stateAtom);
+    const excluded = excludedIds(get);
     const ids = new Set<EnvironmentId>();
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      if (excluded.has(environmentId)) continue;
       if (shells.get(environmentId)?.shown !== get(input.snapshotAtom(environmentId))) {
         ids.add(environmentId);
       }
@@ -687,11 +703,14 @@ export function createSteadyShellAtoms<E>(input: {
   const staleRowEnvironmentIdsAtom = delayedEnvironmentIdsAtom(
     "steady-shells-stale-row-environments",
     (get, environmentId) =>
-      refreshing(get(connectionAtom(environmentId))) && staleRows(get, environmentId),
+      !excludedIds(get).has(environmentId) &&
+      refreshing(get(connectionAtom(environmentId))) &&
+      staleRows(get, environmentId),
   );
   const syncingEnvironmentIdsAtom = delayedEnvironmentIdsAtom(
     "steady-shells-syncing-environments",
     (get, environmentId) => {
+      if (excludedIds(get).has(environmentId)) return false;
       if (get(settledAtom)) return false;
       if (!get(checkingInAtom(environmentId)) || !staleRows(get, environmentId)) return false;
       // Keep a sleeping machine's cached rows dim without holding the whole list's sync status.
@@ -703,17 +722,25 @@ export function createSteadyShellAtoms<E>(input: {
   );
 
   // Quiet returns change `settled` but not this, so headers that read it do not redraw.
+  // Also suppress when only excluded environments are pending so hidden hosts never drive the header.
   const quietSyncAtom = Atom.make((get) => {
-    if (!get(settledAtom)) return false;
+    const excluded = excludedIds(get);
+    let hasPending = false;
+    let hasVisiblePending = false;
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       if (
         get(connectionAtom(environmentId)).phase === "connected" &&
         isEnvironmentShellPending(get(input.shellStateAtom(environmentId)))
       ) {
-        return true;
+        hasPending = true;
+        if (!excluded.has(environmentId)) {
+          hasVisiblePending = true;
+          break;
+        }
       }
     }
-    return false;
+    if (!hasPending) return false;
+    return !hasVisiblePending || get(settledAtom);
   }).pipe(Atom.withLabel("steady-shells-quiet-sync"));
 
   const unconfirmedAtom = Atom.family((environmentId: EnvironmentId) =>

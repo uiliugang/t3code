@@ -89,6 +89,8 @@ import {
   request,
   requestGuarded,
   requestInSession,
+  readVerification,
+  subscribeVerificationRun,
   runStream,
   runStreamInSession,
   subscribe,
@@ -2206,9 +2208,10 @@ export function createServerEnvironmentAtoms<R, E>(
     label: "environment-data:verification:cancel",
     tag: WS_METHODS.verificationCancel,
   });
-  const verificationRun = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+  const verificationRun = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:verification:run",
-    tag: WS_METHODS.verificationSubscribeRun,
+    subscribe: subscribeVerificationRun,
+    idleTtlMs: 0,
   });
   const workItemsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:work-items:live",
@@ -2727,6 +2730,17 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetProviderRuntimeModeLimits,
       staleTimeMs: 5_000,
     }),
+    incidents: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:incidents",
+      tag: WS_METHODS.serverGetIncidents,
+      refreshIntervalMs: 15_000,
+      isFinal: (snapshot) => snapshot === null,
+      idleTtlMs: 0,
+    }),
+    changeIncidents: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:change-incidents",
+      tag: WS_METHODS.serverChangeIncidents,
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,
@@ -2790,9 +2804,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
     verificationRun,
+    verificationGetRun: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:verification:get-run",
+      tag: WS_METHODS.verificationGetRun,
+      execute: (input) => readVerification(WS_METHODS.verificationGetRun, input),
+      idleTtlMs: 0,
+    }),
     verificationAttempts: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:verification:attempts",
       tag: WS_METHODS.verificationListAttempts,
+      execute: (input) => readVerification(WS_METHODS.verificationListAttempts, input),
       refreshTrigger: (target) =>
         Atom.map(
           verificationRun(target),
@@ -2803,6 +2824,10 @@ export function createServerEnvironmentAtoms<R, E>(
     verificationLog: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:verification:log",
       tag: WS_METHODS.verificationGetAttemptLog,
+      execute: (input, _emit, previous) =>
+        Option.isSome(previous)
+          ? Effect.succeed(previous.value)
+          : readVerification(WS_METHODS.verificationGetAttemptLog, input),
       idleTtlMs: 0,
     }),
     verificationInspectProject: createEnvironmentRpcCommand(runtime, {

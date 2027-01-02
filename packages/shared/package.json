@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./bookmarkBlocks": {
+      "types": "./src/bookmarkBlocks.ts",
+      "default": "./src/bookmarkBlocks.ts"
+    },
+    "./browserTest": "./src/browserTest.ts",
     "./repositoryProjects": {
       "types": "./src/repositoryProjects.ts",
       "default": "./src/repositoryProjects.ts"
@@ -424,6 +429,10 @@
     "./assistantCitations": {
       "types": "./src/assistantCitations.ts",
       "import": "./src/assistantCitations.ts"
+    },
+    "./codeProvenanceCitations": {
+      "types": "./src/codeProvenanceCitations.ts",
+      "import": "./src/codeProvenanceCitations.ts"
     },
     "./promptLinks": {
       "types": "./src/promptLinks.ts",

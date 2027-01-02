@@ -37,7 +37,8 @@ import {
 } from "../connection/model.ts";
 import { isNearbyAddress } from "../connection/routes.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
-import { environmentDpopTargetUrl } from "../environment/endpoint.ts";
+import { environmentDpopTargetUrl, environmentEndpointUrl } from "../environment/endpoint.ts";
+import { RemoteEnvironmentAuthTimeoutError } from "../rpc/http.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import * as TokenStore from "./tokenStore.ts";
@@ -172,6 +173,8 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
 >()("@t3tools/client-runtime/authorization/service/RemoteEnvironmentAuthorization") {}
 
 const CACHED_ENDPOINT_SOCKET_TIMEOUT_MS = 3_000;
+const CACHED_ENDPOINT_SOCKET_TOTAL_BUDGET_MS = 10_000;
+const CACHED_ENDPOINT_SOCKET_RETRY_MIN_BUDGET_MS = 2_000;
 const DPOP_AUTHORIZATION_TIMEOUT_MS = 30_000;
 const CHECKED_DESCRIPTOR_TTL_NANOS = 5_000_000_000n;
 // A loopback or LAN host answers well inside this, so a dead one frees its attempt sooner.
@@ -1227,11 +1230,88 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
             )
           : first;
 
+      const cachedInitialTicket = initial && issued.source === "cache" && endpoint === undefined;
+      const rpcTicketUrl = environmentEndpointUrl(
+        issued.token.endpoint.httpBaseUrl,
+        "/api/auth/websocket-ticket/rpc",
+      );
+      const cachedTicketDeadlineNanos =
+        (yield* Clock.monotonicTimeNanos) +
+        BigInt(CACHED_ENDPOINT_SOCKET_TOTAL_BUDGET_MS) * 1_000_000n;
+      const remainingCachedTicketBudgetMs = Effect.map(Clock.monotonicTimeNanos, (now) =>
+        Math.floor(Number(cachedTicketDeadlineNanos - now) / 1_000_000),
+      );
+      let cachedTicketRetried = false;
+      const verifiedHost = yield* Ref.make<ExecutionEnvironmentDescriptor | undefined>(known);
       const timeout =
         initial && issued.source === "cache" ? CACHED_ENDPOINT_SOCKET_TIMEOUT_MS : undefined;
-      const ticket = retryOnGateway(
-        createDpopSocketUrl(issued.token, timeout, endpoint),
-        createDpopSocketUrl(issued.token, undefined, endpoint),
+      const retryTimedOutCachedTicket = (
+        error: RemoteEnvironmentAuthError | ConnectionAttemptError,
+      ): Effect.Effect<string, RemoteEnvironmentAuthError | ConnectionAttemptError> => {
+        if (
+          !cachedInitialTicket ||
+          cachedTicketRetried ||
+          error._tag !== "RemoteEnvironmentAuthTimeoutError" ||
+          error.requestUrl !== rpcTicketUrl
+        ) {
+          return Effect.fail(error);
+        }
+        return Effect.gen(function* () {
+          const confirmed = yield* Ref.get(verifiedHost);
+          if (confirmed === undefined) return yield* error;
+          const preCheckRemainingMs = yield* remainingCachedTicketBudgetMs;
+          if (preCheckRemainingMs < CACHED_ENDPOINT_SOCKET_RETRY_MIN_BUDGET_MS) {
+            return yield* error;
+          }
+          const current = yield* tokenStore.get(issued.token.environmentId, { fresh: true });
+          yield* assertSession(issued.identity);
+          if (Option.isNone(current)) {
+            return yield* credentialMissingError(issued.token.environmentId);
+          }
+          if (!matchesUsableToken(current.value, issued.token, yield* Clock.currentTimeMillis)) {
+            return yield* error;
+          }
+          const remainingMs = yield* remainingCachedTicketBudgetMs;
+          if (remainingMs < CACHED_ENDPOINT_SOCKET_RETRY_MIN_BUDGET_MS) {
+            return yield* error;
+          }
+          cachedTicketRetried = true;
+          yield* Effect.annotateCurrentSpan({ "authorization.cached_ticket_retried": true });
+          return yield* createDpopSocketUrl(issued.token, remainingMs, endpoint);
+        });
+      };
+      const firstTicketAttempt = createDpopSocketUrl(issued.token, timeout, endpoint);
+      const gatewayTicketRetry = cachedInitialTicket
+        ? Effect.gen(function* () {
+            const remainingMs = yield* remainingCachedTicketBudgetMs;
+            if (remainingMs < CACHED_ENDPOINT_SOCKET_RETRY_MIN_BUDGET_MS) {
+              return yield* new RemoteEnvironmentAuthTimeoutError({
+                requestUrl: rpcTicketUrl,
+                timeoutMs: CACHED_ENDPOINT_SOCKET_TOTAL_BUDGET_MS,
+              });
+            }
+            cachedTicketRetried = true;
+            return yield* createDpopSocketUrl(issued.token, remainingMs, endpoint);
+          })
+        : createDpopSocketUrl(issued.token, undefined, endpoint);
+      const rawTicket = retryOnGateway(firstTicketAttempt, gatewayTicketRetry).pipe(
+        Effect.catch(retryTimedOutCachedTicket),
+      );
+      const ticket = (
+        cachedInitialTicket
+          ? rawTicket.pipe(
+              Effect.timeoutOrElse({
+                duration: CACHED_ENDPOINT_SOCKET_TOTAL_BUDGET_MS,
+                orElse: () =>
+                  Effect.fail(
+                    new RemoteEnvironmentAuthTimeoutError({
+                      requestUrl: rpcTicketUrl,
+                      timeoutMs: CACHED_ENDPOINT_SOCKET_TOTAL_BUDGET_MS,
+                    }),
+                  ),
+              }),
+            )
+          : rawTicket
       ).pipe(
         // Evict before waiting for a concurrent renewal, even if another route wins the race.
         Effect.tapError((error) =>
@@ -1266,7 +1346,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         Effect.tap((host) =>
           host.environmentId !== input.expectedEnvironmentId
             ? Ref.set(mismatched, host)
-            : Effect.void,
+            : Ref.set(verifiedHost, host),
         ),
         Effect.map(Result.succeed),
         // An unexpected metadata response cannot explain a ticket failure on the same route.

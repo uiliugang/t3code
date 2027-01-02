@@ -1125,6 +1125,123 @@ effectIt.effect.each(
   },
 );
 
+effectIt.effect(
+  "batches macOS ps ownership probes and skips process groups the listener rules already settle",
+  () => {
+    const threadNormal = ThreadId.make("thread-normal");
+    const threadMcp = ThreadId.make("thread-mcp");
+    const psCalls: Array<ReadonlyArray<string>> = [];
+    let listeners: Array<number> = [];
+    interface ProcessRow {
+      readonly parent: number;
+      readonly group: number;
+      readonly command: string;
+      readonly thread?: ThreadId;
+      readonly mcp?: boolean;
+    }
+    let processes = new Map<number, ProcessRow>();
+    const environment = (pid: number) => {
+      const found = processes.get(pid);
+      if (found?.thread === undefined) return ["PATH=/usr/bin"];
+      return [
+        `${PortScanner.AGENT_THREAD_ENV}=${found.thread}`,
+        ...(found.mcp === true ? [`${PortScanner.AGENT_MCP_SERVER_ENV}=1`] : []),
+        "T3CODE_RESOURCE_OWNER=scanner-state",
+      ];
+    };
+    const requestedRows = (
+      pids: string | undefined,
+      row: (pid: number, found: ProcessRow) => string,
+    ) =>
+      (pids ?? "")
+        .split(",")
+        .map(Number)
+        .flatMap((pid) => {
+          const found = processes.get(pid);
+          return found === undefined ? [] : [row(pid, found)];
+        })
+        .join("\n");
+    const layer = layerScanner().pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerNoProc,
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) => {
+              if (input.command === "lsof") {
+                return Effect.succeed(
+                  processOutput(
+                    listeners.map((pid) => `p${pid}\ncnode\nn127.0.0.1:${pid}\n`).join(""),
+                  ),
+                );
+              }
+              psCalls.push(input.args);
+              const columns = input.args[input.args.indexOf("-o") + 1];
+              return Effect.succeed(
+                processOutput(
+                  requestedRows(input.args.at(-1), (pid, found) =>
+                    input.args.includes("-E")
+                      ? `${pid} ${found.parent} ${found.group} ${found.command} ${environment(pid).join(" ")}`
+                      : columns === "pid=,ppid="
+                        ? `${pid} ${found.parent}`
+                        : `${pid} ${found.parent} ${found.group}`,
+                  ),
+                ),
+              );
+            },
+          }),
+          Layer.succeed(HostProcess.Platform, "darwin"),
+          Layer.succeed(HostProcess.Environment, {}),
+          FetchHttpClient.layer.pipe(
+            Layer.provide(
+              Layer.succeed(FetchHttpClient.Fetch, () => Promise.reject(new Error("not HTTP"))),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      scanner.trackAgent();
+
+      // Direct children of the server, marked MCP or not, need only the environment read.
+      listeners = [5100, 5200];
+      processes = new Map([
+        [5100, { parent: process.pid, group: 5050, command: "node vite", thread: threadNormal }],
+        [
+          5200,
+          { parent: process.pid, group: 5200, command: "node mcp", thread: threadMcp, mcp: true },
+        ],
+        [5050, { parent: 999, group: 5050, command: "shell" }],
+      ]);
+      expect(yield* scanner.hasAgentServerForThreads(new Set([threadNormal]))).toBe(false);
+      expect(psCalls).toHaveLength(1);
+      expect(psCalls[0]).toContain("-E");
+
+      // A regular listener needing its group leader and an MCP listener needing its starter share
+      // one follow-up process table read, and both keep their attribution.
+      psCalls.length = 0;
+      listeners = [6100, 6200];
+      processes = new Map([
+        [6100, { parent: 6000, group: 6001, command: "node vite", thread: threadNormal }],
+        [6001, { parent: process.pid, group: 6050, command: "sh" }],
+        [6200, { parent: 6300, group: 6200, command: "node mcp", thread: threadMcp, mcp: true }],
+        [6300, { parent: 6000, group: 6300, command: "codex" }],
+        [6000, { parent: process.pid, group: 6000, command: "codex" }],
+      ]);
+      expect(yield* scanner.hasAgentServerForThreads(new Set([threadNormal]))).toBe(false);
+      expect(psCalls).toHaveLength(2);
+      expect(psCalls[0]).toContain("-E");
+      expect(psCalls[1]).toEqual(["-o", "pid=,ppid=,pgid=", "-p", "6001,6300"]);
+
+      psCalls.length = 0;
+      expect(yield* scanner.hasAgentServerForThreads(new Set([threadMcp]))).toBe(true);
+      expect(psCalls).toHaveLength(2);
+      expect(psCalls[1]).toEqual(["-o", "pid=,ppid=,pgid=", "-p", "6001,6300"]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 effectIt.effect("stops only a job's own process group", () =>
   Effect.sync(() => {
     const serverPid = 100;

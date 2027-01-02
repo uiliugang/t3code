@@ -1,5 +1,6 @@
 // The author-facing primitives. A workflow body is replayed after a restart, so anything that
 // touches the world goes through `step`; these are all a body may use.
+import * as BrowserTests from "../preview/BrowserTests.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -67,6 +68,7 @@ export class RunContext extends Context.Service<
   RunContext,
   {
     readonly runId: string;
+    readonly browserTest?: (name: string) => Effect.Effect<string | null, StepFailed>;
     readonly workflow: string;
     readonly store: WorkflowStore.WorkflowStore["Service"];
     /** Names used so far in this pass over the body: two steps with one name would share a result. */
@@ -330,8 +332,16 @@ const stepAs = <A, I, X, E>(
     const encodeResult = Schema.encodeEffect(resultCodec);
     // Made per try, so a retry numbers its signals from the start again and counts as an attempt.
     // A step that dies is a failed try like any other, so `retry` runs it again.
+    let summary: string | null = null;
+    let first = true;
     const execute = Effect.andThen(
-      run.store.stepStarted(run.runId, name, "step"),
+      Effect.suspend(() => {
+        if (first) {
+          first = false;
+          return Effect.void;
+        }
+        return run.store.stepStarted(run.runId, name, "step").pipe(Effect.asVoid);
+      }),
       Effect.suspend(() => Effect.provideContext(code, run.forStep(name))),
     ).pipe(
       Effect.catchCause((cause) =>
@@ -345,15 +355,25 @@ const stepAs = <A, I, X, E>(
       name,
       `step/${name}`,
       options.returns,
-      settle(
-        // A step and its retry schedule are the workflow author's own work, never sampled.
-        withoutRoutineSpans(
-          retry.times === 0
-            ? execute
-            : Effect.retry(execute, {
-                times: retry.times,
-                ...(retry.schedule === undefined ? {} : { schedule: retry.schedule }),
-              }),
+      Effect.andThen(
+        run.store.stepStarted(run.runId, name, "step").pipe(
+          Effect.andThen(run.browserTest?.(name) ?? Effect.succeed(null)),
+          Effect.tap((detail) =>
+            Effect.sync(() => {
+              summary = detail;
+            }),
+          ),
+        ),
+        settle(
+          // A step and its retry schedule are the workflow author's own work, never sampled.
+          withoutRoutineSpans(
+            retry.times === 0
+              ? execute
+              : Effect.retry(execute, {
+                  times: retry.times,
+                  ...(retry.schedule === undefined ? {} : { schedule: retry.schedule }),
+                }),
+          ),
         ),
       ).pipe(
         // A value that does not encode fails the step, so it is never marked done first.
@@ -362,7 +382,7 @@ const stepAs = <A, I, X, E>(
             Effect.catch(encodeResult(value), (error) => unstorable(error, value)),
             (json) =>
               Effect.andThen(
-                run.store.stepEnded(run.runId, name, "completed", null),
+                run.store.stepEnded(run.runId, name, "completed", summary),
                 // For a person reading the run.
                 Effect.ignore(run.store.stepResult(run.runId, name, json as Schema.Json)),
               ),
@@ -1145,6 +1165,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
           })
           .pipe(Effect.asVoid),
       });
+      const tests = yield* Effect.serviceOption(BrowserTests.BrowserTests);
       const currentRun = yield* store.run(runId);
       if (currentRun === undefined || currentRun.status === "cancelled") {
         return { outcome: "stopped" as const, value: null };
@@ -1209,6 +1230,36 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             runId,
             workflow: definition.name,
             store,
+            browserTest: Effect.fn("workflow.browserTest")(function* (name) {
+              if (Option.isNone(tests)) return null;
+              const data = payload.input;
+              const build =
+                data &&
+                typeof data === "object" &&
+                "build" in data &&
+                typeof data.build === "string"
+                  ? data.build
+                  : "";
+              const runs = yield* tests.value
+                .workflow({
+                  workflow: definition.name,
+                  runId,
+                  step: name,
+                  build,
+                  started: DateTime.toEpochMillis(DateTime.makeUnsafe(currentRun.started_at)),
+                })
+                .pipe(
+                  Effect.mapError((error) => new StepFailed({ step: name, reason: error.message })),
+                );
+              const summaries: string[] = [];
+              for (const run of runs) {
+                const summary = `Browser test ${run.test.id} v${run.test.version} · ${run.runId} · ${run.status} ${run.reason}`;
+                summaries.push(summary);
+                if (run.status !== "passed")
+                  return yield* new StepFailed({ step: name, reason: summary });
+              }
+              return summaries.length ? summaries.join("\n") : null;
+            }),
             names: new Set(),
             forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
             inFlight: link.inFlight,

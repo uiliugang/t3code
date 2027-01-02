@@ -1,9 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   atomCommandFailureMessage,
+  isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { matchingApprovedVerificationSpecs } from "@t3tools/client-runtime/work-item";
+import {
+  matchingApprovedVerificationSpecs,
+  prepareVerificationCommandRetry,
+} from "@t3tools/client-runtime/work-item";
 import {
   CommandId,
   VerificationError,
@@ -83,25 +87,26 @@ export function StartVerifiedRun({
     if (disabled || !canInspect || !canStart || pending.current) return;
     pending.current = true;
     setBusy("start");
-    const key = JSON.stringify([item.specRevision, entry.specHash, modelSelection, runtimeMode]);
-    const commandId = retries.current.get(key) ?? CommandId.make(uuidv4());
-    retries.current.set(key, commandId);
-    const result = await start({
-      environmentId,
-      input: {
-        commandId,
-        workItemId: item.id,
-        specRevision: item.specRevision,
-        spec: entry.spec,
-        participant: {
-          assignment: "",
-          interactionMode: "default",
-          modelSelection,
-          runtimeMode,
-          workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
-        },
+    const payload = {
+      workItemId: item.id,
+      specRevision: item.specRevision,
+      spec: entry.spec,
+      participant: {
+        assignment: "",
+        interactionMode: "default" as const,
+        modelSelection,
+        runtimeMode,
+        workspaceStrategy: { type: "worktree" as const, baseRef: "HEAD" },
       },
-    });
+    };
+    const { key, commandId } = prepareVerificationCommandRetry(
+      retries.current,
+      JSON.stringify(["start", environmentId, payload]),
+      CommandId.make(uuidv4()),
+    );
+    const result = await start({ environmentId, input: { ...payload, commandId } });
+    if (!(result._tag === "Failure" && isAtomCommandOutcomeUnknown(result)))
+      retries.current.delete(key);
     pending.current = false;
     setBusy(null);
     refresh();
@@ -111,10 +116,7 @@ export function StartVerifiedRun({
     }
     const error = squashAtomCommandFailure(result);
     const code = isVerificationError(error) ? error.code : undefined;
-    if (code === "approval_required" || code === "conflict") {
-      retries.current.delete(key);
-      void load();
-    }
+    if (code === "approval_required" || code === "conflict") void load();
     Dialog.alert(
       gt`Could not start verified run`,
       code === "approval_required"

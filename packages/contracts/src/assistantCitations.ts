@@ -24,6 +24,7 @@ export const AssistantCitation = Schema.Struct({
   end: NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER)),
   prefix: Schema.String.check(Schema.isMaxLength(ASSISTANT_CITATION_CONTEXT_LENGTH)),
   suffix: Schema.String.check(Schema.isMaxLength(ASSISTANT_CITATION_CONTEXT_LENGTH)),
+  bookmarkTextHash: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
 }).check(
   Schema.makeFilter((citation) => citation.end > citation.start && citation.text.trim().length > 0),
 );

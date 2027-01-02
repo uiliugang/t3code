@@ -660,3 +660,95 @@ it.effect(
       expect(visibility.listenerCount()).toBe(0);
     }),
 );
+
+it.effect(
+  "uses fast 1s/2s retry backoff for the first two endpoint-unavailable failures after a live foreground drop, then steps to 5s base",
+  () =>
+    Effect.gen(function* () {
+      const closed = yield* Deferred.make<never, ConnectionTransientError>();
+      const backoffs = yield* Queue.unbounded<{
+        readonly attempt: number;
+        readonly delayMs: number;
+        readonly retryAt: number;
+      }>();
+      let dials = 0;
+      const lease = makeRelayLease();
+      const visibility = makeVisibility(true);
+      const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(
+        Effect.provide(
+          makeSupervisorLayer(
+            visibility.source,
+            () => Effect.succeed("silent"),
+            Stream.never,
+            () => {
+              dials += 1;
+              if (dials === 1) {
+                return Effect.succeed({
+                  ...lease,
+                  session: { ...lease.session, closed: Deferred.await(closed) },
+                });
+              }
+              return Effect.fail(
+                new ConnectionTransientError({
+                  reason: "endpoint-unavailable",
+                  detail: "Bad Gateway",
+                  httpStatus: 502,
+                }),
+              );
+            },
+          ),
+        ),
+      );
+      yield* SubscriptionRef.changes(supervisor.state).pipe(
+        Stream.filter((current) => current.phase === "backoff" && current.retryAt !== null),
+        Stream.runForEach((current) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            yield* Queue.offer(backoffs, {
+              attempt: current.attempt,
+              delayMs: current.retryAt! - now,
+              retryAt: current.retryAt!,
+            });
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* awaitConnectedState(supervisor.state, 1);
+
+      // Drop the live foreground session -> session-loss fast backoff (~125-250ms).
+      yield* Deferred.fail(
+        closed,
+        new ConnectionTransientError({
+          reason: "transport",
+          detail: "Socket closed",
+          disconnectKind: "socket_close",
+          socketCloseCode: 1006,
+        }),
+      );
+      const lossBackoff = yield* Queue.take(backoffs);
+      expect(lossBackoff.delayMs).toBeLessThanOrEqual(500);
+
+      // Advance exactly to the session-loss retry -> 1st 502 uses 1s fast base ([1000, 2000]).
+      yield* TestClock.adjust(`${lossBackoff.delayMs} millis`);
+      const first502 = yield* Queue.take(backoffs);
+      expect(dials).toBe(2);
+      expect(first502.delayMs).toBeGreaterThanOrEqual(1_000);
+      expect(first502.delayMs).toBeLessThanOrEqual(2_000);
+
+      // Advance exactly to 2nd 502 -> uses 2s fast base ([2000, 4000]).
+      yield* TestClock.adjust(`${first502.delayMs} millis`);
+      const second502 = yield* Queue.take(backoffs);
+      expect(dials).toBe(3);
+      expect(second502.delayMs).toBeGreaterThanOrEqual(2_000);
+      expect(second502.delayMs).toBeLessThanOrEqual(4_000);
+
+      // Advance exactly to 3rd 502 -> steps smoothly into normal 5s base ([5000, 10000]).
+      yield* TestClock.adjust(`${second502.delayMs} millis`);
+      const third502 = yield* Queue.take(backoffs);
+      expect(dials).toBe(4);
+      expect(third502.delayMs).toBeGreaterThanOrEqual(5_000);
+      expect(third502.delayMs).toBeLessThanOrEqual(10_000);
+    }),
+);

@@ -1,3 +1,4 @@
+import { checkMobilePresetSend } from "./mobilePresetSend";
 import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -215,47 +216,53 @@ function DraftContextChip(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       className={cn(
-        "min-h-[48px] min-w-[48px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-1.5 active:opacity-70",
-        props.active
-          ? "border-foreground bg-foreground"
-          : props.tone === "warning"
-            ? "border-warning-border bg-warning"
-            : "border-border-subtle bg-subtle",
+        "min-h-[44px] min-w-[44px] max-w-full justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]",
         props.disabled && "opacity-45",
       )}
     >
-      {props.renderIcon ? (
-        <View className="shrink-0 items-center justify-center">{props.renderIcon(iconSize)}</View>
-      ) : props.icon ? (
-        <SymbolView
-          name={props.icon}
-          size={iconSize}
-          tintColorClassName={iconTintClassName}
-          type="monochrome"
-        />
-      ) : null}
-      <Text
+      <View
         className={cn(
-          "min-w-0 shrink text-xs font-t3-medium",
+          "min-h-[34px] max-w-full flex-row items-center gap-1.5 rounded-lg border px-2.5 py-1.5",
           props.active
-            ? "text-screen"
+            ? "border-foreground bg-foreground"
             : props.tone === "warning"
-              ? "text-warning-foreground"
-              : "text-foreground",
+              ? "border-warning-border bg-warning"
+              : "border-border-subtle bg-subtle",
         )}
-        numberOfLines={1}
       >
-        {props.label}
-      </Text>
-      {props.suffix}
-      {props.showChevron === false ? null : (
-        <SymbolView
-          name={props.chevronDirection === "down" ? "chevron.down" : "chevron.right"}
-          size={10}
-          tintColorClassName={props.active ? "accent-screen" : "accent-icon-muted"}
-          type="monochrome"
-        />
-      )}
+        {props.renderIcon ? (
+          <View className="shrink-0 items-center justify-center">{props.renderIcon(iconSize)}</View>
+        ) : props.icon ? (
+          <SymbolView
+            name={props.icon}
+            size={iconSize}
+            tintColorClassName={iconTintClassName}
+            type="monochrome"
+          />
+        ) : null}
+        <Text
+          className={cn(
+            "min-w-0 shrink text-xs font-t3-medium",
+            props.active
+              ? "text-screen"
+              : props.tone === "warning"
+                ? "text-warning-foreground"
+                : "text-foreground",
+          )}
+          numberOfLines={1}
+        >
+          {props.label}
+        </Text>
+        {props.suffix}
+        {props.showChevron === false ? null : (
+          <SymbolView
+            name={props.chevronDirection === "down" ? "chevron.down" : "chevron.right"}
+            size={10}
+            tintColorClassName={props.active ? "accent-screen" : "accent-icon-muted"}
+            type="monochrome"
+          />
+        )}
+      </View>
     </Pressable>
   );
 }
@@ -787,6 +794,7 @@ export function NewTaskDraftScreen(props: {
   const changeDraft = (text: string) => {
     flow.setPrompt(text);
     if (
+      draft.preset ||
       flow.workspaceMode !== "worktree" ||
       flow.pullRequestReference ||
       flow.tracksGitRepositories ||
@@ -814,6 +822,14 @@ export function NewTaskDraftScreen(props: {
     locked: isComposerInteractionLocked,
   });
 
+  const presetCheck = useRef<object | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel a pending preflight when the new-task route changes
+  useEffect(() => {
+    const key = flow.draftKey;
+    return () => {
+      if (key) presetCheck.current = null;
+    };
+  }, [flow.draftKey]);
   async function handleStart(): Promise<import("@t3tools/contracts").MessageId | null> {
     const selectedProject = flow.selectedProject;
     const draftKey = flow.draftKey;
@@ -920,6 +936,27 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    if (draft.preset) {
+      if (presetCheck.current) return null;
+      const request = {};
+      presetCheck.current = request;
+      const issues = await checkMobilePresetSend(
+        draftKey,
+        selectedProject,
+        selectedEnvironmentServerConfig,
+        environmentConnected,
+        modelSelection,
+        flow.runtimeMode,
+        workspaceSelection,
+        m,
+      );
+      if (presetCheck.current !== request) return null;
+      presetCheck.current = null;
+      if (issues.length) {
+        Dialog.alert(gt`Review preset settings`, issues.join("\n"));
+        return null;
+      }
+    }
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
     });
@@ -1194,7 +1231,7 @@ export function NewTaskDraftScreen(props: {
     ? gt`No project`
     : (selectedProjectLabel ?? selectedProject.title);
   const contextControls = (
-    <View className="flex-row flex-wrap items-center gap-2 px-1 pb-2">
+    <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0 px-1 pb-1">
       <View className="min-w-0 shrink">
         <DraftContextChip
           accessibilityHint={gt`Opens the project picker`}
@@ -1286,7 +1323,7 @@ export function NewTaskDraftScreen(props: {
   const offersRepositoryChoice =
     startsNewWorktree && (flow.worktreeRepositoryChoices?.length ?? 0) > 0;
   const workspaceControls = (
-    <View className="flex-row flex-wrap items-center gap-2 px-1 pb-1.5">
+    <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0 px-1">
       <DraftContextChip
         accessibilityHint={
           flow.workspaceMode === "local"
@@ -1327,7 +1364,11 @@ export function NewTaskDraftScreen(props: {
       {startsNewWorktree && !flow.isGitRepo ? (
         <View className="min-h-[34px] min-w-0 shrink justify-center px-1">
           <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            <T>Each repository starts from its own default branch</T>
+            {flow.baseRefByRootId ? (
+              Object.values(flow.baseRefByRootId).join(" · ")
+            ) : (
+              <T>Each repository starts from its own default branch</T>
+            )}
           </Text>
         </View>
       ) : (
@@ -1397,7 +1438,7 @@ export function NewTaskDraftScreen(props: {
       {flow.canChooseWorkspace ? (
         workspaceControls
       ) : draftBotSupervisionControl !== null ? (
-        <View className="flex-row flex-wrap items-center gap-2 px-1 pb-1.5">
+        <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0 px-1">
           {draftBotSupervisionControl}
         </View>
       ) : null}
@@ -1443,7 +1484,9 @@ export function NewTaskDraftScreen(props: {
       threadId: ThreadId.make(creationMetadata.threadId),
       modelSelection: flow.selectedModel,
       runtimeMode: flow.runtimeMode,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: draft.preset
+        ? (draft.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE)
+        : DEFAULT_PROVIDER_INTERACTION_MODE,
       branch: flow.selectedBranchName,
       worktreePath: flow.selectedWorktreePath,
       createdAt: creationMetadata.createdAt,

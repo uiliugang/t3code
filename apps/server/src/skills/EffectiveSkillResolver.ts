@@ -38,6 +38,7 @@ const compareStrings = (left: string, right: string): number =>
 const CLAUDE_EXPORT_DIR_PATTERN = /(?:^|[\\/])\.claude[\\/]skills$/i;
 const CODEX_EXPORT_DIR_PATTERN = /(?:^|[\\/])(?:\.agents|\.codex)[\\/]skills$/i;
 const PROJECT_SKILL_SCOPES: ReadonlySet<string> = new Set(["project", "repo", "local"]);
+const FS_PROBE_CONCURRENCY = 16;
 
 function normalizePathForComparison(value: string): string {
   const trimmed = value.trim().replaceAll("\\", "/");
@@ -423,33 +424,70 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     }
   } else if (providerKind === "codex") {
     const enabledRootSet = new Set<string>();
+    // Per-call memoization only: disk and symlink changes stay visible on the next evaluation.
+    const existsByPath = new Map<string, boolean>();
+    const canonicalDirByPath = new Map<string, string>();
+    const canonicalFileByPath = new Map<string, string>();
 
     const fileExists = (filePath: string) =>
-      input.fileSystem.exists(filePath).pipe(Effect.orElseSucceed(() => false));
-
-    for (const entry of nativeProjectionEntries) {
-      if (yield* fileExists(pathApi.join(entry.packageDir, "SKILL.md"))) {
-        const canonical = yield* canonicalDirectoryPath(
-          input.fileSystem,
-          pathApi,
-          entry.packageDir,
+      Effect.suspend(() => {
+        const cached = existsByPath.get(filePath);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return input.fileSystem.exists(filePath).pipe(
+          Effect.orElseSucceed(() => false),
+          Effect.tap((present) =>
+            Effect.sync(() => {
+              existsByPath.set(filePath, present);
+            }),
+          ),
         );
-        enabledRootSet.add(canonical);
-      }
-    }
+      });
 
-    const installedRootBySkillId = new Map<SkillId, string>();
-    for (const definition of input.syncedState.definitions) {
-      if (definition.deleted.value !== null) continue;
-      const installation = installationsBySkillId.get(definition.id);
-      if (installation === undefined || installation.installedDigest === null) {
-        continue;
-      }
-      const dir = pathApi.join(versionsRoot, definition.id, installation.installedDigest);
-      if (yield* fileExists(pathApi.join(dir, "SKILL.md"))) {
-        const canonical = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
-        installedRootBySkillId.set(definition.id, canonical);
-      }
+    const canonicalDirectory = (dirPath: string) =>
+      Effect.suspend(() => {
+        const cached = canonicalDirByPath.get(dirPath);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return canonicalDirectoryPath(input.fileSystem, pathApi, dirPath).pipe(
+          Effect.tap((canonical) =>
+            Effect.sync(() => {
+              canonicalDirByPath.set(dirPath, canonical);
+            }),
+          ),
+        );
+      });
+
+    const canonicalFile = (filePath: string) =>
+      Effect.suspend(() => {
+        const cached = canonicalFileByPath.get(filePath);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return canonicalFilePath(input.fileSystem, pathApi, filePath).pipe(
+          Effect.tap((canonical) =>
+            Effect.sync(() => {
+              canonicalFileByPath.set(filePath, canonical);
+            }),
+          ),
+        );
+      });
+
+    const prewarm = <A>(paths: Iterable<string>, probe: (targetPath: string) => Effect.Effect<A>) =>
+      Effect.forEach(Array.from(new Set(paths)), probe, {
+        concurrency: FS_PROBE_CONCURRENCY,
+        discard: true,
+      });
+
+    const nativeProjectionSkillFiles = nativeProjectionEntries.map((entry) =>
+      pathApi.join(entry.packageDir, "SKILL.md"),
+    );
+    yield* prewarm(nativeProjectionSkillFiles, fileExists);
+    const presentNativeProjectionEntries = nativeProjectionEntries.filter(
+      (_, index) => existsByPath.get(nativeProjectionSkillFiles[index]!) === true,
+    );
+    yield* prewarm(
+      presentNativeProjectionEntries.map((entry) => entry.packageDir),
+      canonicalDirectory,
+    );
+    for (const entry of presentNativeProjectionEntries) {
+      enabledRootSet.add(canonicalDirByPath.get(entry.packageDir)!);
     }
 
     // Only mount roots actually enabled & leased by this thread so every mounted Codex extraRoot
@@ -460,18 +498,28 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     }
 
     const managedCodexExportDirs = new Set<string>();
+    const codexExportDirs: Array<string> = [];
     for (const cliExports of cliExportsBySkillId.values()) {
       for (const cliExport of cliExports) {
         if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
-        const exportDir = pathApi.join(cliExport.directory, cliExport.entryName);
-        managedCodexExportDirs.add(normalizePathForComparison(exportDir));
-        managedCodexExportDirs.add(
-          normalizePathForComparison(
-            yield* canonicalDirectoryPath(input.fileSystem, pathApi, exportDir),
-          ),
-        );
+        codexExportDirs.push(pathApi.join(cliExport.directory, cliExport.entryName));
       }
     }
+    yield* prewarm(codexExportDirs, canonicalDirectory);
+    for (const exportDir of codexExportDirs) {
+      managedCodexExportDirs.add(normalizePathForComparison(exportDir));
+      managedCodexExportDirs.add(normalizePathForComparison(canonicalDirByPath.get(exportDir)!));
+    }
+    const managedCodexExportDirList = Array.from(managedCodexExportDirs);
+
+    yield* prewarm(
+      effective.skills.flatMap((skill) =>
+        skill.enabled && skill.origin === "provider-native" && skill.packageDir !== null
+          ? [skill.packageDir]
+          : [],
+      ),
+      canonicalFile,
+    );
 
     const activeEnabledNames = new Set<string>();
     for (const skill of effective.skills) {
@@ -479,9 +527,9 @@ export const evaluateManagedSkillsForSession = Effect.fn(
       if (skill.origin === "provider-native" && skill.packageDir !== null) {
         const normalizedRaw = normalizePathForComparison(skill.packageDir);
         const normalizedCanonical = normalizePathForComparison(
-          yield* canonicalFilePath(input.fileSystem, pathApi, skill.packageDir),
+          canonicalFileByPath.get(skill.packageDir)!,
         );
-        const isManagedExportCopy = [...managedCodexExportDirs].some(
+        const isManagedExportCopy = managedCodexExportDirList.some(
           (exportDir) =>
             isPathInside(exportDir, normalizedRaw) || isPathInside(exportDir, normalizedCanonical),
         );
@@ -496,6 +544,49 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     const disabledPathSet = new Set<string>();
     const disabledByNameSkillIds = new Set<string>();
 
+    const exportIsolatedSkillIds: Array<SkillId> = [];
+    for (const skill of effective.skills) {
+      if (skill.origin !== "managed") continue;
+      if (
+        skill.enabled ||
+        activeEnabledNames.has(skill.declaredName.toLowerCase()) ||
+        activeEnabledNames.has(skill.invocationName.toLowerCase())
+      ) {
+        exportIsolatedSkillIds.push(skill.skillId);
+      }
+    }
+    const isolatedExportSkillFiles: Array<string> = [];
+    const isolatedExportParentDirs: Array<string> = [];
+    for (const skillId of exportIsolatedSkillIds) {
+      const cliExports = cliExportsBySkillId.get(skillId);
+      if (cliExports === undefined) continue;
+      for (const cliExport of cliExports) {
+        if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
+        const exportDir = pathApi.join(cliExport.directory, cliExport.entryName);
+        isolatedExportSkillFiles.push(pathApi.join(exportDir, "SKILL.md"));
+        isolatedExportParentDirs.push(cliExport.directory);
+      }
+    }
+    yield* prewarm(isolatedExportSkillFiles, canonicalFile);
+    yield* prewarm(isolatedExportParentDirs, canonicalDirectory);
+
+    const activeDefinitionsById = new Map(
+      input.syncedState.definitions
+        .filter((definition) => definition.deleted.value === null)
+        .map((definition) => [definition.id, definition]),
+    );
+    const resolveInstalledRoot = Effect.fnUntraced(function* (skillId: SkillId) {
+      const definition = activeDefinitionsById.get(skillId);
+      if (definition === undefined) return undefined;
+      const installation = installationsBySkillId.get(definition.id);
+      if (installation === undefined || installation.installedDigest === null) {
+        return undefined;
+      }
+      const dir = pathApi.join(versionsRoot, definition.id, installation.installedDigest);
+      if (!(yield* fileExists(pathApi.join(dir, "SKILL.md")))) return undefined;
+      return yield* canonicalDirectory(dir);
+    });
+
     const addCodexExportDisabledPaths = Effect.fnUntraced(function* (skillId: SkillId) {
       const cliExports = cliExportsBySkillId.get(skillId);
       if (cliExports === undefined) return;
@@ -503,19 +594,11 @@ export const evaluateManagedSkillsForSession = Effect.fn(
         if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
         const exportDir = pathApi.join(cliExport.directory, cliExport.entryName);
         const exportSkillFile = pathApi.join(exportDir, "SKILL.md");
-        const canonicalExportPath = yield* canonicalFilePath(
-          input.fileSystem,
-          pathApi,
-          exportSkillFile,
-        );
+        const canonicalExportPath = yield* canonicalFile(exportSkillFile);
         // Legacy migrated symlink exports may resolve to an active enabled version root; skip those.
         if (enabledRootSet.has(pathApi.dirname(canonicalExportPath))) continue;
         disabledPathSet.add(canonicalExportPath);
-        const canonicalParentDir = yield* canonicalDirectoryPath(
-          input.fileSystem,
-          pathApi,
-          cliExport.directory,
-        );
+        const canonicalParentDir = yield* canonicalDirectory(cliExport.directory);
         const symlinkExportPath = pathApi.join(canonicalParentDir, cliExport.entryName, "SKILL.md");
         if (symlinkExportPath !== canonicalExportPath) {
           disabledPathSet.add(symlinkExportPath);
@@ -536,15 +619,9 @@ export const evaluateManagedSkillsForSession = Effect.fn(
         disabledNameSet.add(skill.declaredName);
         disabledByNameSkillIds.add(skill.skillId);
       } else {
-        const installedRoot = installedRootBySkillId.get(skill.skillId);
+        const installedRoot = yield* resolveInstalledRoot(skill.skillId);
         if (installedRoot !== undefined && !enabledRootSet.has(installedRoot)) {
-          disabledPathSet.add(
-            yield* canonicalFilePath(
-              input.fileSystem,
-              pathApi,
-              pathApi.join(installedRoot, "SKILL.md"),
-            ),
-          );
+          disabledPathSet.add(yield* canonicalFile(pathApi.join(installedRoot, "SKILL.md")));
         }
         yield* addCodexExportDisabledPaths(skill.skillId);
       }
@@ -556,28 +633,52 @@ export const evaluateManagedSkillsForSession = Effect.fn(
         release,
       ]),
     );
-    for (const versionKey of input.activeLeasedVersions ?? []) {
-      const slashIndex = versionKey.indexOf("/");
-      if (slashIndex <= 0 || slashIndex === versionKey.length - 1) continue;
-      const skillId = versionKey.slice(0, slashIndex);
-      const digest = versionKey.slice(slashIndex + 1);
-      const dir = pathApi.join(versionsRoot, skillId, digest);
-      const skillFile = pathApi.join(dir, "SKILL.md");
-      if (!(yield* fileExists(skillFile))) continue;
-      const canonicalDir = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
-      if (enabledRootSet.has(canonicalDir)) continue;
-      if (disabledByNameSkillIds.has(skillId)) {
-        const leasedRelease = releasesByKey.get(versionKey);
+    const leasedVersionEntries = Array.from(input.activeLeasedVersions ?? []).flatMap(
+      (versionKey) => {
+        const slashIndex = versionKey.indexOf("/");
+        if (slashIndex <= 0 || slashIndex === versionKey.length - 1) return [];
+        const skillId = versionKey.slice(0, slashIndex);
+        const digest = versionKey.slice(slashIndex + 1);
+        const dir = pathApi.join(versionsRoot, skillId, digest);
+        return [{ versionKey, skillId, dir, skillFile: pathApi.join(dir, "SKILL.md") }];
+      },
+    );
+    yield* prewarm(
+      leasedVersionEntries.map((entry) => entry.skillFile),
+      fileExists,
+    );
+    const existingLeasedVersionEntries = leasedVersionEntries.filter(
+      (entry) => existsByPath.get(entry.skillFile) === true,
+    );
+    yield* prewarm(
+      existingLeasedVersionEntries.map((entry) => entry.dir),
+      canonicalDirectory,
+    );
+    yield* prewarm(
+      existingLeasedVersionEntries
+        .filter(
+          (entry) =>
+            !enabledRootSet.has(canonicalDirByPath.get(entry.dir)!) &&
+            !disabledByNameSkillIds.has(entry.skillId),
+        )
+        .map((entry) => entry.skillFile),
+      canonicalFile,
+    );
+    for (const entry of existingLeasedVersionEntries) {
+      const canonical = canonicalDirByPath.get(entry.dir)!;
+      if (enabledRootSet.has(canonical)) continue;
+      if (disabledByNameSkillIds.has(entry.skillId)) {
+        const leasedRelease = releasesByKey.get(entry.versionKey);
         if (leasedRelease !== undefined && !disabledNameSet.has(leasedRelease.declaredName)) {
           if (!activeEnabledNames.has(leasedRelease.declaredName.toLowerCase())) {
             disabledNameSet.add(leasedRelease.declaredName);
           } else {
-            disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, skillFile));
+            disabledPathSet.add(yield* canonicalFile(entry.skillFile));
           }
         }
         continue;
       }
-      disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, skillFile));
+      disabledPathSet.add(yield* canonicalFile(entry.skillFile));
     }
 
     if (disabledNameSet.size > 0) {

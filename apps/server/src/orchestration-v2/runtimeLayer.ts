@@ -13,6 +13,7 @@ import * as WorkspaceCheckout from "../workspace/WorkspaceCheckout.ts";
 import * as RunCheckoutReconciler from "../workspace/RunCheckoutReconciler.ts";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import * as WorkspaceCleanup from "../workspace/WorkspaceCleanup.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -49,6 +50,7 @@ import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectWorker from "./EffectWorker.ts";
+import * as TaskBudgets from "./TaskBudgets.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
@@ -105,7 +107,6 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
 const layerWorkspaceResolver = WorkspaceRepositoryResolver.layer.pipe(
   Layer.provide(GitVcsDriver.layer),
 );
-
 const layerWorkspaceRestore = WorkspaceRestore.layer.pipe(Layer.provide(layerWorkspaceResolver));
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(
@@ -137,7 +138,9 @@ const layerStores = Layer.mergeAll(
 
 // The server provides this same layer to thread subscriptions; memoized, they share one registry.
 export const layerEventSink = EventSink.layerFromStores.pipe(
-  Layer.provide(Layer.mergeAll(layerStores, ProjectionStore.layer, ThreadViewers.layer)),
+  Layer.provide(
+    Layer.mergeAll(layerStores, ProjectionStore.layer, ThreadViewers.layer, TaskBudgets.layer),
+  ),
 );
 const layerProjectionMaintenanceProvided = ProjectionMaintenance.layer.pipe(
   Layer.provide(layerStores),
@@ -198,6 +201,7 @@ const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
 );
 
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
+  Layer.provide(TaskBudgets.layer),
   Layer.provide(
     Layer.mergeAll(
       DelegateLaunches.layer,
@@ -236,7 +240,12 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
 
 const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
   Layer.provide(
-    Layer.mergeAll(layerEventSink, McpAppModelContext.layer, layerProviderSessionManagerProvided),
+    Layer.mergeAll(
+      TaskBudgets.layer,
+      layerEventSink,
+      McpAppModelContext.layer,
+      layerProviderSessionManagerProvided,
+    ),
   ),
 );
 const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
@@ -273,6 +282,7 @@ const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
 );
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
+  Layer.provide(TaskBudgets.layer),
   Layer.provide(
     Layer.mergeAll(
       BackgroundCompactionService.layer,
@@ -322,6 +332,16 @@ const layerManagedWorktreesProvided = ManagedWorktrees.layer.pipe(
       ProjectStore.layer,
       GitVcsDriver.layer,
       layerWorkspaceResolver,
+    ),
+  ),
+);
+const layerVerificationWorkspaceMaterializer = VerificationWorkspaceMaterializer.layer.pipe(
+  Layer.provide(layerProviderSessionManagerProvided),
+  Layer.provide(layerManagedWorktreesProvided),
+  Layer.provide(
+    WorkspaceCleanup.layer.pipe(
+      Layer.provide(layerWorkspaceResolver),
+      Layer.provide(GitVcsDriver.layer),
     ),
   ),
 );
@@ -412,6 +432,8 @@ const layerTextGenerationProvided = TextGeneration.layer.pipe(
   Layer.provide(ProviderInstallationGate.layer),
 );
 const layerWorkItemsProvided = WorkItems.layer.pipe(
+  Layer.provide(layerVerificationWorkspaceMaterializer),
+  Layer.provide(layerOrchestratorProvided),
   Layer.provide(layerCheckpointServiceProvided),
   Layer.provide(ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided))),
   Layer.provide(
@@ -522,6 +544,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
  * Production provides them with `layerLeaves`; tests provide their own, so both run this graph.
  */
 export const layerCore = Layer.mergeAll(
+  TaskBudgets.layer,
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,
@@ -579,7 +602,7 @@ export const layerProduction = Layer.mergeAll(
   layerCoordinationBoardsProvided,
   layerWorkItemsProvided,
   VerificationService.layer.pipe(
-    Layer.provide(VerificationWorkspaceMaterializer.layer),
+    Layer.provide(layerVerificationWorkspaceMaterializer),
     Layer.provide(
       Layer.mergeAll(
         VerificationCommandApprovals.layer,

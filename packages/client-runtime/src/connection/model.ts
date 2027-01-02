@@ -122,6 +122,15 @@ const ConnectionFailureFields = {
   httpStatus: Schema.optionalKey(Schema.Number),
 };
 
+export const ConnectionDisconnectKind = Schema.Literals([
+  "ping_timeout",
+  "socket_close",
+  "socket_read_error",
+  "socket_write_error",
+  "config_ended",
+]);
+export type ConnectionDisconnectKind = typeof ConnectionDisconnectKind.Type;
+
 export class ConnectionTransientError extends Schema.TaggedError<
   ConnectionTransientError,
   { readonly brand: unique symbol }
@@ -132,6 +141,8 @@ export class ConnectionTransientError extends Schema.TaggedError<
   traceId: Schema.optionalKey(Schema.String),
   verificationCode: Schema.optionalKey(Schema.String),
   approvalMethod: Schema.optionalKey(Schema.Literal("host-cli")),
+  disconnectKind: Schema.optionalKey(ConnectionDisconnectKind),
+  socketCloseCode: Schema.optionalKey(Schema.Number),
   ...ConnectionFailureFields,
 }) {
   override get message(): string {
@@ -214,6 +225,8 @@ export interface PreparedConnection {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly httpBaseUrl: string;
+  /** Public direct origin used only for credential-free liveness checks on direct Noise links. */
+  readonly probeHttpBaseUrl?: string;
   readonly socketUrl: string;
   readonly socketHeaders?: Readonly<Record<string, string>>;
   readonly httpAuthorization: PreparedHttpAuthorization | null;

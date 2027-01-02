@@ -459,8 +459,20 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => null),
   );
 
-  const probeEndpoint = Effect.fn("ConnectReachability.probeEndpoint")(
-    function* (hostname: string) {
+  const probeEndpoint = Effect.fn("ConnectReachability.probeEndpoint")(function* (
+    hostname: string,
+  ) {
+    const startedAtNanos = yield* Clock.monotonicTimeNanos;
+    let probeEndedAtNanos: bigint | null = null;
+    const captureProbeEnd = Clock.monotonicTimeNanos.pipe(
+      Effect.tap((now) =>
+        Effect.sync(() => {
+          probeEndedAtNanos = now;
+        }),
+      ),
+      Effect.asVoid,
+    );
+    const result = yield* Effect.gen(function* () {
       // Like the relay's health check, a redirect is the endpoint's answer, never followed.
       const response = yield* httpClient
         .get(`https://${hostname}/.well-known/t3/environment`, { acceptJson: true })
@@ -509,33 +521,47 @@ const make = Effect.gen(function* () {
           ? { kind: "status", status }
           : { kind: "status", status, cloudflareError: code }
       ) satisfies EndpointProbe;
-    },
-    Effect.scoped,
-    (effect, hostname) =>
-      effect.pipe(
-        Effect.catch((error) => {
-          if (networkUnreachable(error))
-            return Effect.succeed<EndpointProbe>({ kind: "network_unreachable" });
-          const code = dnsLookupErrorCode(error);
-          if (code === null) return Effect.succeed<EndpointProbe>({ kind: "network_error" });
-          if (!NOT_FOUND_CODES.has(code))
-            return Effect.succeed<EndpointProbe>({ kind: "dns_failed" });
-          return existsInPublicDns(hostname).pipe(
-            Effect.map((existsPublicly): EndpointProbe =>
-              existsPublicly === null
-                ? { kind: "dns_failed" }
-                : { kind: "dns_failed", existsPublicly },
-            ),
-          );
-        }),
-      ),
-  );
+    }).pipe(
+      Effect.scoped,
+      Effect.ensuring(captureProbeEnd),
+      Effect.catch((error) => {
+        if (networkUnreachable(error))
+          return Effect.succeed<EndpointProbe>({ kind: "network_unreachable" });
+        const code = dnsLookupErrorCode(error);
+        if (code === null) return Effect.succeed<EndpointProbe>({ kind: "network_error" });
+        if (!NOT_FOUND_CODES.has(code))
+          return Effect.succeed<EndpointProbe>({ kind: "dns_failed" });
+        return existsInPublicDns(hostname).pipe(
+          Effect.map((existsPublicly): EndpointProbe =>
+            existsPublicly === null
+              ? { kind: "dns_failed" }
+              : { kind: "dns_failed", existsPublicly },
+          ),
+        );
+      }),
+    );
+    const endedAtNanos = probeEndedAtNanos ?? (yield* Clock.monotonicTimeNanos);
+    yield* Effect.annotateCurrentSpan({
+      "connect.probe.kind": result.kind,
+      "connect.probe.rtt_ms": Math.max(0, Math.round(Number(endedAtNanos - startedAtNanos) / 1e6)),
+      ...(result.kind === "status" ? { "connect.probe.status": result.status } : {}),
+    });
+    return result;
+  });
 
   const gatherFacts = Effect.gen(function* () {
     const managedTunnelConfigured = Option.isSome(
       yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG).pipe(Effect.orElseSucceed(Option.none)),
     );
     const connector = managedTunnelConfigured ? yield* runtime.inspectConnector : null;
+    if (connector !== null) {
+      yield* Effect.annotateCurrentSpan({
+        ...(connector.protocol ? { "connect.connector.protocol": connector.protocol } : {}),
+        ...(connector.edgeLocations && connector.edgeLocations.length > 0
+          ? { "connect.connector.edge_locations": connector.edgeLocations.join(",") }
+          : {}),
+      });
+    }
     const endpoint =
       connector?.hostname && connector.readyConnections !== 0
         ? yield* probeEndpoint(connector.hostname)

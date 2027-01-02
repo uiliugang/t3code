@@ -15,6 +15,20 @@ import { copySorted } from "./Array.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
+// Only these provider drivers forward image attachments to their structured text generation
+// runner. Text generators and the remaining agent drivers send only the prompt text.
+const IMAGE_TEXT_GENERATION_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
+  ProviderDriverKind.make("claudeAgent"),
+  ProviderDriverKind.make("codex"),
+  ProviderDriverKind.make("githubCopilot"),
+  ProviderDriverKind.make("opencode"),
+]);
+
+/** Whether the selected provider's generation channel forwards image attachments. */
+export function providerTextGenerationAcceptsImages(driverKind: ProviderDriverKind): boolean {
+  return IMAGE_TEXT_GENERATION_DRIVERS.has(driverKind);
+}
+
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,
   selection: ModelSelection,

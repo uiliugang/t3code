@@ -332,7 +332,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PairingGrantStor
         subject: "cloud-connect",
         proofKeyThumbprint: "phone",
       });
-      expect((yield* Queue.take(changes)).type).toBe("pairingLinkUpserted");
       expect(yield* grants.exchangeNoise(noise.credential, "phone")).toBe("pending");
       const ordinary = yield* grants.issueOneTimeToken();
       expect(yield* Queue.take(changes)).toEqual({ type: "noiseRequestPending", id: noise.id });

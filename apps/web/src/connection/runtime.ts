@@ -59,6 +59,7 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
     Connection.layerWithOptions({
       ...WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS,
       pingInterval: "10 seconds",
+      pingTimeout: "25 seconds",
     }),
   ),
   Layer.provideMerge(

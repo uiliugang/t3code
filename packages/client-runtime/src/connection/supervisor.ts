@@ -63,6 +63,10 @@ const RETRY_BASE_DELAY_MS = 1_000;
 // Relay 502 (endpoint-unavailable) means the remote host's tunnel is offline; back off more
 // gently than transient socket drops so an unreachable host does not cause rapid-fire 502 bursts.
 const ENDPOINT_UNAVAILABLE_RETRY_BASE_DELAY_MS = 5_000;
+// A recently live foreground session hitting 502 during a brief tunnel handoff gets two quick retries
+// before dropping to the slower offline backoff ladder.
+const RECENTLY_LIVE_FAST_RETRY_WINDOW_MS = 60_000;
+const RECENTLY_LIVE_ENDPOINT_FAST_RETRIES = 2;
 const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 300_000;
 const SESSION_LOSS_RETRY_DELAY_MS = 250;
@@ -2079,6 +2083,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     yield* logUnexpectedFailure("attempt", connectedExit.cause);
     const outcome = failureFromCause(target, connectedExit.cause, true, stable);
+    const failureError = outcome.failure.error;
     yield* Effect.void.pipe(
       Effect.withSpan("EnvironmentSupervisor.connectionLost", {
         root: true,
@@ -2087,8 +2092,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           "environment.label": target.label,
           "environment.target.kind": target._tag,
           "connection.connected_ms": connectedForMs,
-          "connection.failure.reason": outcome.failure.error.reason,
-          "connection.failure.detail": outcome.failure.error.detail,
+          "connection.failure.reason": failureError.reason,
+          "connection.failure.detail": failureError.detail,
+          ...(failureError._tag === "ConnectionTransientError" &&
+          failureError.disconnectKind !== undefined
+            ? { "connection.disconnect_kind": failureError.disconnectKind }
+            : {}),
+          ...(failureError._tag === "ConnectionTransientError" &&
+          failureError.socketCloseCode !== undefined
+            ? { "connection.socket_close_code": failureError.socketCloseCode }
+            : {}),
         },
       }),
     );
@@ -2131,6 +2144,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     let failureCount = 0;
     // Approval waits count as attempts but not toward backoff, so a later outage starts low.
     let backoffFailures = 0;
+    let lastLiveDisconnectAtMs: number | null = null;
+    let recentlyLiveEndpointFailures = 0;
     let retryAfterWake = false;
     let approvalWaits = 0;
     let sessionPendingRechecks = 0;
@@ -2205,6 +2220,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const currentIntent = yield* Ref.get(intent);
       if (!currentIntent.desired) {
         resetRetryLadder();
+        lastLiveDisconnectAtMs = null;
+        recentlyLiveEndpointFailures = 0;
         latestFailure = null;
         yield* clearLease;
         yield* setState(availableState(currentIntent, generation));
@@ -2344,6 +2361,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         // a socket the OS killed while the app was suspended: its replacement
         // reports no failure until it fails itself.
         latestFailure = null;
+        lastLiveDisconnectAtMs = yield* Clock.currentTimeMillis;
+        recentlyLiveEndpointFailures = 0;
         if (outcome.stable) {
           resetRetryLadder();
         }
@@ -2427,7 +2446,22 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (error.reason === "approval-pending") approvalWaits += 1;
       const awaitingApproval =
         error.reason === "approval-pending" && approvalWaits <= APPROVAL_PENDING_FAST_RETRIES;
-      if (!awaitingApproval) backoffFailures += 1;
+      const nowMillis = yield* Clock.currentTimeMillis;
+      const isVisible = wakeups.visibility?.current() ?? true;
+      const recentlyLiveForeground =
+        lastLiveDisconnectAtMs !== null &&
+        unusedSinceMs === null &&
+        isVisible &&
+        nowMillis - lastLiveDisconnectAtMs <= RECENTLY_LIVE_FAST_RETRY_WINDOW_MS;
+      const fastEndpointRetry =
+        error.reason === "endpoint-unavailable" &&
+        recentlyLiveForeground &&
+        recentlyLiveEndpointFailures < RECENTLY_LIVE_ENDPOINT_FAST_RETRIES;
+      if (fastEndpointRetry) {
+        recentlyLiveEndpointFailures += 1;
+      } else if (!awaitingApproval) {
+        backoffFailures += 1;
+      }
       // Use the first jittered delay once without resetting the ladder. Even a wake during
       // every failed attempt must leave a full backoff between accelerated retries.
       retryAfterWake =
@@ -2438,9 +2472,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         error.httpStatus === undefined &&
         (error.reason === "network" || error.reason === "transport" || error.reason === "timeout");
       const baseDelayMs =
-        error.reason === "endpoint-unavailable"
+        error.reason === "endpoint-unavailable" && !fastEndpointRetry
           ? ENDPOINT_UNAVAILABLE_RETRY_BASE_DELAY_MS
           : RETRY_BASE_DELAY_MS;
+      const slowBackoffIndex =
+        error.reason === "endpoint-unavailable" && recentlyLiveEndpointFailures > 0
+          ? Math.max(0, backoffFailures - 2)
+          : Math.max(0, backoffFailures - 1);
       const delayMs = awaitingApproval
         ? APPROVAL_PENDING_RETRY_DELAY_MS
         : firstLoss
@@ -2450,11 +2488,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
                 APPROVAL_PENDING_RETRY_DELAY_MS,
                 retryDelayMs(backoffFailures - 1, yield* Random.next),
               )
-            : retryDelayMs(
-                retryAfterWake ? 0 : backoffFailures - 1,
-                yield* Random.next,
-                baseDelayMs,
-              );
+            : fastEndpointRetry
+              ? retryDelayMs(
+                  recentlyLiveEndpointFailures - 1,
+                  yield* Random.next,
+                  RETRY_BASE_DELAY_MS,
+                )
+              : retryDelayMs(
+                  retryAfterWake ? 0 : slowBackoffIndex,
+                  yield* Random.next,
+                  baseDelayMs,
+                );
       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({
         previousAttempt,
         failureCount,

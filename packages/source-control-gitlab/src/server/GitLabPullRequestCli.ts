@@ -46,6 +46,9 @@ import {
   decodeAwardEmojiJson,
   decodeBranchJson,
   decodeCommitDiffRefsJson,
+  decodeComparisonJson,
+  decodeMergeBaseJson,
+  decodeReviewIdentityJson,
   decodeCommitsJson,
   decodeDiffRefsJson,
   decodeRevertTargetJson,
@@ -399,8 +402,13 @@ export interface GitLabMergeRequestDiffSlice {
 export class GitLabPullRequestCli extends Context.Service<
   GitLabPullRequestCli,
   {
+    readonly withReviewCredential: GitLabCli.GitLabCli["Service"]["withReviewCredential"];
     readonly configuredWebOrigin?: GitLabCli.GitLabCli["Service"]["configuredWebOrigin"];
 
+    readonly getReviewIdentity: (input: {
+      readonly cwd: string;
+      readonly host: string;
+    }) => Effect.Effect<{ accountId: string; viewer: string }, GitLabPullRequestCliError>;
     readonly getViewerUsername: (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
@@ -517,6 +525,19 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly repository: string;
       readonly number: number;
     }) => Effect.Effect<ReadonlyArray<PullRequestCommit>, GitLabPullRequestCliError>;
+
+    readonly compareCommits: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly from: string;
+      readonly to: string;
+      readonly cursor?: string | undefined;
+    }) => Effect.Effect<
+      GitLabMergeRequestDiffSlice & { readonly historyRewritten: boolean },
+      GitLabPullRequestCliError
+    >;
 
     readonly getMergeRequestDiff: (input: {
       readonly cwd: string;
@@ -2328,6 +2349,15 @@ export const make = Effect.gen(function* () {
 
   return GitLabPullRequestCli.of({
     configuredWebOrigin: gitlab.configuredWebOrigin,
+    withReviewCredential: gitlab.withReviewCredential,
+    getReviewIdentity: Effect.fn("GitLabPullRequestCli.getReviewIdentity")(function* (input) {
+      const result = yield* api({ cwd: input.cwd, host: input.host, path: "user" });
+      const identity = decodeReviewIdentityJson(result.stdout);
+      if (!Result.isSuccess(identity)) {
+        return yield* new GitLabViewerUnavailableError({ command: "glab", cwd: input.cwd });
+      }
+      return { accountId: String(identity.success.id), viewer: identity.success.username };
+    }),
     getViewerUsername: viewerUsername,
     getMergeRequestPreview: Effect.fn("GitLabPullRequestCli.getMergeRequestPreview")(
       mergeRequestDetail,
@@ -2686,6 +2716,43 @@ export const make = Effect.gen(function* () {
               );
         }),
       );
+    }),
+
+    compareCommits: Effect.fn("GitLabPullRequestCli.compareCommits")(function* (input) {
+      const repo = `projects/${projectPath(input.repository)}/repository`;
+      const read = (path: string) =>
+        api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `${repo}/${path}`,
+          maxOutputBytes: DIFF_MAX_OUTPUT_BYTES,
+          timeoutMs: DIFF_TIMEOUT_MS,
+        });
+      const failure = (cause: unknown) =>
+        new GitLabMergeRequestReadError({
+          command: "glab",
+          cwd: input.cwd,
+          operation: "compareCommits",
+          cause,
+        });
+      const offset = Number(input.cursor ?? 0);
+      if (!Number.isSafeInteger(offset) || offset < 0) {
+        return yield* failure(new Error("Invalid comparison cursor."));
+      }
+      const base = yield* read(`merge_base?refs[]=${input.from}&refs[]=${input.to}`);
+      const ancestor = decodeMergeBaseJson(base.stdout);
+      if (!Result.isSuccess(ancestor)) return yield* failure(ancestor.failure);
+      if (ancestor.success.id !== input.from) {
+        return { historyRewritten: true, patch: "", truncated: false, nextCursor: null };
+      }
+      const comparison = yield* read(`compare?from=${input.from}&to=${input.to}&straight=true`);
+      const result = decodeComparisonJson(comparison.stdout, offset, diffPageSize(undefined));
+      if (!Result.isSuccess(result)) return yield* failure(result.failure);
+      return {
+        ...result.success,
+        historyRewritten: false,
+        truncated: result.success.truncated || comparison.stdoutTruncated,
+      };
     }),
 
     getMergeRequestDiff: Effect.fn("GitLabPullRequestCli.getMergeRequestDiff")(function* (input) {

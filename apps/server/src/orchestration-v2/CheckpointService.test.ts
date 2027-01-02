@@ -155,6 +155,142 @@ it.effect("captures distinct repository refs and rejects a partial checkpoint se
   }),
 );
 
+it.effect("captures checkpoint summary diff and authored paths concurrently", () =>
+  Effect.gen(function* () {
+    const refs = new Set<string>();
+    const diffStarted = yield* Deferred.make<void>();
+    const authoredStarted = yield* Deferred.make<void>();
+    const layer = CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          checkpointStoreTestLayer({
+            isGitRepository: () => Effect.succeed(true),
+            hasCheckpointRef: ({ checkpointRef }) => Effect.succeed(refs.has(checkpointRef)),
+            captureCheckpoint: ({ checkpointRef, previousCheckpointRef }) =>
+              Effect.sync(() => {
+                refs.add(checkpointRef);
+                return previousCheckpointRef !== undefined && refs.has(previousCheckpointRef)
+                  ? {
+                      from: previousCheckpointRef,
+                      to: checkpointRef,
+                      fromCapturedAt: "2026-01-01T00:00:00.000Z",
+                      startHead: "baseline",
+                      endHead: "turn",
+                      unchanged: false,
+                    }
+                  : null;
+              }),
+            diffCheckpoints: () =>
+              Deferred.succeed(diffStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(authoredStarted)),
+                Effect.as("1\t0\tdiff.txt\0"),
+              ),
+            listAuthoredPaths: () =>
+              Deferred.succeed(authoredStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(diffStarted)),
+                Effect.as(null),
+              ),
+          }),
+        ),
+      ),
+      Layer.provide(layerNoTrackedFolders),
+      Layer.provideMerge(NodeCrypto.layer),
+    );
+    yield* Effect.gen(function* () {
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const scope = scopeFor("summary-concurrent", "/repo/summary-concurrent");
+      yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
+      const checkpoint = yield* checkpoints.capture({
+        scope,
+        runId: scope.runId!,
+        nodeId: scope.nodeId!,
+        ordinalWithinScope: 1,
+        appRunOrdinal: 1,
+        capturedAt: scope.createdAt,
+      });
+      assert.equal(checkpoint.status, "ready");
+      assert.deepEqual(
+        checkpoint.files.map((file) => file.path),
+        ["diff.txt"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("checkpoint summary failure interrupts the authored paths query", () =>
+  Effect.gen(function* () {
+    const refs = new Set<string>();
+    const diffStarted = yield* Deferred.make<void>();
+    const authoredStarted = yield* Deferred.make<void>();
+    const never = yield* Deferred.make<never>();
+    const authoredInterrupted = yield* Ref.make(false);
+    const layer = CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          checkpointStoreTestLayer({
+            isGitRepository: () => Effect.succeed(true),
+            hasCheckpointRef: ({ checkpointRef }) => Effect.succeed(refs.has(checkpointRef)),
+            captureCheckpoint: ({ checkpointRef, previousCheckpointRef }) =>
+              Effect.sync(() => {
+                refs.add(checkpointRef);
+                return previousCheckpointRef !== undefined && refs.has(previousCheckpointRef)
+                  ? {
+                      from: previousCheckpointRef,
+                      to: checkpointRef,
+                      fromCapturedAt: "2026-01-01T00:00:00.000Z",
+                      startHead: "baseline",
+                      endHead: "turn",
+                      unchanged: false,
+                    }
+                  : null;
+              }),
+            diffCheckpoints: () =>
+              Deferred.succeed(diffStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(authoredStarted)),
+                Effect.andThen(
+                  Effect.fail(
+                    new VcsProcessExitError({
+                      operation: "diffCheckpoints",
+                      command: "git diff",
+                      cwd: "/repo/summary-failure",
+                      exitCode: 1,
+                      detail: "Diff failed.",
+                    }),
+                  ),
+                ),
+              ),
+            listAuthoredPaths: () =>
+              Deferred.succeed(authoredStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(never)),
+                Effect.onInterrupt(() => Ref.set(authoredInterrupted, true)),
+              ),
+          }),
+        ),
+      ),
+      Layer.provide(layerNoTrackedFolders),
+      Layer.provideMerge(NodeCrypto.layer),
+    );
+    yield* Effect.gen(function* () {
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const scope = scopeFor("summary-failure", "/repo/summary-failure");
+      yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
+      const checkpoint = yield* checkpoints.capture({
+        scope,
+        runId: scope.runId!,
+        nodeId: scope.nodeId!,
+        ordinalWithinScope: 1,
+        appRunOrdinal: 1,
+        capturedAt: scope.createdAt,
+      });
+      assert.equal(checkpoint.status, "ready");
+      assert.deepEqual(checkpoint.files, []);
+      assert.isTrue(yield* Ref.get(authoredInterrupted));
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("skips capture and restore when the checkout already matches the checkpoint", () =>
   Effect.gen(function* () {
     const calls: Array<string> = [];

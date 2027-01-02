@@ -150,6 +150,22 @@ describe("terminal output window", () => {
       ackWindow: 4,
       releasedPerAck: 1,
     },
+    {
+      tag: WS_METHODS.serverNoiseHttp,
+      field: "data",
+      size: 1,
+      limit: 4,
+      ackWindow: 1,
+      releasedPerAck: 1,
+    },
+    {
+      tag: WS_METHODS.serverNoiseHttp,
+      field: "data",
+      size: 256 * 1024,
+      limit: 3,
+      ackWindow: 1,
+      releasedPerAck: 1,
+    },
   ] as const)(
     "limits $tag ($size-byte $field, ackWindow=$ackWindow) to $limit pending and releases $releasedPerAck per Ack",
     ({ tag, field, size, limit, ackWindow, releasedPerAck }) =>
@@ -197,6 +213,50 @@ describe("terminal output window", () => {
         yield* Queue.offer(output, eventWith(field, "j"));
         yield* TestClock.adjust(0);
         assert.equal(yield* Queue.size(responses), 0);
+        yield* write(0, { _tag: "Interrupt", requestId: "1" });
+        assert.equal((yield* Queue.take(responses))._tag, "Exit");
+      }).pipe(Effect.provide(RpcSerialization.layerJson)),
+  );
+
+  it.effect(
+    "bounds serverNoiseHttp mixed chunk sizes at the 4-chunk / 768 KiB soft threshold and releases 1-for-1 on Ack",
+    () =>
+      Effect.gen(function* () {
+        const { output, responses, write, ackAfter } = yield* setupOutputWindow(
+          WS_METHODS.serverNoiseHttp,
+          1,
+        );
+        const chunks = [
+          eventWith("data", "a".repeat(256 * 1024)),
+          eventWith("data", "b".repeat(256 * 1024)),
+          eventWith("data", "c".repeat(240 * 1024)),
+          eventWith("data", "d".repeat(256 * 1024)),
+        ];
+        for (const chunk of chunks) {
+          yield* Queue.offer(output, chunk);
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(responses), 1);
+          assert.deepEqual(yield* Queue.take(responses), {
+            _tag: "Chunk",
+            requestId: "1",
+            values: [chunk],
+          });
+        }
+        // 5th chunk blocks until the client Acks enough bytes below 768 KiB.
+        const fifth = eventWith("data", "e".repeat(16 * 1024));
+        yield* Queue.offer(output, fifth);
+        yield* TestClock.adjust(0);
+        assert.equal(yield* Queue.size(responses), 0);
+
+        yield* ackAfter("100 millis");
+        yield* TestClock.adjust(0);
+        assert.equal(yield* Queue.size(responses), 1);
+        assert.deepEqual(yield* Queue.take(responses), {
+          _tag: "Chunk",
+          requestId: "1",
+          values: [fifth],
+        });
+
         yield* write(0, { _tag: "Interrupt", requestId: "1" });
         assert.equal((yield* Queue.take(responses))._tag, "Exit");
       }).pipe(Effect.provide(RpcSerialization.layerJson)),

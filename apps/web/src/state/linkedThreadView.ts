@@ -313,7 +313,7 @@ function waitForEnvironmentConnected(
   });
 }
 
-function isEnvironmentConnectedForPanel(environmentId: EnvironmentId): boolean {
+function isEnvironmentConnected(environmentId: EnvironmentId): boolean {
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
   return (
     presentations.size === 0 || presentations.get(environmentId)?.connection.phase === "connected"
@@ -350,8 +350,13 @@ export function useConnectLinkedEnvironment(
     void navigate({ to: "/settings/connections" });
   };
   /** `unasked` leaves a pairing code to the notice's button instead of opening Settings. */
-  const connect = async (options?: { readonly unasked?: boolean }) => {
+  const connect = async (options?: {
+    readonly unasked?: boolean;
+    /** Let the main page choose a destination once the paired host advertises its capabilities. */
+    readonly stayOnPage?: boolean;
+  }) => {
     setState({ phase: "connecting" });
+    const waitForSocket = panelRef !== null || options?.stayOnPage === true;
     const startedOn = router.state.location.href;
     let tabClosed = false;
     // A tab can close and reopen with the same ID while pairing is in flight.
@@ -395,9 +400,8 @@ export function useConnectLinkedEnvironment(
       },
     })
       .then(async (result) => {
-        // Pairing registers and enables the environment before the WebSocket finishes connecting;
-        // wait while keeping the read-only tab visible so the in-place panel upgrade sees `connected`.
-        if (result.type === "connected" && panelRef !== null && !tabClosed) {
+        // Pairing registers the host before the socket is ready for an in-place upgrade.
+        if (result.type === "connected" && waitForSocket && !tabClosed) {
           await waitForEnvironmentConnected(surface.environmentId);
         }
         return result;
@@ -408,8 +412,8 @@ export function useConnectLinkedEnvironment(
       return outcome;
     }
     if (outcome.type === "connected") {
-      if (panelRef !== null) {
-        if (!isEnvironmentConnectedForPanel(surface.environmentId)) {
+      if (waitForSocket) {
+        if (!isEnvironmentConnected(surface.environmentId)) {
           setState(tabClosed ? { phase: "idle" } : { phase: "unreachable", label: surface.label });
           return { type: "unreachable", label: surface.label };
         }
@@ -438,6 +442,7 @@ export function useConnectLinkedEnvironment(
         });
         return outcome;
       }
+      if (options?.stayOnPage) return outcome;
       void navigate({
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(targetRef),

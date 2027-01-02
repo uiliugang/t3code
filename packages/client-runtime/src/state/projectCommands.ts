@@ -142,6 +142,10 @@ export function createProjectEnvironmentAtoms<R, E>(
       JSON.stringify([environmentId, input.projectId]),
   };
   return {
+    messageBookmarks: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:message-bookmarks",
+      tag: WS_METHODS.messageBookmarks,
+    }),
     inspectFolders: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:projects:inspect-folders",
       tag: WS_METHODS.projectsInspectFolders,

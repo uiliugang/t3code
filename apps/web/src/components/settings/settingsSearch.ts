@@ -85,6 +85,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
+  readonly taskBudgetsOnly?: boolean;
   readonly spotlightExclusionOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -102,6 +103,7 @@ export interface SettingsSearchAvailability {
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
+  readonly hasTaskBudgetsEnvironment?: boolean;
   readonly hasSpotlightExclusionEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -687,6 +689,53 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("streaming screen sharing privacy secrets")],
   },
   {
+    id: "model-comparison",
+    environmentOnly: true,
+    title: msg("Multi-model comparison (experimental)"),
+    to: "/settings/labs",
+    searchTerms: [msg("Compare solutions, experiments, independent review")],
+    scope: "environment-defaults",
+  },
+  {
+    id: "task-budgets",
+    taskBudgetsOnly: true,
+    title: msg("Task budgets and automatic pause"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: ["budget usage limit pause", "预算 用量 上限 暂停"],
+  },
+  {
+    id: "incremental-pr-review",
+    title: msg("Incremental PR review"),
+    to: "/settings/labs",
+    searchTerms: [msg("pull request compare commits since last review")],
+    environmentOnly: true,
+  },
+  {
+    id: "terminal-command-blocks",
+    title: msg("Terminal command blocks"),
+    to: "/settings/labs",
+    searchTerms: [msg("shell bash zsh output rerun failure notifications")],
+  },
+  {
+    id: "terminal-command-notifications",
+    title: msg("Long command notifications"),
+    to: "/settings/labs",
+    searchTerms: [msg("terminal background completion")],
+  },
+  {
+    id: "message-bookmarks",
+    title: msg("Message bookmarks"),
+    to: "/settings/labs",
+    searchTerms: [msg("My bookmarks")],
+  },
+  {
+    id: "development-presets",
+    title: msg("Development presets"),
+    to: "/settings/labs",
+    searchTerms: [msg("Presets")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -776,11 +825,18 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
   },
   {
-    id: "parallel-edit-warnings",
-    title: msg("Parallel edit warnings"),
+    id: "browser-tests",
+    title: msg("Browser regression tests"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: ["worktree diff overlap conflict 并行修改 冲突 差异 重叠"],
+    searchTerms: ["Playwright 浏览器回归测试 录制 回放"],
+  },
+  {
+    id: "selective-undo",
+    title: msg("Undo turn changes by file or hunk"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("diff restore unstaged changes"), "撤销 文件 代码块 差异 恢复"],
   },
   {
     id: "meituan-integration-beta",
@@ -2450,9 +2506,17 @@ const SETTINGS_SUBSECTIONS = {
   beta: {
     title: msg("Labs"),
     rows: [
+      "model-comparison",
+      "incremental-pr-review",
       "thread-popout-windows",
+      "task-budgets",
+      "terminal-command-blocks",
+      "terminal-command-notifications",
+      "message-bookmarks",
+      "development-presets",
       "remote-browsing",
-      "parallel-edit-warnings",
+      "selective-undo",
+      "browser-tests",
       "meituan-integration-beta",
     ],
   },
@@ -2684,6 +2748,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
+      (!item.taskBudgetsOnly || availability.hasTaskBudgetsEnvironment === true) &&
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&

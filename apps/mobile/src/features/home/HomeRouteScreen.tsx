@@ -42,6 +42,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
+import { BookmarkEntry } from "../threads/MessageBookmarks";
 import { HomeScreen } from "./HomeScreen";
 import { useHomeListOptions } from "./home-list-options";
 import {
@@ -423,6 +424,9 @@ export function HomeRouteScreen() {
           }}
         />
 
+        <BookmarkEntry
+          environmentId={selectedEnvironmentId ?? visibleEnvironments[0]?.environmentId ?? null}
+        />
         <HomeScreen
           bulkActions={threadListActions}
           catalogState={catalogState}

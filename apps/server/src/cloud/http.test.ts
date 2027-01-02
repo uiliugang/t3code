@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   AuthAccessTokenType,
   AuthEnvironmentBootstrapTokenType,
+  AuthSessionId,
   AuthTokenExchangeGrantType,
   EnvironmentHttpApi,
   EnvironmentId,
@@ -29,6 +30,8 @@ import { decodeRelayJwt, RELAY_LINK_PROOF_TYP, verifyRelayJwt } from "@t3tools/s
 import * as EnvironmentKeys from "./environmentKeys.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../auth/http.ts";
+import { registerNoiseHttpSession } from "../auth/noiseHttp.ts";
+import { NOISE_SESSION_SUBJECT } from "../auth/SessionStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -185,10 +188,28 @@ const linkProofClient = Effect.gen(function* () {
       Effect.flatMap(responseJson),
       Effect.map((state) => (state as { linkableHere?: boolean }).linkableHere),
     );
-  return { post, exchange, linkableHere };
+  return { handler, post, exchange, linkableHere };
 });
 
 describe("link proof over a non-loopback transport", () => {
+  it.effect("reads Connect state over Noise without granting relay write access", () =>
+    Effect.gen(function* () {
+      const { handler } = yield* linkProofClient;
+      const send = (method: string, path: string) => {
+        const request = new Request(`${NON_LOOPBACK_ORIGIN}${path}`, { method });
+        registerNoiseHttpSession(request, {
+          sessionId: AuthSessionId.make("phone"),
+          subject: NOISE_SESSION_SUBJECT,
+          method: "dpop-access-token",
+          scopes: ["relay:read"],
+        });
+        return Effect.promise(() => handler(request));
+      };
+      expect((yield* send("GET", "/api/connect/link-state")).status).toBe(200);
+      expect((yield* send("POST", "/api/connect/unlink")).status).toBe(403);
+    }),
+  );
+
   it.effect(
     "signs this server's loopback origin for a remote client allowed to configure the relay",
     () =>

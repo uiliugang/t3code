@@ -75,6 +75,7 @@ import { subscribePreviewAction } from "./previewActionBus";
 import { closePreviewSession } from "./closePreviewSession";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
+import { BrowserTests } from "./BrowserTests";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewHandoffBanner } from "./PreviewHandoffBanner";
@@ -1128,6 +1129,9 @@ export function PreviewView({
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+        testActions={
+          <BrowserTests key={threadRef.threadId} threadRef={threadRef} tabId={tabId} url={url} />
+        }
         onCapture={previewBridge && tabId && !isServerTab && canRecord ? handleCapture : undefined}
         captureDisabled={recordingRuntimeTabId === null && (!desktopOverlay || isUnreachable)}
         recording={recordingRuntimeTabId !== null}

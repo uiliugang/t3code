@@ -6,6 +6,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { isHttpClientError } from "effect/http/HttpClientError";
+import { transportErrorCode } from "../httpClientErrors.ts";
+import { RELAY_ALLOW_FAKE_IP_ENV, RELAY_FAKE_IP_BLOCKED_CODE } from "./RelayHttpTransport.ts";
 
 /** Only unavailable is retryable. Descriptions expose relay explanations and trace IDs, never request details. */
 export class RelayRequestError extends Schema.TaggedError<RelayRequestError>()(
@@ -40,7 +42,12 @@ export function relayRequestError(cause: unknown): RelayRequestError {
 }
 
 function relayFailureReason(cause: unknown): string {
-  if (isHttpClientError(cause)) return `The relay request failed (${cause.reason._tag}).`;
+  if (isHttpClientError(cause)) {
+    if (transportErrorCode(cause) === RELAY_FAKE_IP_BLOCKED_CODE) {
+      return `The relay hostname resolved to a TUN Fake-IP address (198.18.0.0/15). Bypass Fake-IP DNS for relay.t3.codes or set ${RELAY_ALLOW_FAKE_IP_ENV}=true.`;
+    }
+    return `The relay request failed (${cause.reason._tag}).`;
+  }
   if (Cause.isTimeoutError(cause)) return "The relay did not respond in time.";
   return "The relay returned an unexpected response.";
 }

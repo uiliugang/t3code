@@ -1,15 +1,19 @@
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { LegendList } from "@legendapp/list/react-native";
 import { useGT, select } from "gt-react-native";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { useMemo } from "react";
-import { View } from "react-native";
+import { View, Pressable } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { AuthFilesystemReadScope } from "@t3tools/contracts";
+import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentQuery } from "../../state/query";
+import { threadEnvironment } from "../../state/threads";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import {
   LinkedPullRequestRow,
@@ -28,6 +32,18 @@ export function ThreadPullRequestsSheet(
   const insets = useSafeAreaInsets();
   const { selectedThread, selectedThreadProject, selectedEnvironmentRuntime } =
     useThreadSelection();
+  const canReadFiles = useEnvironmentScope(
+    selectedThread?.environmentId ?? null,
+    AuthFilesystemReadScope,
+  );
+  const { data: batch } = useEnvironmentQuery(
+    selectedThread && selectedEnvironmentRuntime?.serverConfig?.settings.modelComparisonEnabled
+      ? threadEnvironment.modelComparison({
+          environmentId: selectedThread.environmentId,
+          input: { threadId: selectedThread.id, evidence: canReadFiles },
+        })
+      : null,
+  );
   const lines = useLinkedPullRequestLines(selectedThread, selectedEnvironmentRuntime);
   const openCount = useMemo(
     () =>
@@ -81,23 +97,74 @@ export function ThreadPullRequestsSheet(
           paddingHorizontal: 8,
         }}
         ListHeaderComponent={
-          lines.length > 0 ? (
-            <Text className="px-4 pt-2 pb-1 text-xs text-foreground-muted">
-              {t("{open} open · {linked} linked", { open: openCount, linked: lines.length })}
-            </Text>
-          ) : null
+          <>
+            {batch && selectedThread && (
+              <View className="mx-3 gap-2 rounded-xl bg-surface p-3">
+                <Text className="font-t3-bold">{gt`Solution comparison`}</Text>
+                <Text numberOfLines={3}>{batch.task}</Text>
+                <Text className="text-xs text-foreground-muted">
+                  {batch.branch} ·{" "}
+                  {batch.baselines.map((pin) => pin.commit.slice(0, 10)).join(", ")}
+                </Text>
+                {batch.candidates.map((candidate) => (
+                  <View key={candidate.threadId} className="gap-1">
+                    <Text className="font-t3-semibold">
+                      {candidate.selection.instanceId} · {candidate.selection.model}
+                    </Text>
+                    <Text numberOfLines={4}>
+                      {candidate.summary || candidate.reason || candidate.status}
+                    </Text>
+                    {candidate.files && (
+                      <Text className="text-xs text-foreground-muted">{gt`${{ count: candidate.files.length }} files changed`}</Text>
+                    )}
+                    {candidate.threadId === selectedThread.id ? (
+                      <Text>{gt`Current thread`}</Text>
+                    ) : candidate.title && candidate.status !== "unavailable" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() =>
+                          navigation.dispatch(
+                            StackActions.replace("Thread", {
+                              environmentId: selectedThread.environmentId,
+                              threadId: candidate.threadId,
+                            }),
+                          )
+                        }
+                      >
+                        <Text className="py-2 text-accent">{gt`Continue this thread`}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ))}
+                {batch.review?.report ? (
+                  <Text numberOfLines={6}>
+                    {batch.review.version === batch.version
+                      ? batch.review.report
+                      : gt`Review outdated`}
+                  </Text>
+                ) : null}
+              </View>
+            )}
+            {lines.length > 0 ? (
+              <Text className="px-4 pt-2 pb-1 text-xs text-foreground-muted">
+                {t("{open} open · {linked} linked", { open: openCount, linked: lines.length })}
+              </Text>
+            ) : null}
+          </>
         }
         ListEmptyComponent={
-          <Text className="pt-6 text-center text-sm text-foreground-muted">
-            {gt`${select(
-              { term },
-              {
-                mr: "No linked merge requests.",
-                cr: "No linked change requests.",
-                other: "No linked pull requests.",
-              },
-            )}`}
-          </Text>
+          batch ? null : (
+            <Text className="pt-6 text-center text-sm text-foreground-muted">
+              {gt`${select(
+                { term },
+                {
+                  mr: "No linked merge requests.",
+                  cr: "No linked change requests.",
+                  other: "No linked pull requests.",
+                },
+              )}`}
+            </Text>
+          )
         }
       />
     </View>
@@ -106,7 +173,7 @@ export function ThreadPullRequestsSheet(
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader
-        title={title}
+        title={batch ? gt`Linked items` : title}
         onClose={() => navigation.goBack()}
         actions={
           actions.canLink

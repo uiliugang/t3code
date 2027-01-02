@@ -74,6 +74,7 @@ describe("project thread title", () => {
       worktreePath: null,
       startFromOrigin: false,
       worktreeRepositories: ["/workspace/api"],
+      baseRefByRootId: { api: "release", web: "main" },
       worktreeBranchName: "t3/new",
     });
 
@@ -83,6 +84,7 @@ describe("project thread title", () => {
       branch: "t3/new",
       startFromOrigin: false,
       repositories: [{ path: "/workspace/api" }],
+      baseRefByRootId: { api: "release", web: "main" },
     });
   });
 });

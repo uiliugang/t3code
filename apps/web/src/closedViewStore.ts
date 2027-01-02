@@ -62,6 +62,11 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   const surface = view.surface;
   if (!surface || typeof surface.id !== "string") return false;
   switch (surface.kind) {
+    case "model-comparison":
+      return (
+        typeof surface.comparisonId === "string" &&
+        surface.id === `model-comparison:${surface.comparisonId}`
+      );
     case "diff":
     case "files":
     case "pull-requests":

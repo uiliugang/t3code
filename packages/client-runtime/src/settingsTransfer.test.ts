@@ -592,6 +592,7 @@ describe("settings transfer", () => {
             ...encoded.server,
             workItemDiscoveryEnabled: false,
             workItemDiscoveryLimit: 50,
+            parallelEditWarnings: true,
           },
         }),
       ),

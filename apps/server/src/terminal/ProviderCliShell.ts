@@ -11,6 +11,8 @@ import {
   type SelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
 
+import { bashCommandHooks, zshCommandHooks } from "./CommandBlocks.ts";
+
 const START = "# >>> T3 provider commands >>>";
 const END = "# <<< T3 provider commands <<<";
 const quote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
@@ -99,6 +101,7 @@ const make = Effect.gen(function* () {
             'export T3CODE_ORIGINAL_ZDOTDIR="$ZDOTDIR"',
             `export ZDOTDIR=${quote(zshDirectory)}`,
             `. ${quote(source)}`,
+            ...(file === ".zshrc" ? [zshCommandHooks] : []),
             "",
           ].join("\n"),
         );
@@ -115,6 +118,7 @@ const make = Effect.gen(function* () {
               ]
             : ['[ ! -f "$HOME/.bashrc" ] || . "$HOME/.bashrc"']),
           `. ${quote(source)}`,
+          bashCommandHooks,
           "",
         ].join("\n"),
       );

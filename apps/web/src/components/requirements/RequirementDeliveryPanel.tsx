@@ -19,6 +19,7 @@ import {
   formatStalePlanLabel,
   parseMcmPlanIdInput,
   pullRequestLabel,
+  workItemNeedsDeliveryAcceptance,
   workItemExecutionIsActive,
 } from "@t3tools/client-runtime/work-item";
 import { useState } from "react";
@@ -121,17 +122,23 @@ export function RequirementDeliveryPanel({
       workItemExecutionIsActive(execution),
   );
   const activeMcmThreadId = activeMcmExecution?.threadId ?? summary?.activeMcmThreadId;
+  const releaseActionDisabled =
+    busyAction !== null || !enabled || workItemNeedsDeliveryAcceptance(item);
   const canManageRelease =
     enabled &&
     !item.archived &&
-    item.status !== "done" &&
+    (item.status !== "done" || item.acceptedAt !== null) &&
     !releaseSkipped &&
     delivery.evidence.anomaly === null &&
     canManageMeituanRelease(delivery.issue.provider, summary);
   const stalePlans = delivery.evidence.stalePlans ?? [];
   const hasBoundOrStalePlans = delivery.evidence.planIds.length > 0 || stalePlans.length > 0;
   const canManagePlansForItem =
-    enabled && !item.archived && item.status !== "done" && canManagePlans && canRefresh;
+    enabled &&
+    !item.archived &&
+    (item.status !== "done" || canManageRelease) &&
+    canManagePlans &&
+    canRefresh;
   const canManageActivePlans = canManagePlansForItem && !releaseSkipped;
   const canBindPlans =
     canManageRelease && canManagePlans && canRefresh && delivery.scope.changedServices.length > 0;
@@ -144,7 +151,7 @@ export function RequirementDeliveryPanel({
     setBusyAction(null);
   };
   const handleCreateMcm = async () => {
-    if (!canCreateMcm || busyAction !== null || !enabled) return;
+    if (!canCreateMcm || releaseActionDisabled) return;
     setBusyAction("create_mcm");
     const result = await createMcmPlan({ environmentId, input: { id: item.id } });
     setBusyAction(null);
@@ -156,7 +163,7 @@ export function RequirementDeliveryPanel({
     }
   };
   const handleSkipRelease = async () => {
-    if (!canSkipRelease || !canRefresh || busyAction !== null || !enabled) return;
+    if (!canSkipRelease || !canRefresh || releaseActionDisabled) return;
     setBusyAction("skip_release");
     const result = await mutate({
       environmentId,
@@ -544,7 +551,7 @@ export function RequirementDeliveryPanel({
                   <Button
                     size="sm"
                     variant="default"
-                    disabled={!canCreateMcm || busyAction !== null || !enabled}
+                    disabled={!canCreateMcm || releaseActionDisabled}
                     onClick={() => void handleCreateMcm()}
                   >
                     {busyAction === "create_mcm" ? <Spinner size="xs" /> : null}
@@ -554,7 +561,7 @@ export function RequirementDeliveryPanel({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!canSkipRelease || !canRefresh || busyAction !== null || !enabled}
+                  disabled={!canSkipRelease || !canRefresh || releaseActionDisabled}
                   onClick={() => void handleSkipRelease()}
                 >
                   {busyAction === "skip_release" ? <Spinner size="xs" /> : null}

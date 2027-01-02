@@ -1,3 +1,4 @@
+import { useDevelopmentPresets } from "../../hooks/useDevelopmentPresets";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -1560,13 +1561,18 @@ function keybindingAnchorIds(rows: ReturnType<typeof buildKeybindingRows>) {
 
 // Cache rows in a separate hook so the compiler does not rebuild them per search keystroke.
 function useKeybindingCatalog() {
+  const [presets] = useDevelopmentPresets();
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
   const m = useMessages();
   const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
   return {
-    commandOptions: buildKeybindingCommandOptions(merged, m),
-    allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),
+    commandOptions: buildKeybindingCommandOptions(merged, m).filter(
+      (command) => presets || command !== "composer.preset",
+    ),
+    allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m).filter(
+      (row) => presets || row.command !== "composer.preset",
+    ),
   };
 }
 

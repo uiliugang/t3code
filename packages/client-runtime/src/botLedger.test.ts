@@ -107,13 +107,21 @@ describe("partitionBotLedgerItems", () => {
           issue: issue("meituan"),
           deliverySummary: delivery("delivery_complete", false),
         }),
+        item({
+          id: "review",
+          issue: issue("github"),
+          deliverySummary: delivery("delivery_complete", true),
+          status: "in_review",
+          hasVerificationEvidence: true,
+        }),
         item({ id: "archived", archived: true }),
       ],
       { nowMs: NOW, includeHistory: false },
     );
 
     expect(result.closedItems.map((entry) => entry.id)).toEqual(["complete", "archived"]);
-    expect(result.activeDeliveries.map((entry) => entry.item.id)).toEqual(["unsynced"]);
+    expect(result.activeDeliveries.map((entry) => entry.item.id)).toEqual(["unsynced", "review"]);
+    expect(botLedgerItemDisplayStatus(result.activeDeliveries[1]!.item)).toBe("in_review");
   });
 
   it("closes a skipped-release delivery once synchronized and keeps an unsynced one active", () => {

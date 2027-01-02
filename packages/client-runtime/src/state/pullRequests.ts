@@ -67,7 +67,7 @@ import {
   type QueryAnswerHandler,
   revalidateOnMount,
 } from "./runtime.ts";
-import { subscribeDynamicWithSession } from "../rpc/client.ts";
+import { requestGuarded as request, subscribeDynamicWithSession } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
 import { resendAfterSocketLoss } from "../operations/commands.ts";
@@ -2244,6 +2244,18 @@ export function createPullRequestEnvironmentAtoms<R, E>(
               ]),
       },
     }),
+    reviewProgress: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:pull-requests:reviewProgress",
+      tag: WS_METHODS.pullRequestsReviewProgress,
+    }),
+    compare: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:pull-requests:compare",
+      tag: WS_METHODS.pullRequestsCompare,
+    }),
+    markReviewed: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:pull-requests:markReviewed",
+      tag: WS_METHODS.pullRequestsMarkReviewed,
+    }),
     filesViewed: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:pull-requests:files-viewed:v3",
       ...(onAnswer.filesViewed === undefined ? {} : { onAnswer: onAnswer.filesViewed }),
@@ -2365,7 +2377,10 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     submitReview: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:submit-review",
       tag: WS_METHODS.pullRequestsSubmitReview,
-      execute: (input) => routedRequest(WS_METHODS.pullRequestsSubmitReview, input),
+      execute: (input) =>
+        input.recordReview
+          ? request(WS_METHODS.pullRequestsSubmitReview, input)
+          : routedRequest(WS_METHODS.pullRequestsSubmitReview, input),
       scheduler: commandScheduler,
       concurrency: serialPerEnvironment,
     }),

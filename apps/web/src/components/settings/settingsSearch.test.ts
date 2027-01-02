@@ -536,12 +536,16 @@ describe("searchSettings", () => {
       hasPrimaryEnvironment: true,
       managedTunnelActive: true,
       hasPeerLinkHost: true,
+      hasTaskBudgetsEnvironment: true,
       hasFastWorktreeCheckoutEnvironment: true,
       hasDeleteOldToolCallsEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
+    expect(labsItems.map((item) => item.id)).toEqual(
+      expect.arrayContaining(["task-budgets", "model-comparison"]),
+    );
     const blockedInAllScope = labsItems
       .filter(
         (item) =>

@@ -235,6 +235,7 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
           });
         return {
           socket: reply.socket,
+          ...(reply.wsAckWindow !== undefined ? { wsAckWindow: reply.wsAckWindow } : {}),
           authSessionState: {
             authenticated: true,
             ...(reply.sessionId ? { sessionId: reply.sessionId } : {}),

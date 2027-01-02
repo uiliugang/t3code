@@ -56,6 +56,9 @@ const decryptedUrl = Atom.family((environmentId: EnvironmentId) =>
           const blob = yield* downloadNoiseAsset(
             connection._tag === "Some" ? connection.value.browserMedia : undefined,
             path,
+            connection._tag === "Some" && connection.value.bridgeAuth === undefined
+              ? connection.value.noiseHttpClient
+              : undefined,
           );
           const url = yield* localAssetUrl(blob);
           if (url.startsWith("blob:")) get.addFinalizer(() => URL.revokeObjectURL(url));

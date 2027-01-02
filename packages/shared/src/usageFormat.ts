@@ -405,3 +405,31 @@ export function makeWindow(
     resolution,
   };
 }
+
+export function customUsageWindow(
+  sinceDay: string,
+  untilDay: string,
+  today: string,
+): UsageSummaryInput | null {
+  const start = Date.parse(`${sinceDay}T00:00:00Z`);
+  const end = Date.parse(`${untilDay}T00:00:00Z`);
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    new Date(start).toISOString().slice(0, 10) !== sinceDay ||
+    new Date(end).toISOString().slice(0, 10) !== untilDay ||
+    untilDay > today ||
+    end < start ||
+    end - start >= 90 * 24 * HOUR_MS
+  )
+    return null;
+  return {
+    ...makeWindow(1),
+    sinceDay: UsageDay.make(sinceDay),
+    untilDay: UsageDay.make(untilDay),
+  };
+}
+
+export function usageDayChange(current: number, previous: number | undefined): number | null {
+  return previous === undefined || previous === 0 ? null : ((current - previous) / previous) * 100;
+}

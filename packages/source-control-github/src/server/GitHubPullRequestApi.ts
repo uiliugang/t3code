@@ -135,6 +135,7 @@ import {
   toReviewThreadPage,
   toStackMembership,
   toViewerPermissions,
+  decodeComparisonJson,
   decodePullRequestFilesJson,
   type GitHubDiffFile,
   toFilesPatch,
@@ -814,6 +815,19 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestActivity, GitHubPullRequestApiError>;
+
+    readonly compareCommits: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly from: string;
+      readonly to: string;
+      readonly cursor?: string | undefined;
+    }) => Effect.Effect<
+      GitHubPullRequestDiffSlice & { readonly historyRewritten: boolean },
+      GitHubPullRequestApiError
+    >;
 
     readonly getPullRequestDiff: (input: {
       readonly cwd: string;
@@ -3189,6 +3203,53 @@ export const make = Effect.gen(function* () {
         } satisfies GitHubPullRequestActivity;
       },
     ),
+
+    compareCommits: Effect.fn("GitHubPullRequestApi.compareCommits")(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      const response = yield* api.rest({
+        host: input.host,
+        operation: "compareCommits",
+        // GitHub only returns files on page one. Limit the unrelated commit list.
+        path: `repos/${owner}/${name}/compare/${input.from}...${input.to}?per_page=1&page=1`,
+        maxResponseBytes: DIFF_MAX_OUTPUT_BYTES,
+        timeout: DIFF_TIMEOUT,
+      });
+      const result = yield* decodeWith(
+        input.cwd,
+        "compareCommits",
+        decodeComparisonJson,
+        response.body,
+      );
+      if (result.mergeBase !== input.from) {
+        return { historyRewritten: true, patch: "", truncated: false, nextCursor: null };
+      }
+      const offset = Number(input.cursor ?? 0);
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > result.files.length) {
+        return yield* readError(
+          input.cwd,
+          "compareCommits",
+          new Error("Invalid comparison cursor."),
+        );
+      }
+      const files = result.files.slice(offset, offset + DIFF_FILES_PAGE_SIZE);
+      const entries = yield* readDiffEntries(input, files, {
+        oldRef: input.from,
+        headRef: input.to,
+      }).pipe(Effect.orElseSucceed(() => files));
+      const patch = toFilesPatch(entries);
+      return {
+        ...patch,
+        historyRewritten: false,
+        // The compare endpoint caps its file list at 300, even with pagination.
+        truncated:
+          patch.truncated ||
+          response.truncated ||
+          result.rawCount >= 300 ||
+          result.rawCount !== result.files.length,
+        nextCursor:
+          offset + files.length < result.files.length ? String(offset + files.length) : null,
+      };
+    }),
 
     getPullRequestDiff: Effect.fn("GitHubPullRequestApi.getPullRequestDiff")(function (input) {
       const filesPage = (page: number) => diffFilesPage({ ...input, page });

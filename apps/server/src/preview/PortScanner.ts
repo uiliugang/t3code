@@ -731,31 +731,65 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
               Effect.map((result) => parsePsParents(result.stdout)),
               Effect.orElseSucceed(() => new Map<number, number>()),
             );
-      const leaderParents = yield* readParents([
+      const leaderPids = [
         ...new Set(
-          [...rows.values()].flatMap(({ group, threadId }) =>
-            threadId === null || rows.has(group) ? [] : [group],
-          ),
-        ),
-      ]);
-      const leaderParent = (group: number) =>
-        rows.get(group)?.parent ?? leaderParents.get(group) ?? null;
-      const starterPids = [
-        ...new Set(
-          [...rows].flatMap(([pid, { parent, group, threadId, mcpServer }]) =>
-            threadId !== null && mcpServer && group === pid ? parent : [],
+          [...rows.values()].flatMap(({ parent, group, threadId, mcpServer }) =>
+            threadId === null ||
+            mcpServer ||
+            isServerSpawnedChild(parent, process.pid, launcherPids) ||
+            rows.has(group)
+              ? []
+              : [group],
           ),
         ),
       ];
-      const starters =
-        starterPids.length === 0
+      const starterPids = [
+        ...new Set(
+          [...rows].flatMap(([pid, { parent, group, threadId, mcpServer }]) =>
+            threadId !== null &&
+            mcpServer &&
+            group === pid &&
+            !isServerSpawnedChild(parent, process.pid, launcherPids)
+              ? [parent]
+              : [],
+          ),
+        ),
+      ];
+      const starters = new Map<number, ProcessTableRow>();
+      const missingStarters: Array<number> = [];
+      for (const parent of starterPids) {
+        const row = rows.get(parent);
+        if (row === undefined) {
+          missingStarters.push(parent);
+        } else {
+          starters.set(parent, { pid: parent, ppid: row.parent, pgid: row.group });
+        }
+      }
+      const followUpPids = [...new Set([...leaderPids, ...missingStarters])];
+      const followUpRows =
+        followUpPids.length === 0
           ? new Map<number, ProcessTableRow>()
-          : yield* ps(["-o", "pid=,ppid=,pgid=", "-p", starterPids.join(",")]).pipe(
+          : yield* ps(["-o", "pid=,ppid=,pgid=", "-p", followUpPids.join(",")]).pipe(
               Effect.map((result) => parseProcessTable(result.stdout)),
               Effect.orElseSucceed(() => new Map<number, ProcessTableRow>()),
             );
+      for (const parent of missingStarters) {
+        const row = followUpRows.get(parent);
+        if (row !== undefined) starters.set(parent, row);
+      }
+      const leaderParent = (group: number) =>
+        rows.get(group)?.parent ?? followUpRows.get(group)?.ppid ?? null;
       const starterLeaderParents = yield* readParents([
-        ...new Set([...starters.values()].flatMap((row) => (row.pgid === row.pid ? [] : row.pgid))),
+        ...new Set(
+          [...starters.values()].flatMap((starter) =>
+            isServerSpawnedChild(starter.ppid, process.pid, launcherPids) ||
+            starter.pgid === starter.pid ||
+            rows.has(starter.pgid) ||
+            followUpRows.has(starter.pgid)
+              ? []
+              : [starter.pgid],
+          ),
+        ),
       ]);
       const startedByAgentCli = (parent: number) => {
         const starter = starters.get(parent);
@@ -763,7 +797,10 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
           starter !== undefined &&
           (isServerSpawnedChild(starter.ppid, process.pid, launcherPids) ||
             isServerSpawnedChild(
-              starterLeaderParents.get(starter.pgid) ?? null,
+              rows.get(starter.pgid)?.parent ??
+                followUpRows.get(starter.pgid)?.ppid ??
+                starterLeaderParents.get(starter.pgid) ??
+                null,
               process.pid,
               launcherPids,
             ))
