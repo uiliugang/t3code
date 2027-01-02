@@ -196,7 +196,7 @@ export function useThreadActionMenu(input: {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
-        // With Labs off, an open window still offers its way back.
+        // With pop-out windows off, an open window still offers its way back.
         canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,

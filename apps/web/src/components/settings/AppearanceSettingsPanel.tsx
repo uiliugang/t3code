@@ -599,7 +599,7 @@ export function AppearanceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
 
-      <SettingsSection id="sidebar" title={gt`Sidebar`}>
+      <SettingsSection {...subsection("sidebar")}>
         <SidebarGeneralSettingsRows />
         <SettingsRow
           {...searchableSetting("repository-icons")}
@@ -801,6 +801,7 @@ function PreviousThreadHighlightRows() {
   const [enabled, setEnabled] = usePreviousThreadHighlightEnabled();
   const [style, setStyle] = usePreviousThreadHighlightStyle();
   const highlightSetting = searchableSetting("previous-thread-highlight");
+  const styleSetting = searchableSetting("previous-thread-highlight-style");
   return (
     <>
       <SettingsRow
@@ -817,12 +818,12 @@ function PreviousThreadHighlightRows() {
       />
       {enabled ? (
         <SettingsRow
+          {...styleSetting}
           devicePreference
-          title={gt`Previous thread highlight style`}
           description={gt`Choose how the previous thread is marked in the sidebar.`}
           control={
             <ToggleGroup
-              aria-label={gt`Previous thread highlight style`}
+              aria-label={styleSetting.title}
               value={[style]}
               onValueChange={(next) => {
                 const value = next[0];

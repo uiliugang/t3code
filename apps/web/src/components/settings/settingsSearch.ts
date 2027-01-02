@@ -755,10 +755,17 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("previous thread last visited sidebar switch return icon trail anchor")],
   },
   {
+    id: "previous-thread-highlight-style",
+    title: msg("Previous thread highlight style"),
+    to: "/settings/appearance",
+    targetId: "previous-thread-highlight",
+    searchTerms: [msg("previous thread highlight style return icon trail anchor sidebar")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/appearance",
-    searchTerms: [msg("beta popout pop out detach floating standalone thread window")],
+    searchTerms: [msg("popout pop out detach floating standalone thread window")],
     desktopOnly: true,
   },
 
@@ -2471,6 +2478,10 @@ const SETTINGS_SUBSECTIONS = {
       "source-control-writer-model",
     ],
   },
+  "pull-requests": {
+    title: msg("Pull requests"),
+    rows: ["incremental-pr-review", "pull-request-links-open-in-app", "git-fetch-interval"],
+  },
   "source-control-defaults": {
     title: msg("Repositories"),
     rows: ["automatic-pull", "remove-agent-credits-on-merge", "pull-request-merge-method"],
@@ -2512,6 +2523,24 @@ const SETTINGS_SUBSECTIONS = {
       "panel-animations",
       "environment-identification",
       "composer-context",
+    ],
+  },
+  sidebar: {
+    title: msg("Sidebar"),
+    rows: [
+      "navigation-entries",
+      "project-grouping",
+      "project-order",
+      "working-shelf",
+      "repository-icons",
+      "capitalize-project-names",
+      "boring-sidebar",
+      "sidebar-tag-membership",
+      "boring-sidebar-multiline",
+      "sidebar-hover-card-timeline",
+      "repository-terminal-button",
+      "previous-thread-highlight",
+      "previous-thread-highlight-style",
     ],
   },
   typography: {

@@ -1863,6 +1863,7 @@ export function DiffsSettingsPanel() {
   const t = useUiTranslation();
   const messages = useMessages();
   const setting = useSearchableSetting();
+  const subsection = useSettingsSubsection();
   const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -1972,7 +1973,7 @@ export function DiffsSettingsPanel() {
         <DiffColorsSettings />
       </SettingsSection>
 
-      <SettingsSection id="pull-requests" title={gt`Pull requests`}>
+      <SettingsSection {...subsection("pull-requests")}>
         <IncrementalPrReviewRow />
         <PullRequestLinksOpenInAppSetting />
         <GitFetchIntervalRow />

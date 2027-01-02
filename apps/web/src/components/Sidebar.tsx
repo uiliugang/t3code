@@ -4137,7 +4137,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     true && (thread.workspace?.bindings.length ?? 0) === 0,
                 canRename: !fromSearch,
                 canOpenInRightPanel,
-                // With Labs off, an open window still offers its way back.
+                // With pop-out windows off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
                 ...(threadKey === routeThreadKey
