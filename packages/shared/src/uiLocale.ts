@@ -6976,6 +6976,8 @@ const zhCN: Readonly<Record<string, string>> = {
   Run: "运行",
   "Show fewer runs": "收起更早轮次",
   "Session created": "会话创建",
+  Queued: "排队中",
+  Interrupted: "已中断",
 };
 
 export function hasUiTranslation(message: string): boolean {

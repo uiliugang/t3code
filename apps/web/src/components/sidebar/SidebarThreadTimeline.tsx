@@ -89,8 +89,9 @@ export function SidebarThreadTimeline(props: {
     return () => window.clearTimeout(timer);
   }, [supportsRunTimeline, props.dwellFetch]);
 
+  const queryEnabled = supportsRunTimeline && (historyEnabled || props.dwellFetch === false);
   const timelineQuery = useEnvironmentQuery(
-    supportsRunTimeline && (historyEnabled || props.dwellFetch === false)
+    queryEnabled
       ? orchestrationEnvironment.threadRunTimeline({
           environmentId: thread.environmentId,
           input: {
@@ -101,18 +102,39 @@ export function SidebarThreadTimeline(props: {
       : null,
   );
   const { refresh: refreshTimeline } = timelineQuery;
-  const runSignature = `${thread.source.latestRunId ?? ""}:${thread.latestRun?.status ?? ""}:${thread.source.activityRunStatus ?? ""}:${thread.latestRun?.completedAt ?? ""}:${thread.source.latestRunStopRequested === true ? "1" : "0"}`;
-  const lastRunSignatureRef = useRef(runSignature);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the cached timeline query whenever the thread's live shell reports a run transition
-  useEffect(() => {
-    if (lastRunSignatureRef.current === runSignature) return;
-    lastRunSignatureRef.current = runSignature;
-    if (!supportsRunTimeline || (!historyEnabled && props.dwellFetch !== false)) return;
-    refreshTimeline();
-  }, [supportsRunTimeline, historyEnabled, props.dwellFetch, runSignature, refreshTimeline]);
-
   const fetchedRuns = timelineQuery.data ? timelineQuery.data.runs.map(timelineRunFromEntry) : [];
   const shellLatest = buildLatestTimelineRunFromShell(thread);
+  const cachedLatestMismatch = (() => {
+    if (!shellLatest || timelineQuery.data === null) return false;
+    const match = fetchedRuns.find((run) => run.id === shellLatest.id);
+    if (!match) return true;
+    return (
+      match.status !== shellLatest.status ||
+      (shellLatest.completedAt !== null && match.completedAt !== shellLatest.completedAt) ||
+      (shellLatest.stopRequested && !match.stopRequested)
+    );
+  })();
+  const runSignature = `${thread.source.latestRunId ?? ""}:${shellLatest?.status ?? ""}:${shellLatest?.completedAt ?? ""}:${shellLatest?.stopRequested ? "1" : "0"}`;
+  const refreshedSignatureRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the cached timeline once per run signature when live shell state diverges from the 30s cached response
+  useEffect(() => {
+    if (!queryEnabled || timelineQuery.data === null || timelineQuery.isPending) return;
+    if (!cachedLatestMismatch) {
+      refreshedSignatureRef.current = runSignature;
+      return;
+    }
+    if (refreshedSignatureRef.current === runSignature) return;
+    refreshedSignatureRef.current = runSignature;
+    refreshTimeline();
+  }, [
+    queryEnabled,
+    timelineQuery.data,
+    timelineQuery.isPending,
+    cachedLatestMismatch,
+    runSignature,
+    refreshTimeline,
+  ]);
+
   const runs = mergeTimelineRuns(fetchedRuns, shellLatest);
   const hasActiveRun = runs.some((run) => run.category === "running" || run.category === "waiting");
 

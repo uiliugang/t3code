@@ -16811,7 +16811,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           (
             SELECT COUNT(*)
             FROM orchestration_v2_projection_runs AS rc
-            WHERE rc.thread_id = r.thread_id
+            WHERE rc.thread_id = ${threadId}
           ) AS total_count
         FROM orchestration_v2_projection_runs AS r
           INNER JOIN orchestration_v2_projection_threads AS t

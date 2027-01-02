@@ -9,6 +9,7 @@ import {
   useState,
   type ComponentProps,
   type FocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
   type ReactElement,
   type ReactNode,
@@ -80,6 +81,11 @@ interface SharedTooltipApi {
   blur(anchor: HTMLElement, relatedTarget: EventTarget | null): void;
   /** A press closes it at once, as Base UI's closeOnClick does. */
   dismiss(anchor: HTMLElement): void;
+  /** Closes an interactive popup and returns focus to its anchor without immediately re-opening it. */
+  dismissAndFocus(anchor: HTMLElement): void;
+  consumeSuppressedFocus(anchor: HTMLElement): boolean;
+  /** Moves keyboard focus from an interactive trigger into the open popup's first focusable control. */
+  focusPopup(anchor: HTMLElement): boolean;
   /** An unmounting trigger drops its own pending open and closes the popup only if it is its. */
   release(anchor: HTMLElement): void;
   holdOpen(): void;
@@ -135,6 +141,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
   const hovered = useRef<WeakMap<HTMLElement, HoveredTrigger>>(new WeakMap());
   const popupRef = useRef<HTMLDivElement | null>(null);
   const safePolygon = useRef<SafePolygonGuard | null>(null);
+  const suppressedFocusAnchor = useRef<HTMLElement | null>(null);
 
   const commit = (next: SharedTooltipState | null) => {
     current.current = next;
@@ -236,6 +243,22 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
         if (current.current?.open) lastClosedAt.current = performance.now();
         if (current.current) commit({ ...current.current, open: false });
       }, CLOSE_GRACE_MS);
+    };
+    const dismiss: SharedTooltipApi["dismiss"] = (anchor) => {
+      clearTimer();
+      if (safePolygon.current) {
+        stopSafePolygon();
+        if (current.current?.open) {
+          lastClosedAt.current = 0;
+          current.current.positionAnchor?.freeze();
+          commit({ ...current.current, open: false });
+        }
+        return;
+      }
+      if (current.current?.anchor !== anchor) return;
+      if (current.current.open) lastClosedAt.current = 0;
+      current.current.positionAnchor?.freeze();
+      commit({ ...current.current, open: false });
     };
     return {
       hover,
@@ -341,21 +364,26 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
         }
         hide(anchor);
       },
-      dismiss(anchor) {
-        clearTimer();
-        if (safePolygon.current) {
-          stopSafePolygon();
-          if (current.current?.open) {
-            lastClosedAt.current = 0;
-            current.current.positionAnchor?.freeze();
-            commit({ ...current.current, open: false });
-          }
-          return;
-        }
-        if (current.current?.anchor !== anchor) return;
-        if (current.current.open) lastClosedAt.current = 0;
-        current.current.positionAnchor?.freeze();
-        commit({ ...current.current, open: false });
+      dismiss,
+      dismissAndFocus(anchor) {
+        dismiss(anchor);
+        suppressedFocusAnchor.current = anchor;
+        anchor.focus();
+      },
+      consumeSuppressedFocus(anchor) {
+        if (suppressedFocusAnchor.current !== anchor) return false;
+        suppressedFocusAnchor.current = null;
+        return true;
+      },
+      focusPopup(anchor) {
+        const active = current.current;
+        if (!active?.open || !active.interactive || active.anchor !== anchor) return false;
+        const firstFocusable = popupRef.current?.querySelector<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (!firstFocusable) return false;
+        firstFocusable.focus();
+        return true;
       },
       release(anchor) {
         hovered.current.delete(anchor);
@@ -424,11 +452,14 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             onMouseLeave={(event) => {
               const next = event.relatedTarget;
               if (next instanceof Node && state.anchor.contains(next)) return;
+              const activeEl = popupRef.current?.ownerDocument.activeElement;
               if (
                 state.interactive &&
-                popupRef.current?.contains(popupRef.current.ownerDocument.activeElement)
+                activeEl instanceof Element &&
+                popupRef.current?.contains(activeEl)
               ) {
-                return;
+                if (activeEl.matches(":focus-visible")) return;
+                if (activeEl instanceof HTMLElement) activeEl.blur();
               }
               api.hide(state.anchor);
             }}
@@ -445,10 +476,21 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
               api.hide(state.anchor);
             }}
             onKeyDown={(event) => {
-              if (!state.interactive || event.key !== "Escape") return;
-              event.stopPropagation();
-              api.dismiss(state.anchor);
-              state.anchor.focus();
+              if (!state.interactive) return;
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                api.dismissAndFocus(state.anchor);
+                return;
+              }
+              if (event.key === "Tab" && event.shiftKey) {
+                const focusables = popupRef.current?.querySelectorAll<HTMLElement>(
+                  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                );
+                if (focusables && focusables.length > 0 && event.target === focusables[0]) {
+                  event.preventDefault();
+                  api.dismissAndFocus(state.anchor);
+                }
+              }
             }}
           >
             {state.render()}
@@ -465,6 +507,7 @@ export interface SharedTooltipTriggerProps {
   onFocus: (event: FocusEvent<HTMLElement>) => void;
   onBlur: (event: FocusEvent<HTMLElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLElement>) => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
 }
 
 /**
@@ -537,6 +580,7 @@ export function useSharedTooltip(
     },
     // Keyboard focus shows it at once, as Base UI does.
     onFocus: (event) => {
+      if (api.consumeSuppressedFocus(event.currentTarget)) return;
       // A wrapper's handler sees focus bubble from the control inside it, so check the focused element.
       const focused = event.target instanceof Element ? event.target : event.currentTarget;
       if (enabled && focused.matches(":focus-visible")) {
@@ -546,6 +590,22 @@ export function useSharedTooltip(
     },
     onBlur: (event) => api.blur(event.currentTarget, event.relatedTarget),
     onPointerDown: (event) => api.dismiss(event.currentTarget),
+    onKeyDown: (event) => {
+      if (
+        enabled &&
+        content.interactive &&
+        event.key === "Tab" &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        event.target === event.currentTarget
+      ) {
+        if (api.focusPopup(event.currentTarget)) {
+          event.preventDefault();
+        }
+      }
+    },
   };
 }
 

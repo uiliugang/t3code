@@ -229,6 +229,61 @@ describe("mergeTimelineRuns and footer model resolution", () => {
     expect(resolveTimelineSettledAt(thread)).toBe("2027-01-02T07:05:00.000Z");
     expect(resolveTimelineSettledAt({ ...thread, settledOverride: "active" })).toBeNull();
   });
+
+  it("does not apply another run's activityRunStatus to a queued or completed latestRun", () => {
+    const queuedFollowup = {
+      latestRun: {
+        runId: RunId.make("run-2"),
+        status: "queued",
+        requestedAt: "2027-01-02T07:02:00.000Z",
+        startedAt: null,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        providerInstanceId,
+        providerName: null,
+        lastError: null,
+        updatedAt: "2027-01-02T07:02:00.000Z",
+      },
+      providerInstanceId,
+      modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+      source: {
+        id: ThreadId.make("thread-2"),
+        environmentId: EnvironmentId.make("env-1"),
+        activeRunId: RunId.make("run-1"),
+        latestRunId: RunId.make("run-2"),
+        activityRunStatus: "running",
+        activityRunStartedAt: DateTime.makeUnsafe("2027-01-02T07:00:00.000Z"),
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const queuedSummary = buildLatestTimelineRunFromShell(queuedFollowup);
+    expect(queuedSummary?.category).toBe("queued");
+    expect(queuedSummary?.startedAt).toBeNull();
+
+    const completedWithSubagentActivity = {
+      ...queuedFollowup,
+      latestRun: {
+        ...queuedFollowup.latestRun,
+        runId: RunId.make("run-1"),
+        status: "completed",
+        startedAt: "2027-01-02T07:00:05.000Z",
+        completedAt: "2027-01-02T07:01:05.000Z",
+      },
+      source: {
+        ...queuedFollowup.source,
+        activeRunId: null,
+        latestRunId: RunId.make("run-1"),
+        activityRunStatus: "running",
+      },
+    } as unknown as EnvironmentThreadShell;
+    expect(buildLatestTimelineRunFromShell(completedWithSubagentActivity)?.category).toBe(
+      "completed",
+    );
+  });
 });
 
 describe("resolveHoverCardRepositories", () => {

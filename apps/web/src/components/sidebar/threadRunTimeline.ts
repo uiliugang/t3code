@@ -182,20 +182,26 @@ export function buildLatestTimelineRunFromShell(
   >,
 ): ThreadTimelineRun | null {
   const summary = thread.latestRun;
-  const activeRunId = thread.source.activeRunId ?? thread.runtime?.activeRunId ?? null;
+  const activeRunId =
+    thread.source.activeRunId !== undefined
+      ? thread.source.activeRunId
+      : (thread.runtime?.activeRunId ?? null);
   const runId = summary?.runId ?? activeRunId ?? thread.source.latestRunId ?? null;
   if (runId === null) return null;
 
-  const activityStatus = thread.source.activityRunStatus ?? null;
+  const isActiveRun = activeRunId !== null && activeRunId === runId;
+  const activityStatus = isActiveRun ? (thread.source.activityRunStatus ?? null) : null;
   const rawStatus: OrchestrationV2RunStatus | null =
     activityStatus ??
     summary?.status ??
-    (thread.runtime && thread.runtime.status !== "idle" ? thread.runtime.status : null);
+    (isActiveRun && thread.runtime && thread.runtime.status !== "idle"
+      ? thread.runtime.status
+      : null);
   if (rawStatus === null) return null;
 
   const stopRequested = thread.source.latestRunStopRequested === true;
   const startedAt =
-    (activeRunId === runId ? formatUtcIso(thread.source.activityRunStartedAt) : null) ??
+    (isActiveRun ? formatUtcIso(thread.source.activityRunStartedAt) : null) ??
     summary?.startedAt ??
     formatUtcIso(thread.source.latestRunStartedAt) ??
     null;
