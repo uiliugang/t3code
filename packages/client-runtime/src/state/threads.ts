@@ -968,7 +968,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ...(retryDelay === undefined ? {} : { retryDelayMs: Duration.toMillis(retryDelay) }),
         }),
       );
-      yield* Ref.set(forceSnapshot, true);
+      yield* Ref.set(forceSnapshotReason, "delta_mismatch");
       if (retryDelay !== undefined) {
         yield* Ref.set(pendingDeltaResyncDelay, retryDelay);
       }
@@ -1013,7 +1013,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     }
 
     if (item.kind === "snapshot") {
-      yield* Ref.set(forceSnapshot, false);
+      yield* Ref.set(forceSnapshotReason, "none");
       yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);
       const hasProgressiveHistory =
         item.historyCursor !== undefined ||
@@ -1393,7 +1393,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }),
             );
           }
-          yield* Ref.set(forceSnapshot, true);
+          yield* Ref.set(forceSnapshotReason, "history_changed");
           yield* Queue.offer(resubscribes, undefined);
           return yield* failLoad(WORK_HISTORY_CHANGED_ERROR);
         }
@@ -1649,11 +1649,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const resuming = yield* Ref.make(false);
   // A subagent can settle on the server without an event a replay would carry, so a cached
   // live subagent opens with a snapshot rather than resuming from the saved cursor.
-  const forceSnapshot = yield* Ref.make(
-    Option.exists(cachedThread, (thread) =>
-      thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
-    ),
+  const initialActiveSubagentForceSnapshot = Option.exists(cachedThread, (thread) =>
+    thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
   );
+  const forceSnapshotReason = yield* Ref.make<
+    "none" | "active_subagent" | "delta_mismatch" | "history_changed" | "defect"
+  >(initialActiveSubagentForceSnapshot ? "active_subagent" : "none");
+  const initialCacheSource =
+    retained !== undefined ? "memory" : Option.isSome(cachedThread) ? "persisted" : "miss";
+  let subscribeAttempts = 0;
   const deltaResyncs = yield* Ref.make(0);
   const pendingDeltaResyncDelay = yield* Ref.make<Duration.Duration | undefined>(undefined);
   // Retries run several times a second, so a thread that never loaded keeps its error through
@@ -1797,7 +1801,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             Effect.gen(function* () {
               const latest = yield* SubscriptionRef.get(state);
               const sequence = yield* SubscriptionRef.get(lastSequence);
-              const canResume = Option.isSome(latest.data) && !(yield* Ref.get(forceSnapshot));
+              const forcedReason = yield* Ref.get(forceSnapshotReason);
+              const forced = forcedReason !== "none";
+              const canResume = Option.isSome(latest.data) && !forced;
+              const cacheSource =
+                subscribeAttempts++ === 0
+                  ? initialCacheSource
+                  : Option.isSome(latest.data)
+                    ? "memory"
+                    : "miss";
+              yield* Effect.annotateCurrentSpan({
+                "thread.cache.source": cacheSource,
+                "thread.resume.can_resume": canResume,
+                "thread.resume.force_snapshot_reason": forcedReason,
+              });
               yield* Ref.set(resuming, canResume);
               const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
               const acceptTextDeltas = (yield* Ref.get(deltaResyncs)) < MAX_TEXT_DELTA_RESYNCS;
@@ -1840,7 +1857,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           if (!Cause.hasDies(cause)) {
             return yield* setStreamError(THREAD_SYNC_ERROR);
           }
-          yield* Ref.set(forceSnapshot, true);
+          yield* Ref.set(forceSnapshotReason, "defect");
           if (yield* Ref.getAndSet(resuming, false)) {
             return yield* Queue.offer(resubscribes, undefined);
           }
@@ -1873,7 +1890,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               environmentId,
               threadId,
             }).pipe(
-              Effect.andThen(Ref.set(forceSnapshot, true)),
+              Effect.andThen(Ref.set(forceSnapshotReason, "defect")),
               Effect.andThen(backOffAfterDefect),
               Effect.andThen(Effect.suspend(followThread)),
             ),

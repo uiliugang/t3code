@@ -962,8 +962,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             "agent activity wake endpoint unavailable; retrying after cooldown",
             logFields,
           );
-      if (officialRelayCompatibility)
+      if (officialRelayCompatibility) {
+        yield* Effect.annotateCurrentSpan({
+          "relay.activity.mode": "legacy",
+          "relay.activity.fallback": "wake_unsupported",
+        });
         yield* publishLegacyActivity(relayConfig, environmentId, threadId);
+      }
       return;
     }
     const response = result.success;
@@ -1008,12 +1013,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if (input.state === null && activitySource !== undefined) activityDetails.delete(threadId);
       else activityDetails.set(threadId, input.state);
 
+      const relayKind = isOfficialActivityRelay(relayConfig.url, relayConfig.issuer)
+        ? "official"
+        : "custom";
       const nowNanos = yield* Clock.monotonicTimeNanos;
       // One transport failure is shared by every active thread; a short endpoint cooldown keeps each
       // of them from repeating the same DNS/HTTP attempt, and their own retries land the state after.
       // It precedes the compatibility-wake cooldown so a legacy publish cannot hit the network while
       // the relay transport is known to be down.
       if (transportBlockedUntilNanos !== null && nowNanos < transportBlockedUntilNanos) {
+        yield* Effect.annotateCurrentSpan({
+          "relay.activity.kind": relayKind,
+          "relay.activity.mode": "transport_cooldown",
+        });
         yield* Effect.logDebug("agent activity publish deferred; relay transport cooling down", {
           environmentId,
           threadId,
@@ -1030,9 +1042,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         nowNanos < unsupportedWakeBlockedUntilNanos
       ) {
         if (officialRelayCompatibility) {
+          yield* Effect.annotateCurrentSpan({
+            "relay.activity.kind": relayKind,
+            "relay.activity.mode": "legacy",
+          });
           yield* publishLegacyActivity(relayConfig, environmentId, threadId);
           return false;
         }
+        yield* Effect.annotateCurrentSpan({
+          "relay.activity.kind": relayKind,
+          "relay.activity.mode": "unsupported_cooldown",
+        });
         yield* Effect.logDebug("agent activity wake skipped; endpoint in unsupported cooldown", {
           environmentId,
           threadId,
@@ -1040,6 +1060,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         });
         return false;
       }
+
+      yield* Effect.annotateCurrentSpan({
+        "relay.activity.kind": relayKind,
+        "relay.activity.mode": "wake",
+      });
 
       yield* Effect.logInfo("publishing agent activity for thread", {
         environmentId,

@@ -52,6 +52,7 @@ import { makeWsRpcProtocolClient, PING_TIMEOUT, type WsRpcProtocolClient } from 
 import { NETWORK_BLOCKING_HINT, UNRESPONSIVE_HOST_HINT } from "../errors/network.ts";
 import type {
   ConnectionAttemptError,
+  ConnectionDisconnectKind,
   ConnectionTarget,
   ConnectionTransientError,
   PreparedConnection,
@@ -411,10 +412,28 @@ function serverConfigReplayEvents(
 
 const isSocketErrorReason = Schema.is(Socket.SocketErrorReason);
 
+interface SocketFailureMeta {
+  readonly disconnectKind?: ConnectionDisconnectKind;
+  readonly socketCloseCode?: number;
+}
+
+function socketFailureMetaFromReason(reason: Socket.SocketErrorReason): SocketFailureMeta {
+  switch (reason._tag) {
+    case "SocketCloseError":
+      return { disconnectKind: "socket_close", socketCloseCode: reason.code };
+    case "SocketReadError":
+      return { disconnectKind: "socket_read_error" };
+    case "SocketWriteError":
+      return { disconnectKind: "socket_write_error" };
+    default:
+      return {};
+  }
+}
+
 function mapSessionRpcError(
   error: InitialConfigError | ProbeError | ServerConfigSubscriptionError | ConnectionAttemptError,
   via: "relay" | "direct",
-  socketFailure: () => ConnectionTransientError,
+  socketFailure: (meta?: SocketFailureMeta) => ConnectionTransientError,
 ): ConnectionAttemptError {
   switch (error._tag) {
     case "ConnectionBlockedError":
@@ -437,7 +456,7 @@ function mapSessionRpcError(
       });
     case "RpcClientError":
       return isSocketErrorReason(error.reason)
-        ? socketFailure()
+        ? socketFailure(socketFailureMetaFromReason(error.reason))
         : new ConnectionTransientErrorClass({
             reason: "transport",
             detail: error.message,
@@ -545,8 +564,14 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const connected = yield* Deferred.make<void>();
     const disconnected = yield* Deferred.make<never, ConnectionTransientError>();
     let pingTimedOutAfter: Duration.Duration | undefined;
-    const socketFailure = () =>
-      new ConnectionTransientErrorClass({
+    let lastSocketCloseCode: number | undefined;
+    const socketFailure = (meta?: SocketFailureMeta) => {
+      const disconnectKind: ConnectionDisconnectKind | undefined = pingTimedOutAfter
+        ? "ping_timeout"
+        : (meta?.disconnectKind ??
+          (lastSocketCloseCode !== undefined ? "socket_close" : undefined));
+      const socketCloseCode = meta?.socketCloseCode ?? lastSocketCloseCode;
+      return new ConnectionTransientErrorClass({
         reason: "transport",
         // The network hint only fits a socket that never opened. Once it
         // opened, the path worked, and a host that goes quiet is more
@@ -562,8 +587,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                 UNRESPONSIVE_HOST_HINT,
               )
             : translatableDetail(msg`${{ host: connection.label }} disconnected.`)),
+        ...(disconnectKind !== undefined ? { disconnectKind } : {}),
+        ...(socketCloseCode !== undefined ? { socketCloseCode } : {}),
         ...socketFailureLocation(via),
       });
+    };
     const mapRpcError = (error: Parameters<typeof mapSessionRpcError>[0]) =>
       mapSessionRpcError(error, via, socketFailure);
     // Noise sockets do not negotiate `?ackWindow=<n>`, so their server runs 1-for-1 Acks.
@@ -595,6 +623,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       socket.addEventListener("message", () => {
         inboundFrames += 1;
         awaitingReply.closeUnsafe();
+      });
+      socket.addEventListener("close", (event) => {
+        if (typeof event.code === "number") {
+          lastSocketCloseCode = event.code;
+        }
       });
       return socket;
     };
@@ -772,6 +805,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const configSubscriptionEndedError = new ConnectionTransientErrorClass({
       reason: "remote-unavailable",
       detail: `${connection.label} config subscription ended.`,
+      disconnectKind: "config_ended",
     });
     // An interrupt while the session is not closing came from the server; it ends the subscription.
     let closingSession = false;

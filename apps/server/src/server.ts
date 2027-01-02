@@ -187,7 +187,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
-import * as McpWebhookTransport from "./mcp/McpWebhookTransport.ts";
+import * as RelayHttpTransport from "./cloud/RelayHttpTransport.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -968,8 +968,8 @@ const layerDeliverySync = DeliverySync.layer.pipe(
 );
 
 // A linked relay is supplied by a client. Check the addresses at connect time on every
-// host request (including recovery and background publishes), and never follow redirects.
-const layerRelayHttp = McpWebhookTransport.make([]).layerClient;
+// host request (including recovery and background publishes), require HTTPS, and never follow redirects.
+const layerRelayHttp = RelayHttpTransport.layer;
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   WechatBridge.layer.pipe(
