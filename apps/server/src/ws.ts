@@ -247,6 +247,7 @@ import {
   isThreadReplayRawPayloadSafe,
   threadReplayEncodedBytes,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
+  THREAD_RESUME_MAX_SCAN_EVENTS,
   withLiveTextDeltas,
 } from "./orchestration-v2/ThreadStream.ts";
 import {
@@ -1737,7 +1738,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           afterSequence,
           throughSequence,
-          limit: THREAD_RESUME_MAX_REPLAY_EVENTS + 1,
+          limit: THREAD_RESUME_MAX_SCAN_EVENTS + 1,
           // Downgrades can leave unknown rows; skip them and resume live from highWater so later events survive.
           skipUnknownEventTypes: true,
         })
@@ -1772,7 +1773,22 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
 
-    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* (
+      fallbackReason:
+        | "no_cursor"
+        | "invalid_event_log"
+        | "cursor_ahead"
+        | "pruned"
+        | "event_count_exceeded"
+        | "raw_bytes_exceeded"
+        | "recreated"
+        | "pruned_during_read"
+        | "encoded_bytes_exceeded",
+    ) {
+      yield* Effect.annotateCurrentSpan({
+        "thread.resume.mode": "snapshot",
+        "thread.resume.fallback_reason": fallbackReason,
+      });
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1824,7 +1840,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           eventLogId: input.eventLogId,
         })
       ) {
-        return yield* snapshotThenLive();
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "invalid_event_log",
+        });
+        return yield* snapshotThenLive("invalid_event_log");
       }
       const highWater = yield* applicationEvents
         .latestAgentSequence(input.threadId)
@@ -1839,18 +1859,26 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         ),
       );
       // An idle thread's cursor sits at its own high-water: nothing was missed, so replay nothing.
-      if (
-        input.afterSequence > highWater ||
-        (input.afterSequence < highWater && input.afterSequence < prunedThrough)
-      ) {
-        return yield* snapshotThenLive();
+      if (input.afterSequence > highWater) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "cursor_ahead",
+        });
+        return yield* snapshotThenLive("cursor_ahead");
+      }
+      if (input.afterSequence < highWater && input.afterSequence < prunedThrough) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "pruned",
+        });
+        return yield* snapshotThenLive("pruned");
       }
       const stats = yield* applicationEvents
         .getAgentReplayStats({
           threadId: input.threadId,
           afterSequence: input.afterSequence,
           throughSequence: highWater,
-          maxEvents: THREAD_RESUME_MAX_REPLAY_EVENTS,
+          maxEvents: THREAD_RESUME_MAX_SCAN_EVENTS,
         })
         .pipe(
           Effect.mapError(
@@ -1858,11 +1886,19 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
       // Bound stored and projected payload bytes separately; neither bounds process memory.
-      if (
-        stats.eventCount > THREAD_RESUME_MAX_REPLAY_EVENTS ||
-        !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)
-      ) {
-        return yield* snapshotThenLive();
+      if (stats.eventCount > THREAD_RESUME_MAX_SCAN_EVENTS) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "event_count_exceeded",
+        });
+        return yield* snapshotThenLive("event_count_exceeded");
+      }
+      if (!isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "raw_bytes_exceeded",
+        });
+        return yield* snapshotThenLive("raw_bytes_exceeded");
       }
       if (stats.hasCreateEvent) {
         const shell = yield* threadManagement
@@ -1873,7 +1909,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ),
           );
         // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
-        if (shell !== null) return yield* snapshotThenLive();
+        if (shell !== null) {
+          yield* Effect.annotateCurrentSpan({
+            "thread.resume.mode": "snapshot",
+            "thread.resume.fallback_reason": "recreated",
+          });
+          return yield* snapshotThenLive("recreated");
+        }
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       // Pruning publishes its boundary before deleting, so a pass during the read shows up here.
@@ -1886,26 +1928,48 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ),
           ))
       ) {
-        return yield* snapshotThenLive();
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "pruned_during_read",
+        });
+        return yield* snapshotThenLive("pruned_during_read");
       }
       // A deleted thread reads as gone: its replay starts at the deletion.
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
       const replay = coalesceLiveUpdatedEvents(
         deletion === -1 ? replayed : replayed.slice(deletion),
       );
+      const replayEncodedBytes = threadReplayEncodedBytes(replay);
       const plan = decideThreadResume({
         afterSequence: input.afterSequence,
         highWater,
         replayEventCount: replay.length,
-        replayEncodedBytes: threadReplayEncodedBytes(replay),
+        replayEncodedBytes,
       });
       if (plan.mode === "snapshot") {
-        return yield* snapshotThenLive();
+        const reason =
+          replay.length > THREAD_RESUME_MAX_REPLAY_EVENTS
+            ? "event_count_exceeded"
+            : "encoded_bytes_exceeded";
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": reason,
+        });
+        return yield* snapshotThenLive(reason);
       }
+      yield* Effect.annotateCurrentSpan({
+        "thread.resume.mode": "replay",
+        "thread.replay.events": replay.length,
+        "thread.replay.bytes": replayEncodedBytes,
+      });
       return initialThenLive(replay, highWater);
     }
 
-    return yield* snapshotThenLive();
+    yield* Effect.annotateCurrentSpan({
+      "thread.resume.mode": "snapshot",
+      "thread.resume.fallback_reason": "no_cursor",
+    });
+    return yield* snapshotThenLive("no_cursor");
   },
 );
 

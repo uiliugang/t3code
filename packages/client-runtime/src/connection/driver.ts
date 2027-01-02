@@ -37,6 +37,7 @@ import {
   connectionRoutes,
   entryWithRoutes,
   hasRelayRoute,
+  isLearned,
   isOrdinaryConnectRoute,
   isRelayEncryptionRestrictedRoute,
   routeEntry,
@@ -138,6 +139,9 @@ export class ConnectionDriver extends Context.Service<
   }
 >()("@t3tools/client-runtime/connection/driver/ConnectionDriver") {}
 
+const isAutoLearnedLanRoute = (route: ConnectionRoute): boolean =>
+  isLearned(route) && connectionRouteKind(route) === "lan";
+
 const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(function* <R>(
   entry: ConnectionCatalogEntry,
   checkRoute: (route: ConnectionRoute) => Effect.Effect<RouteCheck>,
@@ -197,8 +201,12 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     const checks = yield* Effect.forEach(routes, (route) =>
       isDeferredSilent(route) ? Effect.undefined : Effect.forkChild(checkRoute(route)),
     );
+    const hasAutoLearnedFallback =
+      routeOrder === "saved" &&
+      routes.some(isAutoLearnedLanRoute) &&
+      routes.some((route) => !isAutoLearnedLanRoute(route));
     const headStart =
-      routeOrder === "responsive"
+      routeOrder === "responsive" || hasAutoLearnedFallback
         ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))
         : undefined;
     const isNearby = routes.map((route) => {
@@ -232,12 +240,13 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         continue;
       }
       const checked = Fiber.join(checkFiber);
-      const patience = isNearby[index] ? nearbyHeadStart : headStart;
+      const boundedRoute = routeOrder === "responsive" || isAutoLearnedLanRoute(route);
+      const patience = boundedRoute ? (isNearby[index] ? nearbyHeadStart : headStart) : undefined;
       const check = yield* patience === undefined
         ? checked
         : Effect.raceFirst(checked, Fiber.join(patience).pipe(Effect.as<RouteCheck>("silent")));
       if (check === "silent") {
-        (headStart === undefined ? stillSilent : silent).push({ route, index });
+        (patience === undefined ? stillSilent : silent).push({ route, index });
         continue;
       }
       const result = yield* attempt(route);

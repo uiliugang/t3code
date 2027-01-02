@@ -87,6 +87,7 @@ import {
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
+import { setAppBackgrounded } from "./lib/list-scroll-activity";
 import { installUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarningGc";
 import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordinator";
 import { DeliveryNotificationCoordinator } from "./features/requirements/DeliveryNotificationCoordinator";
@@ -233,6 +234,7 @@ function installForegroundReturns(): () => void {
   let backgrounded = AppState.currentState === "background";
   appAtomRegistry.set(appOpenedAtAtom, backgrounded ? null : 0);
   const subscription = AppState.addEventListener("change", (state) => {
+    setAppBackgrounded(state !== "active");
     appAtomRegistry.update(appOpenedAtAtom, (openedAt) =>
       state === "background" ? null : (openedAt ?? Date.now()),
     );

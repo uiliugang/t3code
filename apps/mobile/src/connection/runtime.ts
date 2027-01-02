@@ -54,8 +54,8 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       ...(NativeWebSocket.supportsHeaders ? { directWebSocketHeaders: "dpop" as const } : {}),
       // Halves idle pings.
       pingInterval: "10 seconds",
-      // The default 15 s leaves a ping 5 s for its reply, too short on a weak mobile signal.
-      pingTimeout: "20 seconds",
+      // Leave room for two idle pings (10s, 20s) plus reply grace before dropping a remote socket.
+      pingTimeout: "25 seconds",
     }),
   ),
   Layer.provideMerge(

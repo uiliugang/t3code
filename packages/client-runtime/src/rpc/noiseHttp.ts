@@ -3,7 +3,9 @@ import {
   type NoiseHttpRequest,
   type NoiseHttpUpload,
   isNoiseHttpRoute,
+  isSignedAssetNoisePath,
   NOISE_HTTP_CHUNK_BYTES,
+  NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES,
   NOISE_HTTP_MAX_REQUEST_BYTES,
   NOISE_HTTP_MAX_RESPONSE_BYTES,
   NOISE_HTTP_ORIGIN,
@@ -60,6 +62,9 @@ export function makeNoiseHttpClient(rpc: {
             });
           }
         }
+        const maxResponseBytes = isSignedAssetNoisePath(url.pathname)
+          ? NOISE_HTTP_MAX_ASSET_RESPONSE_BYTES
+          : NOISE_HTTP_MAX_RESPONSE_BYTES;
         const chunks: Uint8Array[] = [];
         let total = 0;
         let metadata: { status: number; contentType: string } | undefined;
@@ -82,7 +87,7 @@ export function makeNoiseHttpClient(rpc: {
                 metadata = part;
               } else {
                 total += part.originalSize ?? part.data.length;
-                if (!metadata || total > NOISE_HTTP_MAX_RESPONSE_BYTES) return transportError();
+                if (!metadata || total > maxResponseBytes) return transportError();
                 if (part.originalSize === undefined) chunks.push(part.data);
                 else {
                   if (url.pathname !== "/api/pull-requests/diff" || metadata.status !== 200)
