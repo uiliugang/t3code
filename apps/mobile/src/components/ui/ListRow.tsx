@@ -18,15 +18,17 @@ export function ListRow(
       readonly selected?: boolean;
       /** A row that expands in place shows a disclosure instead of a navigation chevron. */
       readonly disclosure?: "navigation" | "expand" | "none";
+      readonly showNavigationChevron?: boolean;
       readonly expanded?: boolean;
     },
 ) {
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
   const disclosure = props.disclosure ?? "navigation";
   const showSelected = disclosure !== "none" && props.selected !== undefined;
-  // Material lists omit trailing chevrons on pure navigation rows; keep expand disclosures.
+  // Material lists omit trailing chevrons by default; Settings index opts in to match Workbench.
   const showDisclosureIcon =
-    disclosure === "expand" || (disclosure === "navigation" && Platform.OS !== "android");
+    disclosure === "expand" ||
+    (disclosure === "navigation" && (Platform.OS !== "android" || props.showNavigationChevron));
   return (
     <RowPressable
       accessibilityRole="button"

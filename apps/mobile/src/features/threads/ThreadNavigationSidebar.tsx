@@ -46,6 +46,7 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { filterMobileNonBotProjects, isMobileBotThread } from "../bot/bot.logic";
+import type { ThreadMoveDestination } from "./threadOrder";
 import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
 import {
@@ -86,6 +87,7 @@ import { useTagQuickStart, type TagPickerLaunchState } from "../tags/useTagQuick
 import * as Dialog from "../../components/ui/Dialog";
 import { IsoDateTime, type TagEntity } from "@t3tools/contracts";
 import { uuidv4 } from "../../lib/uuid";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
@@ -489,6 +491,18 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
     toggleTagGroup(groupKey);
   };
+  const isGrouped = sidebarGroupBy !== "none";
+  const effectiveWorkingShelfEnabled = workingShelfEnabled && !isGrouped;
+  const handleMoveThread = useStableCallback(
+    (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) =>
+      moveThread(thread, direction, {
+        actionableOnly,
+        workingShelfEnabled: actionableOnly
+          ? isGrouped || workingShelfEnabled
+          : effectiveWorkingShelfEnabled,
+        ignoreInboxReturns: isGrouped,
+      }),
+  );
   const { buildGroupedProjection, toggleShowAll: toggleTagGroupShowAll } = useThreadListTagGroups({
     groupBy: sidebarGroupBy,
     membershipMode: sidebarTagMembershipMode,
@@ -498,6 +512,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedKeys: effectiveCollapsedTagGroupKeys,
     selectedThreadKey,
     hideEmptyPinnedTags: actionableOnly,
+    preserveThreadOrder: actionableOnly,
   });
   const now = useThreadListNow(threads);
   const actionableCounts = useMemo(
@@ -564,7 +579,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
     actionableOnly,
     projectFolders,
@@ -893,13 +908,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             reorderSupported={item.reorderSupported}
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
+            moveUpDestination={item.moveUpDestination}
+            moveDownDestination={item.moveDownDestination}
             onSnoozeThread={snoozeThread}
             onUnsnoozeThread={unsnoozeThread}
             onUnsettleThread={unsettleThread}
             onPinThread={pinThread}
             onUnpinThread={unpinThread}
             onSetThreadAutoSettle={setThreadAutoSettle}
-            onMoveThread={moveThread}
+            onMoveThread={handleMoveThread}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}
             simultaneousSwipeGesture={sidebarScrollGesture}

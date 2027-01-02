@@ -302,6 +302,7 @@ export const make = Effect.gen(function* () {
       taskBudgets: true,
       commandOutputStreaming: true,
       threadVisitedTracking: true,
+      phoneAlertHold: true,
       threadPullRequests: true,
       multiRepositoryWorkspaces: true,
       repositoryTags: true,

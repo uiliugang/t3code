@@ -9,6 +9,7 @@ import {
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
+  type ActiveOrder,
 } from "./threadSort.ts";
 
 export type ThreadMoveDestination =
@@ -77,6 +78,7 @@ function resolveStep(
 
 export interface PendingThreadOrder {
   readonly section: "pinned" | "active";
+  readonly actionableOnly?: boolean;
   readonly orderedIds: readonly string[];
   readonly before: ReadonlyMap<string, ReturnType<typeof savedOrder>>;
   readonly assignments: ReadonlyMap<string, string>;
@@ -101,21 +103,23 @@ function savedOrder(row: OrderRow, section: PendingThreadOrder["section"]) {
 }
 
 /** Each row's sort key. Active keys depend on the row's group, hence the whole list. */
-function sortKeys(
-  rows: readonly OrderRow[],
+function sortKeys<T extends OrderRow>(
+  rows: readonly T[],
   section: PendingThreadOrder["section"],
-  context: readonly OrderRow[] = rows,
-): ReadonlyMap<OrderRow, string | null> {
+  context: readonly T[] = rows,
+  activeOrder?: ActiveOrder<T>,
+): ReadonlyMap<T, string | null> {
   return section === "active"
-    ? activeSortKeys(rows, undefined, context)
+    ? activeSortKeys(rows, activeOrder, context)
     : new Map(rows.map((row) => [row, storedKey(row, section)]));
 }
 
-export function createThreadMovePlanner(input: {
-  readonly ordered: readonly OrderRow[];
-  readonly allThreads?: readonly OrderRow[];
+export function createThreadMovePlanner<T extends OrderRow = OrderRow>(input: {
+  readonly ordered: readonly T[];
+  readonly allThreads?: readonly T[];
   readonly section: PendingThreadOrder["section"];
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly activeOrder?: ActiveOrder<T>;
 }) {
   const orderedIds = input.ordered.map(rowId);
   // Hidden rows keep their stored key: only stored keys can collide with a write.
@@ -123,7 +127,7 @@ export function createThreadMovePlanner(input: {
     ...(input.allThreads ?? input.ordered).map(
       (row) => [rowId(row), storedKey(row, input.section)] as const,
     ),
-    ...[...sortKeys(input.ordered, input.section, input.allThreads)].map(
+    ...[...sortKeys(input.ordered, input.section, input.allThreads, input.activeOrder)].map(
       ([row, key]) => [rowId(row), key] as const,
     ),
   ]);
@@ -159,12 +163,13 @@ export interface ThreadMoveAvailability {
 }
 
 /** Compute per section; per-card planner probes make minute ticks quadratic. */
-export function computeThreadMoveAvailability(input: {
-  readonly ordered: readonly OrderRow[];
-  readonly allThreads?: readonly OrderRow[];
+export function computeThreadMoveAvailability<T extends OrderRow = OrderRow>(input: {
+  readonly ordered: readonly T[];
+  readonly allThreads?: readonly T[];
   readonly section: PendingThreadOrder["section"];
   readonly reorderableEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly pendingOrder?: PendingThreadOrder | null;
+  readonly activeOrder?: ActiveOrder<T>;
 }): Map<string, ThreadMoveAvailability> {
   const result = new Map<string, ThreadMoveAvailability>();
   if (input.pendingOrder != null) return result;
@@ -187,7 +192,7 @@ export function computeThreadMoveAvailability(input: {
     keysById.set(id, storedKey(row, input.section));
     if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
   }
-  for (const [row, key] of sortKeys(rows, input.section, input.allThreads)) {
+  for (const [row, key] of sortKeys(rows, input.section, input.allThreads, input.activeOrder)) {
     keysById.set(rowId(row), key);
   }
   const reservedKeys = new Set<string>();
@@ -270,6 +275,7 @@ export function computeThreadMoveAvailability(input: {
 
 export function createPendingThreadOrder(input: {
   readonly section: PendingThreadOrder["section"];
+  readonly actionableOnly?: boolean;
   readonly ordered: readonly OrderRow[];
   readonly movedId: string;
   readonly direction: ThreadMoveDestination;
@@ -281,6 +287,7 @@ export function createPendingThreadOrder(input: {
   if (!orderedIds) throw new Error("Cannot begin an invalid thread move");
   return {
     section: input.section,
+    ...(input.actionableOnly ? { actionableOnly: true } : {}),
     orderedIds,
     // Grouped rows' sort keys move when another member saves, so the hold tracks saved keys.
     before: new Map(input.ordered.map((row) => [rowId(row), savedOrder(row, input.section)])),

@@ -16,6 +16,7 @@ import {
   BotRouterConfirmIssueCreateResult,
   BotRouterInboxItem,
   BotRouterInboxItemKind,
+  BotRouterOverviewSnapshot,
   compactProviderModelCapabilities,
   expandCompactServerConfig,
   expandProviderModelCapabilities,
@@ -49,6 +50,7 @@ const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeServerProviders = Schema.decodeUnknownSync(ServerProviders);
 const decodeBotRouterInboxItem = Schema.decodeSync(BotRouterInboxItem);
 const encodeBotRouterInboxItem = Schema.encodeSync(BotRouterInboxItem);
+const decodeBotRouterOverviewSnapshot = Schema.decodeUnknownSync(BotRouterOverviewSnapshot);
 const decodeBotRouterConfirmIssueCreateResult = Schema.decodeSync(
   BotRouterConfirmIssueCreateResult,
 );
@@ -1170,6 +1172,49 @@ describe("Bot router delivery and issue-create contracts", () => {
       ],
     });
     expect(decodeBotRouterInboxItem(encodeBotRouterInboxItem(watchdogItem))).toEqual(watchdogItem);
+
+    const decisionItem = decodeBotRouterInboxItem({
+      id: "bot-router-inbox:3",
+      kind: "decision_needed",
+      targetThreadId: "thread-2",
+      targetTitle: "Previous session highlight design",
+      laneThreadId: null,
+      summary: "Choose Option 1, 2, or 3 and confirm mobile scope",
+      detail: "确认后即可开始实现",
+      requestId: null,
+      createdAt,
+      resolvedAt: null,
+      decision: {
+        source: "assistant_message",
+        sourceRunId: "run-1",
+        sourceMessageId: "msg-1",
+        hasRenderedArtifact: true,
+      },
+    });
+    expect(decodeBotRouterInboxItem(encodeBotRouterInboxItem(decisionItem))).toEqual(decisionItem);
+
+    // Forward-compatible overview drops unknown future inbox item kinds without breaking decode.
+    const overviewWithUnknownKind = decodeBotRouterOverviewSnapshot({
+      enabled: true,
+      botThreadId: null,
+      routerContextTokens: null,
+      routerContextWindowTokens: null,
+      totalBypassedEventCount: 0,
+      totalEscalatedEventCount: 1,
+      inboxItems: [
+        decisionItem,
+        {
+          ...decisionItem,
+          id: "future-item",
+          kind: "future_unknown_kind",
+        },
+      ],
+      lanes: [],
+      updatedAt: createdAt,
+    });
+    expect(overviewWithUnknownKind.inboxItems.map((entry) => entry.id)).toEqual([
+      "bot-router-inbox:3",
+    ]);
   });
 
   it("keeps a failed confirm result decodable", () => {

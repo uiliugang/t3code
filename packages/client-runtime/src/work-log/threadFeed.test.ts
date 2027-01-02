@@ -3558,10 +3558,49 @@ it.each([false, true])(
       row.type === "activity-group" ? row.activities : [],
     )[0]!;
     expect(activity.detail).toBe(prompt);
-    expect(JSON.parse(activity.getFullDetail()!).item).toMatchObject({ prompt });
+    expect(activity.getFullDetail()).toBe(prompt);
     expect(activity.getCopyText()).toContain(prompt);
   },
 );
+
+it("preserves slash-prefixed command approval prompts and full outside-workspace approval paths", () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const workspaceRoot = "/Users/newgun/project";
+  const commandPrompt =
+    '/bin/zsh -lc "rm -rf /important/data"\ncwd /Users/newgun/.t3/worktrees/workspace-123/t3code';
+  const commandApproval: OrchestrationV2TurnItem = {
+    ...base("slash-cmd-approval", at, 1),
+    type: "approval_request",
+    status: "waiting",
+    completedAt: null,
+    requestId: RuntimeRequestId.make("slash-cmd-approval"),
+    requestKind: "command",
+    prompt: commandPrompt,
+  };
+  const externalFilePath = "/Users/alice/.ssh/authorized_keys";
+  const fileApproval: OrchestrationV2TurnItem = {
+    ...base("external-file-approval", at, 2),
+    type: "approval_request",
+    status: "waiting",
+    completedAt: null,
+    requestId: RuntimeRequestId.make("external-file-approval"),
+    requestKind: "file-change",
+    prompt: externalFilePath,
+  };
+  const feed = buildThreadFeed([projected(commandApproval, 0), projected(fileApproval, 1)]);
+  const activities = feed.flatMap((row) => (row.type === "activity-group" ? row.activities : []));
+  const cmdActivity = activities.find((a) => a.id.includes("slash-cmd-approval"))!;
+  const fileActivity = activities.find((a) => a.id.includes("external-file-approval"))!;
+
+  expect(workEntryRowLabel(cmdActivity.workEntry, false, undefined, workspaceRoot)).toContain(
+    '/bin/zsh -lc "rm -rf /important/data"',
+  );
+  expect(cmdActivity.getFullDetail()).toBe(commandPrompt);
+  expect(workEntryRowLabel(fileActivity.workEntry, false, undefined, workspaceRoot)).toBe(
+    "…/alice/.ssh/authorized_keys",
+  );
+  expect(fileActivity.getFullDetail()).toBe(externalFilePath);
+});
 
 it("caps live thought previews while preserving reasoning detail", () => {
   const at = "2026-06-20T00:00:02.000Z";

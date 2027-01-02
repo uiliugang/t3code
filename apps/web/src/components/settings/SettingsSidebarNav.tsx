@@ -4,27 +4,28 @@ import type { SettingsSearchItem } from "./settingsSearch";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
-  CircleAlertIcon,
   ArchiveIcon,
-  ClipboardListIcon,
-  FlaskConicalIcon,
-  BotIcon,
-  NetworkIcon,
   BookOpenIcon,
+  BotIcon,
   CalendarClockIcon,
+  CatIcon,
+  CircleAlertIcon,
+  ClipboardListIcon,
   FileDiffIcon,
+  FlaskConicalIcon,
   FolderTreeIcon,
   GitBranchIcon,
   GlobeIcon,
   InfoIcon,
+  KeyRoundIcon,
+  KeyboardIcon,
   MessageSquareTextIcon,
   MessagesSquareIcon,
+  MicIcon,
+  NetworkIcon,
+  PaletteIcon,
   PanelsTopLeftIcon,
   PlugIcon,
-  KeyboardIcon,
-  KeyRoundIcon,
-  MicIcon,
-  PaletteIcon,
   SearchIcon,
   ServerIcon,
   Settings2Icon,
@@ -35,14 +36,12 @@ import {
   XIcon,
 } from "lucide-react";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
-import { type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages, part, plural } from "gt-react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { localizedBotName } from "../../lib/bot";
-import { BotPetIcon } from "../bot/BotPetIcon";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -103,7 +102,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/keybindings": KeyboardIcon,
   "/settings/providers": BotIcon,
   "/settings/agents": NetworkIcon,
-  "/settings/bot": BotIcon,
+  "/settings/bot": CatIcon,
   "/settings/skills": BookOpenIcon,
   "/settings/tools": PlugIcon,
   "/settings/threads": MessagesSquareIcon,
@@ -132,21 +131,7 @@ function scrollResultIntoView(row: HTMLElement | null) {
   row?.scrollIntoView({ block: "nearest" });
 }
 
-function SettingsSectionIcon({
-  to,
-  botEnvironmentId,
-}: {
-  to: SettingsPath;
-  botEnvironmentId?: EnvironmentId | null | undefined;
-}) {
-  if (to === "/settings/bot") {
-    return (
-      <BotPetIcon
-        environmentId={botEnvironmentId}
-        iconClassName="size-4 shrink-0 text-(--sidebar-icon-color)"
-      />
-    );
-  }
+function SettingsSectionIcon({ to }: { to: SettingsPath }) {
   const Icon = SETTINGS_SECTION_ICONS[to];
   return <Icon className="size-4 shrink-0 text-(--sidebar-icon-color)" />;
 }
@@ -195,7 +180,6 @@ export function SettingsSidebarNav({
           (environment) => environment.serverConfig?.settings.botEnabled === true,
         ) ?? null);
   const botSettings = selectedBotEnv?.serverConfig?.settings ?? null;
-  const botEnvironmentId = selectedBotEnv?.environmentId ?? null;
   const botDisplayName = botSettings ? localizedBotName(botSettings.botName, m) : null;
   const sectionLabel = (to: SettingsPath) =>
     to === "/settings/bot" && botDisplayName !== null
@@ -525,9 +509,7 @@ export function SettingsSidebarNav({
                       onClick={() => handleSearchResultClick(item)}
                     >
                       <PickerRowContent
-                        icon={
-                          <SettingsSectionIcon to={item.to} botEnvironmentId={botEnvironmentId} />
-                        }
+                        icon={<SettingsSectionIcon to={item.to} />}
                         title={
                           <span className="truncate text-sm font-medium text-sidebar-foreground">
                             {t(m(item.title))}
@@ -653,14 +635,7 @@ export function SettingsSidebarNav({
                                   onFocus={() => preloadSection(to)}
                                   onClick={() => handleSectionClick(to)}
                                 >
-                                  {to === "/settings/bot" ? (
-                                    <BotPetIcon
-                                      environmentId={botEnvironmentId}
-                                      iconClassName="size-4"
-                                    />
-                                  ) : (
-                                    <Icon />
-                                  )}
+                                  <Icon />
                                   <span
                                     className={cn(
                                       "truncate",

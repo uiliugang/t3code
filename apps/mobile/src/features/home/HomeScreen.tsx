@@ -76,6 +76,7 @@ import {
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
 import { useRepositoryUsage } from "../../state/entities";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useMergedTagRegistry, tagEnvironment } from "../../state/tags";
 import { deriveTagBoundRepositories } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
@@ -228,6 +229,12 @@ interface HomeScreenProps {
   readonly onMoveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
+    options?: {
+      readonly skipActiveReorder?: boolean;
+      readonly actionableOnly?: boolean;
+      readonly workingShelfEnabled?: boolean;
+      readonly ignoreInboxReturns?: boolean;
+    },
   ) => Promise<boolean>;
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -653,7 +660,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleSnoozeThread = props.onSnoozeThread;
   const handleUnsnoozeThread = props.onUnsnoozeThread;
   const handlePinThread = props.onPinThread;
-  const handleMoveThread = props.onMoveThread;
+  const onMoveThread = props.onMoveThread;
   const handleUnpinThread = props.onUnpinThread;
   const handleSetThreadAutoSettle = props.onSetThreadAutoSettle;
   const handleRegenerateThreadTitle = props.onRegenerateThreadTitle;
@@ -724,6 +731,18 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     toggleTagGroup(groupKey);
   };
+  const isGrouped = sidebarGroupBy !== "none";
+  const effectiveWorkingShelfEnabled = workingShelfEnabled && !isGrouped;
+  const handleMoveThread = useStableCallback(
+    (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) =>
+      onMoveThread(thread, direction, {
+        actionableOnly,
+        workingShelfEnabled: actionableOnly
+          ? isGrouped || workingShelfEnabled
+          : effectiveWorkingShelfEnabled,
+        ignoreInboxReturns: isGrouped,
+      }),
+  );
   const tagRegistry = useMergedTagRegistry();
   const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
@@ -753,6 +772,7 @@ export function HomeScreen(props: HomeScreenProps) {
     collapsedKeys: effectiveCollapsedTagGroupKeys,
     selectedThreadKey,
     hideEmptyPinnedTags: actionableOnly,
+    preserveThreadOrder: actionableOnly,
   });
   const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
@@ -833,7 +853,7 @@ export function HomeScreen(props: HomeScreenProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
     actionableOnly,
     projectFolders,
@@ -1239,6 +1259,8 @@ export function HomeScreen(props: HomeScreenProps) {
         reorderSupported={item.reorderSupported}
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
+        moveUpDestination={item.moveUpDestination}
+        moveDownDestination={item.moveDownDestination}
         onSnoozeThread={handleSnoozeThread}
         onUnsnoozeThread={handleUnsnoozeThread}
         onUnsettleThread={handleUnsettleThread}

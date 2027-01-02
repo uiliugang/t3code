@@ -88,6 +88,7 @@ const applicationServerSettingsTransferPolicy = {
   enableProviderUpdateChecks: "portable",
   continueThreadsAfterServerUpdate: "portable",
   keepAwakeWhileAgentsWork: "portable",
+  holdPhoneAlertsAtComputer: "portable",
   requireConnectDeviceApproval: "portable",
   enableAgentBrowserAccess: "portable",
   defaultBrowserBackendId: "local",

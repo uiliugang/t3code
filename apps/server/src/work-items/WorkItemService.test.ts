@@ -5611,7 +5611,8 @@ describe("verification execution", () => {
     | "cancel"
     | "spec_changed"
     | "budget"
-    | "blocked";
+    | "blocked"
+    | "provider_fail";
   type Mode = "single" | "combined" | "split" | "blind" | "revoked";
   type Scenario =
     | "target"
@@ -5740,6 +5741,21 @@ describe("verification execution", () => {
       const threads = Layer.succeed(ThreadManagement.ThreadManagementService, {
         ...(yield* ThreadManagement.ThreadManagementService),
         getThreadProjection: (id) => Effect.succeed(sessions.get(id) ?? deletedSessions.get(id)!),
+        getProjectThreadRecords: (({ threadId }, _fields, filter) => {
+          const proj = sessions.get(threadId) ?? deletedSessions.get(threadId)!;
+          const turnItems = proj.turnItems.filter((item) => {
+            if (
+              filter?.turnItemRunIds &&
+              (!item.runId || !filter.turnItemRunIds.includes(item.runId))
+            )
+              return false;
+            if (filter?.turnItemTypes && !filter.turnItemTypes.includes(item.type)) return false;
+            if (filter?.turnItemStatuses && !filter.turnItemStatuses.includes(item.status))
+              return false;
+            return true;
+          });
+          return Effect.succeed({ ...proj, turnItems });
+        }) as ThreadManagement.ThreadManagementServiceShape["getProjectThreadRecords"],
         getThreadRecords: (id) => Effect.sync(() => sessions.get(id) ?? deletedSessions.get(id)!),
         getThreadShell,
         dispatch: (input) =>
@@ -5765,12 +5781,13 @@ describe("verification execution", () => {
             messages.push(input.text);
             const id = RunId.make("owned-" + messages.length);
             const checkpointId = CheckpointId.make("end-" + id);
+            const failedProvider = race === "provider_fail" && other;
             const run = {
               ...projection(input.threadId).runs[0]!,
               id,
               userMessageId: input.messageId,
-              status: "completed" as const,
-              checkpointId,
+              status: failedProvider ? ("failed" as const) : ("completed" as const),
+              checkpointId: failedProvider ? null : checkpointId,
             };
             if (split) {
               if (current.thread.worktreePath === agent) {
@@ -5827,22 +5844,52 @@ describe("verification execution", () => {
             sessions.set(input.threadId, {
               ...current,
               runs: [...current.runs, run],
-              checkpoints: [
-                {
-                  id: checkpointId,
-                  threadId: input.threadId,
-                  scopeId: CheckpointScopeId.make("root"),
-                  runId: id,
-                  nodeId: NodeId.make("root"),
-                  parentCheckpointId: null,
-                  ordinalWithinScope: 1,
-                  appRunOrdinal: 1,
-                  ref: CheckpointRef.make("refs/test"),
-                  status: combined && !split ? "missing" : "ready",
-                  files: [],
-                  capturedAt: DateTime.makeUnsafe(now),
-                },
-              ],
+              turnItems: failedProvider
+                ? [
+                    ...current.turnItems,
+                    {
+                      id: TurnItemId.make("parallel-err-" + id),
+                      threadId: input.threadId,
+                      runId: id,
+                      nodeId: run.rootNodeId,
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: current.turnItems.length + 1,
+                      status: "failed" as const,
+                      title: null,
+                      startedAt: DateTime.makeUnsafe(now),
+                      completedAt: DateTime.makeUnsafe(now),
+                      updatedAt: DateTime.makeUnsafe(now),
+                      type: "error" as const,
+                      failure: {
+                        class: "unknown" as const,
+                        message: "Raw failure Bearer sk-secret1234567890123456",
+                        code: null,
+                        retryable: false,
+                      },
+                    },
+                  ]
+                : current.turnItems,
+              checkpoints: failedProvider
+                ? current.checkpoints
+                : [
+                    {
+                      id: checkpointId,
+                      threadId: input.threadId,
+                      scopeId: CheckpointScopeId.make("root"),
+                      runId: id,
+                      nodeId: NodeId.make("root"),
+                      parentCheckpointId: null,
+                      ordinalWithinScope: 1,
+                      appRunOrdinal: 1,
+                      ref: CheckpointRef.make("refs/test"),
+                      status: combined && !split ? "missing" : "ready",
+                      files: [],
+                      capturedAt: DateTime.makeUnsafe(now),
+                    },
+                  ],
             });
             if (race === "first_pass" && !other) yield* Deferred.await(running);
             return {
@@ -6723,6 +6770,23 @@ describe("verification execution", () => {
             assert.isNull((yield* service.get(item.id)).submission);
             return;
           }
+          if (race === "provider_fail") {
+            assert.equal(result.status, "passed");
+            assert.deepEqual(
+              result.tracks?.map((t) => t.status),
+              ["passed", "failed"],
+            );
+            const passedAttempt = attempts.find((a) => a.id === result.tracks![0]!.latestAttemptId);
+            const failedAttempt = attempts.find((a) => a.id === result.tracks![1]!.latestAttemptId);
+            assert.isNull(passedAttempt?.decisionMessage);
+            assert.equal(
+              failedAttempt?.decisionMessage,
+              "Verification executor encountered an infrastructure error.",
+            );
+            assert.notInclude(failedAttempt?.decisionMessage ?? "", "sk-secret1234567890123456");
+            assert.notInclude(failedAttempt?.decisionMessage ?? "", "Open the execution chat");
+            return;
+          }
           assert.equal(result.status, "passed");
           assert.deepEqual(
             result.tracks?.map((t) => t.status),
@@ -7114,6 +7178,7 @@ describe("verification execution", () => {
     "budget",
     "cancel",
     "spec_changed",
+    "provider_fail",
   ] as const)("parallel verification %s", (race) =>
     runVerificationFixture("single", undefined, race)(),
   );
@@ -7211,6 +7276,7 @@ it.live(
       let touchProtectedOnce = false;
       let failCheckpointOnce = false;
       let addLiveAnswerOnce = false;
+      let launchErrorOnce: VerificationError | null = null;
       const sentMessageIds: string[] = [];
       const sentTexts: string[] = [];
       const launchedThreadIds: string[] = [];
@@ -7229,6 +7295,11 @@ it.live(
           ...(yield* ThreadLaunch.ThreadLaunchService),
           launch: (input) =>
             Effect.gen(function* () {
+              if (launchErrorOnce) {
+                const err = launchErrorOnce;
+                launchErrorOnce = null;
+                return yield* Effect.fail(err as never);
+              }
               const threadId = input.threadId!;
               launchedThreadIds.push(threadId);
               yield* setupTracker.begin({
@@ -7260,6 +7331,21 @@ it.live(
         Layer.succeed(ThreadManagement.ThreadManagementService, {
           ...(yield* ThreadManagement.ThreadManagementService),
           getThreadProjection: (id) => Effect.succeed(splitSessions.get(id) ?? current),
+          getProjectThreadRecords: (({ threadId }, _fields, filter) => {
+            const proj = splitSessions.get(threadId) ?? current;
+            const turnItems = proj.turnItems.filter((item) => {
+              if (
+                filter?.turnItemRunIds &&
+                (!item.runId || !filter.turnItemRunIds.includes(item.runId))
+              )
+                return false;
+              if (filter?.turnItemTypes && !filter.turnItemTypes.includes(item.type)) return false;
+              if (filter?.turnItemStatuses && !filter.turnItemStatuses.includes(item.status))
+                return false;
+              return true;
+            });
+            return Effect.succeed({ ...proj, turnItems });
+          }) as ThreadManagement.ThreadManagementServiceShape["getProjectThreadRecords"],
           getThreadShell: (id) =>
             Effect.succeed(threadShellFromProjection(splitSessions.get(id) ?? current)),
           getThreadEventSequence: () => Effect.succeed(0),
@@ -7296,6 +7382,81 @@ it.live(
               current = {
                 ...current,
                 runs: [...current.runs, run],
+                turnItems:
+                  status === "failed"
+                    ? [
+                        ...current.turnItems,
+                        {
+                          id: TurnItemId.make("err-other-run-" + id),
+                          threadId: input.threadId,
+                          runId: RunId.make("unrelated-run"),
+                          nodeId: run.rootNodeId,
+                          providerThreadId: null,
+                          providerTurnId: null,
+                          nativeItemRef: null,
+                          parentItemId: null,
+                          ordinal: current.turnItems.length + 1,
+                          status: "failed" as const,
+                          title: null,
+                          startedAt: DateTime.makeUnsafe(now),
+                          completedAt: DateTime.makeUnsafe(now),
+                          updatedAt: DateTime.makeUnsafe(now),
+                          type: "error" as const,
+                          failure: {
+                            class: "usage_limit" as const,
+                            message: "Other run error must not match",
+                            code: null,
+                            retryable: true,
+                          },
+                        },
+                        {
+                          id: TurnItemId.make("err-root-" + id),
+                          threadId: input.threadId,
+                          runId: id,
+                          nodeId: run.rootNodeId,
+                          providerThreadId: null,
+                          providerTurnId: null,
+                          nativeItemRef: null,
+                          parentItemId: null,
+                          ordinal: current.turnItems.length + 2,
+                          status: "failed" as const,
+                          title: null,
+                          startedAt: DateTime.makeUnsafe(now),
+                          completedAt: DateTime.makeUnsafe(now),
+                          updatedAt: DateTime.makeUnsafe(now),
+                          type: "error" as const,
+                          failure: {
+                            class: "unknown" as const,
+                            message: "Incomplete response returned, reason: max_output_tokens",
+                            code: null,
+                            retryable: false,
+                          },
+                        },
+                        {
+                          id: TurnItemId.make("err-other-node-" + id),
+                          threadId: input.threadId,
+                          runId: id,
+                          nodeId: NodeId.make("child-node"),
+                          providerThreadId: null,
+                          providerTurnId: null,
+                          nativeItemRef: null,
+                          parentItemId: null,
+                          ordinal: current.turnItems.length + 3,
+                          status: "failed" as const,
+                          title: null,
+                          startedAt: DateTime.makeUnsafe("2026-11-09T01:00:01.000Z"),
+                          completedAt: DateTime.makeUnsafe("2026-11-09T01:00:01.000Z"),
+                          updatedAt: DateTime.makeUnsafe("2026-11-09T01:00:01.000Z"),
+                          type: "error" as const,
+                          failure: {
+                            class: "transport_error" as const,
+                            message: "Later child node error must not override root failure",
+                            code: null,
+                            retryable: true,
+                          },
+                        },
+                      ]
+                    : current.turnItems,
                 messages: liveReply
                   ? [
                       ...current.messages,
@@ -7475,10 +7636,15 @@ it.live(
           action: "resume",
         });
         assert.notEqual(resumedAfterPrep.run.threadId, firstThreadId);
-        // First provider turn fails -> must pause with infrastructure_error (not check_failed rework loop).
+        // First provider turn fails -> must pause with infrastructure_error (not check_failed rework loop)
+        // and surface a safe root-failure diagnostic summary without attributing child-node errors.
         const providerPaused = yield* settled(prepPaused.id);
         assert.equal(providerPaused.status, "paused");
         assert.equal(providerPaused.latestReasonCode, "infrastructure_error");
+        assert.equal(
+          providerPaused.pauseMessage,
+          "Model output reached the token limit (max_output_tokens). Check the model or gateway output limit.",
+        );
         assert.equal(providerPaused.attemptCount, 0);
         assert.equal(sentMessageIds.length, 1);
 
@@ -7495,6 +7661,7 @@ it.live(
           "passed",
           JSON.stringify([passed.latestReasonCode, passed.pauseMessage]),
         );
+        assert.isNull(passed.pauseMessage);
         assert.isNull((yield* store.getAttempt(passed.verifiedAttemptId!))?.decisionMessage);
         assert.equal(sentMessageIds.length, 2);
         assert.isTrue(sentMessageIds[1]!.endsWith(":r1"));
@@ -7981,6 +8148,33 @@ it.live(
         assert.equal(ckptPassed.status, "passed");
         assert.equal(sentMessageIds.length, beforeRetryCount + 1);
         assert.isTrue(sentMessageIds.at(-1)!.endsWith(":r1"));
+
+        // Any VerificationError flowing to persisted pauseMessage/decisionMessage must be sanitized.
+        const secretItem = (yield* create(service, "sanitized-diagnostic")).item;
+        launchErrorOnce = new VerificationError({
+          code: "execution",
+          reasonCode: "environment_blocked",
+          message:
+            "Gateway failed\nAuthorization: Bearer sk-secret-token-123456\nhttps://user:pass@example.com/api?token=topsecret",
+        });
+        const secretStarted = yield* verification.start({
+          commandId: command("start-sanitized-diagnostic"),
+          workItemId: secretItem.id,
+          specRevision: 1,
+          spec,
+          participant: verificationInput(secretItem, "start-sanitized-diagnostic").participant!,
+        });
+        const secretPaused = yield* settled(secretStarted.run.id);
+        assert.equal(secretPaused.status, "paused");
+        assert.equal(secretPaused.latestReasonCode, "environment_blocked");
+        assert.isNotNull(secretPaused.pauseMessage);
+        assert.notInclude(secretPaused.pauseMessage!, "sk-secret-token-123456");
+        assert.notInclude(secretPaused.pauseMessage!, "pass@example.com");
+        assert.notInclude(secretPaused.pauseMessage!, "topsecret");
+        assert.notInclude(secretPaused.pauseMessage!, "\n");
+        const secretAttempts = (yield* verification.listAttempts({ runId: secretPaused.id }))
+          .attempts;
+        assert.equal(secretAttempts[0]?.decisionMessage, secretPaused.pauseMessage);
 
         // Revoking removes the approvals from inspectProject.
         const revokedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));

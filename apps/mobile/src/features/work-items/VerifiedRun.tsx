@@ -13,6 +13,7 @@ import {
   verificationProgress,
   verificationActions,
   verificationActionLabels,
+  verificationDiagnosticLabel,
   verificationReason,
   verificationCheckStatus,
   verificationRepositoryGroups,
@@ -134,7 +135,9 @@ export function VerifiedRun({
         ) : null}
       </View>
       {run?.pauseMessage ? (
-        <Text className="text-xs text-foreground-muted">{run.pauseMessage}</Text>
+        <Text className="text-xs text-foreground-muted">
+          {verificationDiagnosticLabel(run.pauseMessage, m)}
+        </Text>
       ) : null}
       {stale ? (
         <Text className="text-xs font-t3-medium text-danger-foreground">
@@ -225,6 +228,11 @@ export function VerifiedRun({
             {m(verificationStatus[track.status])}{" "}
             {seconds !== null ? gt`${{ seconds }} seconds` : null}
           </Text>
+          {track.status === "failed" && attempt?.decisionMessage ? (
+            <Text className="text-xs text-foreground-muted">
+              {verificationDiagnosticLabel(attempt.decisionMessage, m)}
+            </Text>
+          ) : null}
           {attempt?.changedPaths.map(({ repoKey, path }) => (
             <Text selectable key={JSON.stringify([repoKey, path])}>
               {repoKey}/{path}

@@ -45,6 +45,7 @@ import {
   isVerificationError,
 } from "./VerificationCommandApprovals.ts";
 import * as Drafts from "./VerificationDrafts.ts";
+import { sanitizeVerificationDiagnostic } from "./VerificationExecutor.ts";
 import * as Store from "./VerificationStore.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 import { decideVerificationAttempt } from "./decide.ts";
@@ -98,7 +99,7 @@ const pausedWithoutCandidate = (attempt: VerificationAttempt | undefined) =>
   attempt.reasonCode === "candidate_incomplete" &&
   !attempt.manifest;
 const clampMessage = (message: string | null | undefined) =>
-  message && message.trim() ? message.trim().slice(0, 1000) : null;
+  sanitizeVerificationDiagnostic(message, 1000);
 const make = Effect.gen(function* () {
   const store = yield* Store.VerificationStore;
   const approvals = yield* VerificationCommandApprovals;
@@ -830,16 +831,18 @@ const make = Effect.gen(function* () {
                 ),
             }),
           );
+          const assembledDecisionMessage = clampMessage(assembled.decisionMessage);
           if (!assembled.manifest && assembled.reasonCode) {
             return yield* transition(
               run,
               {
                 status: "paused",
                 latestReasonCode: assembled.reasonCode,
-                pauseMessage: clampMessage(assembled.decisionMessage),
+                pauseMessage: assembledDecisionMessage,
               },
               {
                 ...assembled,
+                decisionMessage: assembledDecisionMessage,
                 phase: "decided",
                 decision: "pause",
                 passed: false,
@@ -850,7 +853,7 @@ const make = Effect.gen(function* () {
           return yield* transition(
             run,
             { status: assembled.reasonCode ? "finalizing" : "checking" },
-            { ...assembled, phase: "checking" },
+            { ...assembled, decisionMessage: assembledDecisionMessage, phase: "checking" },
           );
         }
         if (!run.executorRunId) {

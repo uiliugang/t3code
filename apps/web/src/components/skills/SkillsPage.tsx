@@ -120,11 +120,11 @@ export function SkillsHeaderBar({
       reserveNativeControls={!rightPanelOpen}
       className="relative border-b bg-background"
     >
-      <WorkspaceBreadcrumb ariaLabel={gt`Skills breadcrumb`}>
+      <WorkspaceBreadcrumb ariaLabel={gt`Skills breadcrumb`} className="shrink-0">
         <WorkspaceBreadcrumbItem current className="gap-1.5 sm:gap-2">
-          <h1 className="truncate">{gt`Skills`}</h1>
+          <h1 className="shrink-0 whitespace-nowrap">{gt`Skills`}</h1>
           {countLabel !== null && countLabel !== undefined && countLabel !== "" ? (
-            <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">
+            <span className="hidden shrink-0 text-xs font-medium tabular-nums text-muted-foreground @[30rem]/skills-list:inline">
               {countLabel}
             </span>
           ) : null}
@@ -182,7 +182,10 @@ export function SkillsHeaderBar({
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <TabIcon aria-hidden="true" className="hidden size-3.5 shrink-0 sm:block" />
+                <TabIcon
+                  aria-hidden="true"
+                  className="hidden size-3.5 shrink-0 @[32rem]/skills-list:block"
+                />
                 <span>{item.label}</span>
               </button>
             );
@@ -197,7 +200,7 @@ export function SkillsHeaderBar({
           onClick={onOpenInstall}
         >
           <PlusIcon />
-          <span className="hidden sm:inline">{gt`Install`}</span>
+          <span className="hidden @[28rem]/skills-list:inline">{gt`Install`}</span>
         </Button>
 
         <SharedTooltipTrigger

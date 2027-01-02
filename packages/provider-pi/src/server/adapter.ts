@@ -48,6 +48,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -156,6 +157,14 @@ const PI_ASYNC_COMPLETION_WAKE_GRACE = Duration.seconds(5);
 
 const SETTLE_PROBE_RETRY_DELAY = Duration.millis(100);
 
+/** Which models a copy without extensions can load, shared by every session of one instance. */
+export interface PiExtensionFreeModels {
+  /** The last discovery answer; undefined until there is one. */
+  readonly listed: ReadonlySet<string> | undefined;
+  /** Models a copy could not find since that answer. */
+  readonly rejected: ReadonlySet<string>;
+}
+
 export interface PiAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: PiSettings;
@@ -165,6 +174,7 @@ export interface PiAdapterOptions {
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) => Effect.Effect<void>;
   };
+  readonly extensionFreeModels?: Ref.Ref<PiExtensionFreeModels> | undefined;
 }
 
 function contentText(content: unknown): string {
@@ -458,6 +468,16 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const { continuationRequests } = options;
+  const extensionFreeModels =
+    options.extensionFreeModels ??
+    (yield* Ref.make<PiExtensionFreeModels>({ listed: undefined, rejected: new Set() }));
+  const needsExtensions = (modelKey: string) =>
+    Ref.get(extensionFreeModels).pipe(
+      Effect.map(
+        ({ listed, rejected }) =>
+          rejected.has(modelKey) || (listed !== undefined && !listed.has(modelKey)),
+      ),
+    );
 
   const protocolError = (detail: string, payload?: unknown) =>
     new ProviderAdapter.ProviderAdapterProtocolError({
@@ -747,8 +767,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       // Where Pi compacts for its current model; null while unreported or auto-compaction is off.
       // Only background compaction reads it, so usage and the context meter stay as before.
       let compactionPoint: { readonly model: string; readonly tokens: number } | null = null;
-      // Models a copy without extensions cannot load, such as ones an extension registers.
-      const copyUnsupportedModels = new Set<string>();
+      // Models a copy could not select for another reason; only this session skips them.
+      const copyRejectedModels = new Set<string>();
       const modelContextWindows = new Map<string, number>();
       let discoveredModels: ReadonlyArray<unknown> | null = null;
       let nextPromptId = 0;
@@ -3610,17 +3630,20 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           Effect.forkScoped,
         );
         const { provider, modelId, key, thinkingLevel } = copyInput.model;
-        yield* copy
-          .request({ type: "set_model", provider, modelId })
-          .pipe(
-            Effect.tapError((error) =>
-              copyInput.liveLike !== true &&
-              error._tag === "PiRpcError" &&
-              error.operation === "set_model"
-                ? Effect.sync(() => copyUnsupportedModels.add(key))
-                : Effect.void,
-            ),
-          );
+        yield* copy.request({ type: "set_model", provider, modelId }).pipe(
+          Effect.tapError((error) =>
+            copyInput.liveLike !== true &&
+            error._tag === "PiRpcError" &&
+            error.operation === "set_model"
+              ? error.detail?.startsWith("Model not found") === true
+                ? Ref.update(extensionFreeModels, (models) => ({
+                    ...models,
+                    rejected: new Set(models.rejected).add(key),
+                  }))
+                : Effect.sync(() => copyRejectedModels.add(key))
+              : Effect.void,
+          ),
+        );
         if (thinkingLevel !== undefined) {
           yield* copy.request({ type: "set_thinking_level", level: thinkingLevel });
         }
@@ -3712,7 +3735,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             return yield* protocolError("Pi has no model to compact with");
           }
           const modelKey = model.key;
-          if (copyUnsupportedModels.has(modelKey)) {
+          if (copyRejectedModels.has(modelKey)) {
+            return yield* protocolError(`Pi could not select ${modelKey} in a copy`);
+          }
+          if (yield* needsExtensions(modelKey)) {
             return yield* protocolError(`Pi cannot load ${modelKey} without extensions`);
           }
           let handed = false;
@@ -4271,23 +4297,52 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       });
 
       // Before every turn; cleanup runs on wakes too. Best effort: without it Pi compacts as before.
+      // Returns Pi's command list when it was read, for the rest of this turn only: Pi can reload.
       const syncBackgroundCompaction = Effect.fnUntraced(function* (continuation: boolean) {
-        if (yield* backgroundCompactionEnabled) {
-          if (continuation) return;
-          // Each turn, so a setting turned on mid-session or a reloaded extension reports too.
-          yield* request({ type: "prompt", message: `/${PI_T3_COMPACTION_POINT_COMMAND}` }).pipe(
-            Effect.tap(() => Effect.sync(() => (compactionPointReporting = true))),
-            Effect.ignore,
-          );
-          return;
+        const enabled = yield* backgroundCompactionEnabled;
+        if (enabled) {
+          if (continuation) return undefined;
+        } else {
+          // Turned off since: nothing T3 handed over may outlive the setting.
+          yield* clearPreparedCompaction;
+          if (!compactionPointReporting) return undefined;
         }
-        // Turned off since: nothing T3 handed over may outlive the setting.
-        yield* clearPreparedCompaction;
-        if (!compactionPointReporting) return;
-        yield* request({ type: "prompt", message: `/${PI_T3_COMPACTION_POINT_COMMAND} off` }).pipe(
-          Effect.tap(() => Effect.sync(() => (compactionPointReporting = false))),
+        const listed = yield* request({ type: "get_commands" }).pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        const commands = recordField(listed, "commands");
+        if (!Array.isArray(commands)) {
+          compactionPoint = null;
+          return undefined;
+        }
+        if (
+          !commands.some(
+            (command) =>
+              recordString(command, "name") === PI_T3_COMPACTION_POINT_COMMAND &&
+              recordString(command, "source") === "extension",
+          )
+        ) {
+          compactionPointReporting = false;
+          compactionPoint = null;
+          return listed;
+        }
+        // Each turn, so a setting turned on mid-session or a reloaded extension reports too.
+        yield* request({
+          type: "prompt",
+          message: `/${PI_T3_COMPACTION_POINT_COMMAND}${enabled ? "" : " off"}`,
+        }).pipe(
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              const disposition = recordString(result, "disposition");
+              if (!enabled) compactionPointReporting = false;
+              else if (disposition === undefined || disposition === "handled") {
+                compactionPointReporting = true;
+              }
+            }),
+          ),
           Effect.ignore,
         );
+        return listed;
       });
 
       const resolvePromptPayload = Effect.fnUntraced(function* (
@@ -4405,14 +4460,17 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         discardPreparedCompaction,
         compactionThreshold: (nativeThreadId: string) =>
           backgroundCompactionEnabled.pipe(
-            Effect.map((enabled) =>
-              !enabled ||
-              threadState?.providerThread.nativeThreadRef?.nativeId !== nativeThreadId ||
-              compactionPoint === null ||
-              copyUnsupportedModels.has(compactionPoint.model)
-                ? undefined
-                : compactionPoint.tokens,
-            ),
+            Effect.flatMap((enabled) => {
+              const point = compactionPoint;
+              return !enabled ||
+                threadState?.providerThread.nativeThreadRef?.nativeId !== nativeThreadId ||
+                point === null ||
+                copyRejectedModels.has(point.model)
+                ? Effect.undefined
+                : needsExtensions(point.model).pipe(
+                    Effect.map((needed) => (needed ? undefined : point.tokens)),
+                  );
+            }),
           ),
         startTurn: Effect.fn("PiAdapter.startTurn")(
           function* (turnInput) {
@@ -4447,7 +4505,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turnInput.message.createdBy === "agent" &&
               turnInput.message.creationSource === "provider";
             if (!continuation) yield* applySelection(turnInput.modelSelection);
-            yield* syncBackgroundCompaction(continuation);
+            const listedCommands = yield* syncBackgroundCompaction(continuation);
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({
                 type: "set_session_name",
@@ -4472,9 +4530,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               bareCommand !== undefined &&
               bareCommandName !== undefined &&
               parsePiDiscoveredCommands(
-                yield* request({ type: "get_commands" }, PI_BARE_COMMAND_LOOKUP_TIMEOUT_MS).pipe(
-                  Effect.orElseSucceed(() => undefined),
-                ),
+                listedCommands ??
+                  (yield* request({ type: "get_commands" }, PI_BARE_COMMAND_LOOKUP_TIMEOUT_MS).pipe(
+                    Effect.orElseSucceed(() => undefined),
+                  )),
               ).slashCommands.some((command) => command.name === bareCommandName);
             const payload =
               continuation || compactCommand !== null
@@ -5891,29 +5950,35 @@ export type PiAdapterDriverEnv =
   | McpProviderSessions.McpProviderSessions
   | ProviderHost.ProviderHost;
 
-export const PiAdapterDriver: ProviderAdapterDriver<PiSettings, PiAdapterDriverEnv> = {
-  create: Effect.fn("PiAdapterDriver.create")(
-    function* (input: ProviderAdapterDriverCreateInput<PiSettings>) {
-      const hostEnvironment = yield* HostProcess.Environment;
-      const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-      return yield* makePiAdapter({
-        instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
-        continuationRequests,
-      });
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapterDriverCreateError({
-              driver: PI_DRIVER_KIND,
-              instanceId: input.instanceId,
-              detail: "Failed to create Pi adapter.",
-              cause,
-            }),
-        ),
+export const createPiAdapter = Effect.fn("PiAdapterDriver.create")(
+  function* (
+    input: ProviderAdapterDriverCreateInput<PiSettings> &
+      Pick<PiAdapterOptions, "extensionFreeModels">,
+  ) {
+    const hostEnvironment = yield* HostProcess.Environment;
+    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    return yield* makePiAdapter({
+      instanceId: input.instanceId,
+      settings: { ...input.config, enabled: input.enabled },
+      environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+      continuationRequests,
+      extensionFreeModels: input.extensionFreeModels,
+    });
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapterDriverCreateError({
+            driver: PI_DRIVER_KIND,
+            instanceId: input.instanceId,
+            detail: "Failed to create Pi adapter.",
+            cause,
+          }),
       ),
-  ),
+    ),
+);
+
+export const PiAdapterDriver: ProviderAdapterDriver<PiSettings, PiAdapterDriverEnv> = {
+  create: createPiAdapter,
 };

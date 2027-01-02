@@ -38,6 +38,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 
+import { providerStatusMessageLabel } from "@t3tools/client-runtime/contract-labels";
 import { withCustomModels } from "@t3tools/client-runtime/custom-model-editor";
 import { providerModelsForDisplay } from "@t3tools/client-runtime/provider-models";
 import { getProviderRestartNotice } from "@t3tools/client-runtime/provider-update";
@@ -1131,14 +1132,18 @@ export function ProviderInstanceCard({
       <span className={cn("size-1.5 shrink-0 rounded-full", statusStyle.dot)} aria-hidden />
     ) : null;
   const needsAttention = statusKey === "warning" || statusKey === "error";
-  const statusDiagnostic = hasCompatibilityWarning && needsAttention ? summary.detail : null;
+  const localizedSummaryDetail = summary.detail
+    ? providerStatusMessageLabel(summary.detail, m)
+    : summary.detail;
+  const statusDiagnostic =
+    hasCompatibilityWarning && needsAttention ? localizedSummaryDetail : null;
   const inlineStatusDetail = hasCompatibilityWarning
     ? compatibility?.status === "broken"
       ? gt`Incompatible`
       : compatibility?.status === "unsupported"
         ? gt`Unsupported`
         : gt`Limited support`
-    : summary.detail;
+    : localizedSummaryDetail;
   const openRuntimeAdvanced = () => {
     const section = document.getElementById(`provider-instance-${instanceId}-runtime`);
     if (!section) return;

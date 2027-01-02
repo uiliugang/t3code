@@ -34,7 +34,6 @@ import {
   getThreadAutoSettlementSearchAvailability,
   isSettingsSearchScopeAvailable,
 } from "../components/settings/settingsSearch";
-import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useUiTranslation } from "../hooks/useUiTranslation";
 import { cn } from "../lib/utils";
 
@@ -130,8 +129,6 @@ function SettingsContentLayout() {
   const pathname = useRenderedSettingsPathname();
   const { search, environment } = useSettingsScope();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  // Below sm (40rem) the modal fills the viewport with no backdrop area to click; keep a close button only there.
-  const isFullScreenModal = useMediaQuery("(width < 40rem)");
   const escapeClearRef = useRef<(() => boolean) | null>(null);
   const contentScopeKey =
     pathname === "/settings/diagnostics" ||
@@ -158,7 +155,7 @@ function SettingsContentLayout() {
         <SettingsSidebarNav
           pathname={navPathname}
           mobileOpen={mobileMenuOpen}
-          mobileHeaderAction={isFullScreenModal ? <AppRouteModalClose /> : undefined}
+          mobileHeaderAction={<AppRouteModalClose />}
           onMobileSectionSelect={() => setMobileMenuOpen(false)}
           escapeClearRef={escapeClearRef}
         />
@@ -183,11 +180,9 @@ function SettingsContentLayout() {
               </div>
               <SettingsScopeSentence pathname={pathname} className="max-w-full" />
             </div>
-            {isFullScreenModal ? (
-              <div className="flex min-h-9 shrink-0 items-center">
-                <AppRouteModalClose />
-              </div>
-            ) : null}
+            <div className="flex min-h-9 shrink-0 items-center">
+              <AppRouteModalClose />
+            </div>
           </header>
           <div key={contentScopeKey} className="min-h-0 flex flex-1 flex-col">
             <SettingsScopeBoundary pathname={pathname}>

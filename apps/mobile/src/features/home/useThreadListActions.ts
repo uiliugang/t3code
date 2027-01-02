@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import { inboxActiveOrder } from "@t3tools/client-runtime/state/thread-inbox";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
@@ -41,7 +42,7 @@ import {
   createThreadMovePlanner,
   threadDropLifecycle,
 } from "../threads/threadOrder";
-import { getThreadListOrderedSection } from "../threads/threadList";
+import { getThreadListOrderedSection, threadListInboxReturns } from "../threads/threadList";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -290,7 +291,12 @@ export function useThreadListActions(): {
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
-    options?: { readonly skipActiveReorder?: boolean },
+    options?: {
+      readonly skipActiveReorder?: boolean;
+      readonly actionableOnly?: boolean;
+      readonly workingShelfEnabled?: boolean;
+      readonly ignoreInboxReturns?: boolean;
+    },
   ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -793,7 +799,12 @@ export function useThreadListActions(): {
   const moveThread = async (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
-    options?: { readonly skipActiveReorder?: boolean },
+    options?: {
+      readonly skipActiveReorder?: boolean;
+      readonly actionableOnly?: boolean;
+      readonly workingShelfEnabled?: boolean;
+      readonly ignoreInboxReturns?: boolean;
+    },
   ) => {
     if (!checkThreadOperationPermission(thread, t("Could not move thread"), t)) return false;
     if (getPendingThreadOrder() !== null || appAtomRegistry.get(threadDropBusyAtom)) return false;
@@ -846,12 +857,21 @@ export function useThreadListActions(): {
       );
       return false;
     }
+    const actionableOnly = options?.actionableOnly === true;
+    const effectiveWorkingShelf = actionableOnly && options?.workingShelfEnabled === true;
+    const inboxReturnAt =
+      options?.ignoreInboxReturns === true ? undefined : threadListInboxReturns.returnedAt;
     const ordered = getThreadListOrderedSection({
       threads: shells,
       section,
       now: new Date().toISOString(),
       queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
+      actionableOnly,
+      workingShelfEnabled: effectiveWorkingShelf,
+      ...(inboxReturnAt === undefined ? {} : { inboxReturnAt }),
     });
+    const activeOrder =
+      section === "active" && effectiveWorkingShelf ? inboxActiveOrder(inboxReturnAt) : undefined;
     const assignments = createThreadMovePlanner({
       allThreads: shells,
       ordered,
@@ -859,6 +879,7 @@ export function useThreadListActions(): {
       reorderableEnvironmentIds: new Set(
         [...configs.keys()].filter((environmentId) => connectedEnvironmentIds.has(environmentId)),
       ),
+      ...(activeOrder === undefined ? {} : { activeOrder }),
     })(scopedThreadKey(thread.environmentId, thread.id), direction);
     if (assignments === null) return false;
     const lifecycle = threadDropLifecycle(thread, section, new Date().toISOString());
@@ -880,6 +901,7 @@ export function useThreadListActions(): {
       : beginPendingThreadOrder(
           createPendingThreadOrder({
             section,
+            ...(actionableOnly ? { actionableOnly: true } : {}),
             ordered,
             movedId: scopedThreadKey(thread.environmentId, thread.id),
             direction,

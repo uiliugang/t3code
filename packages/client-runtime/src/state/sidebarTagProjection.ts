@@ -114,7 +114,10 @@ export interface BuildSidebarGroupedSectionsInput<TThread extends ProjectionThre
   readonly collapsedKeys?: ReadonlySet<string>;
   readonly showAllKeys?: ReadonlySet<string>;
   readonly selectedThreadKey?: string | null;
+  readonly previousThreadKey?: string | null;
   readonly hideEmptyPinnedTags?: boolean;
+  /** Keep incoming thread order inside each section instead of re-sorting by recency. */
+  readonly preserveThreadOrder?: boolean;
   readonly isUnread?: (thread: TThread) => boolean;
   readonly scratchLabel?: string;
   readonly previewCount?: number;
@@ -399,6 +402,21 @@ function rankTagsByRepoVotes(
   };
 }
 
+function sectionLatestActivityMs<TThread extends ProjectionThread>(
+  entries: ReadonlyArray<SidebarGroupEntry<TThread>>,
+  preserveThreadOrder: boolean,
+): number {
+  if (!preserveThreadOrder) {
+    return entries[0] ? threadActivityMs(entries[0].thread) : 0;
+  }
+  let latest = 0;
+  for (const entry of entries) {
+    const ms = threadActivityMs(entry.thread);
+    if (ms > latest) latest = ms;
+  }
+  return latest;
+}
+
 function finalizeSection<TThread extends ProjectionThread>(input: {
   readonly key: string;
   readonly kind: SidebarGroupKind;
@@ -411,23 +429,28 @@ function finalizeSection<TThread extends ProjectionThread>(input: {
   readonly collapsedKeys: ReadonlySet<string>;
   readonly showAllKeys: ReadonlySet<string>;
   readonly selectedThreadKey: string | null;
+  readonly previousThreadKey?: string | null;
   readonly previewCount: number;
+  readonly preserveThreadOrder?: boolean;
   readonly isUnread?: ((thread: TThread) => boolean) | undefined;
 }): SidebarGroupSection<TThread> {
-  input.entries.sort(compareEntriesByRecency);
+  if (input.preserveThreadOrder !== true) {
+    input.entries.sort(compareEntriesByRecency);
+  }
   const collapsed = input.collapsedKeys.has(input.key);
   const showAll = !collapsed && input.showAllKeys.has(input.key);
   const sliceCount = collapsed ? 0 : input.previewCount;
   const tail = input.entries.slice(sliceCount);
-  const isSelected = (entry: SidebarGroupEntry<TThread>) =>
-    input.selectedThreadKey !== null && entry.threadKey === input.selectedThreadKey;
-  const hidden = tail.filter((entry) => !isSelected(entry));
+  const isPinnedVisible = (entry: SidebarGroupEntry<TThread>) =>
+    (input.selectedThreadKey !== null && entry.threadKey === input.selectedThreadKey) ||
+    (input.previousThreadKey != null && entry.threadKey === input.previousThreadKey);
+  const hidden = tail.filter((entry) => !isPinnedVisible(entry));
   const listsAll = showAll || hidden.length === 0;
   const visibleEntries = collapsed
     ? []
     : listsAll
       ? input.entries
-      : [...input.entries.slice(0, sliceCount), ...tail.filter(isSelected)];
+      : [...input.entries.slice(0, sliceCount), ...tail.filter(isPinnedVisible)];
   const hiddenEntries = collapsed ? input.entries : listsAll ? [] : hidden;
   const isUnread = input.isUnread;
   return {
@@ -461,6 +484,8 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
   const collapsedKeys = input.collapsedKeys ?? new Set<string>();
   const showAllKeys = input.showAllKeys ?? new Set<string>();
   const selectedThreadKey = input.selectedThreadKey ?? null;
+  const preserveThreadOrder = input.preserveThreadOrder === true;
+  const previousThreadKey = input.previousThreadKey ?? null;
   const previewCount = input.previewCount ?? TAG_GROUP_PREVIEW_COUNT;
   const resolveMessage = input.resolveMessage ?? mSource;
   const scratchLabel = input.scratchLabel ?? resolveMessage(msg("No project"));
@@ -542,7 +567,9 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         secondaryRepositoryKeys: [],
       });
     }
-    flatEntries.sort(compareEntriesByRecency);
+    if (!preserveThreadOrder) {
+      flatEntries.sort(compareEntriesByRecency);
+    }
     const section: SidebarGroupSection<TThread> = {
       key: "flat",
       kind: "flat",
@@ -651,13 +678,15 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
           collapsedKeys,
           showAllKeys,
           selectedThreadKey,
+          previousThreadKey,
           previewCount,
+          preserveThreadOrder,
           isUnread: input.isUnread,
         }),
       )
       .sort((left, right) => {
-        const leftLatest = left.entries[0] ? threadActivityMs(left.entries[0].thread) : 0;
-        const rightLatest = right.entries[0] ? threadActivityMs(right.entries[0].thread) : 0;
+        const leftLatest = sectionLatestActivityMs(left.entries, preserveThreadOrder);
+        const rightLatest = sectionLatestActivityMs(right.entries, preserveThreadOrder);
         const byRecency = rightLatest - leftLatest;
         if (byRecency !== 0) return byRecency;
         const byLabel = compareStrings(left.label, right.label);
@@ -681,7 +710,9 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
               collapsedKeys,
               showAllKeys,
               selectedThreadKey,
+              previousThreadKey,
               previewCount,
+              preserveThreadOrder,
               isUnread: input.isUnread,
             }),
           ];
@@ -845,7 +876,9 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
       collapsedKeys,
       showAllKeys,
       selectedThreadKey,
+      previousThreadKey,
       previewCount,
+      preserveThreadOrder,
       isUnread: input.isUnread,
     });
     if (isPinned) {
@@ -858,8 +891,8 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
   pinnedTagSections.sort((left, right) => compareTags(left.tag!, right.tag!));
   if (input.tagGroupSortOrder === "recent_activity") {
     activeTagSections.sort((left, right) => {
-      const leftLatest = left.entries[0] ? threadActivityMs(left.entries[0].thread) : 0;
-      const rightLatest = right.entries[0] ? threadActivityMs(right.entries[0].thread) : 0;
+      const leftLatest = sectionLatestActivityMs(left.entries, preserveThreadOrder);
+      const rightLatest = sectionLatestActivityMs(right.entries, preserveThreadOrder);
       const byRecency = rightLatest - leftLatest;
       return byRecency !== 0 ? byRecency : compareTags(left.tag!, right.tag!);
     });
@@ -881,7 +914,9 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         collapsedKeys,
         showAllKeys,
         selectedThreadKey,
+        previousThreadKey,
         previewCount,
+        preserveThreadOrder,
         isUnread: input.isUnread,
       }),
     )
@@ -909,7 +944,9 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
         collapsedKeys,
         showAllKeys,
         selectedThreadKey,
+        previousThreadKey,
         previewCount,
+        preserveThreadOrder,
         isUnread: input.isUnread,
       }),
     );

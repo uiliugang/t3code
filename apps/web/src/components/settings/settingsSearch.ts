@@ -1,6 +1,7 @@
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
+import { PHONE_ALERT_HOLD_TITLE } from "@t3tools/client-runtime/phone-alert-hold";
 import { isMacPlatform, normalizeSearchText } from "~/lib/utils";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -85,6 +86,7 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly deleteOldToolCallsOnly?: boolean;
+  readonly phoneAlertHoldOnly?: boolean;
   readonly taskBudgetsOnly?: boolean;
   readonly spotlightExclusionOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
@@ -103,6 +105,7 @@ export interface SettingsSearchAvailability {
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
+  readonly hasPhoneAlertHoldEnvironment?: boolean;
   readonly hasTaskBudgetsEnvironment?: boolean;
   readonly hasSpotlightExclusionEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
@@ -745,6 +748,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("Presets")],
   },
   {
+    id: "previous-thread-highlight",
+    title: msg("Highlight previous thread"),
+    to: "/settings/labs",
+    searchTerms: [msg("previous thread last visited sidebar switch return icon trail anchor")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -1334,6 +1343,13 @@ const SETTINGS_ROWS = [
     title: msg("Thread notifications"),
     to: "/settings/general",
     searchTerms: [msg("notification sound alert completion input approval desktop")],
+  },
+  {
+    id: "phone-alert-hold",
+    title: PHONE_ALERT_HOLD_TITLE,
+    to: "/settings/general",
+    phoneAlertHoldOnly: true,
+    searchTerms: [msg("mobile push notification delay quiet mute read active desk away")],
   },
   {
     id: "in-app-notifications",
@@ -2361,7 +2377,7 @@ export type SettingsSearchItemId = (typeof SETTINGS_ROWS)[number]["id"];
 const SETTINGS_SUBSECTIONS = {
   notifications: {
     title: msg("Notifications"),
-    rows: ["thread-notifications", "in-app-notifications"],
+    rows: ["thread-notifications", "phone-alert-hold", "in-app-notifications"],
   },
   confirmations: {
     title: msg("Confirmations"),
@@ -2542,6 +2558,7 @@ const SETTINGS_SUBSECTIONS = {
       "terminal-command-notifications",
       "message-bookmarks",
       "development-presets",
+      "previous-thread-highlight",
       "remote-browsing",
       "selective-undo",
       "browser-tests",
@@ -2777,6 +2794,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
+      (!item.phoneAlertHoldOnly || availability.hasPhoneAlertHoldEnvironment === true) &&
       (!item.taskBudgetsOnly || availability.hasTaskBudgetsEnvironment === true) &&
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&

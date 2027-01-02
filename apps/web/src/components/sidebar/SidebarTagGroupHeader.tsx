@@ -4,10 +4,11 @@ import type {
   SidebarGroupKind,
 } from "@t3tools/client-runtime/state/sidebar-tag-projection";
 import type { ContextMenuSource, TagEntity, TagId } from "@t3tools/contracts";
-import { ChevronDownIcon, FolderIcon, PinIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, CornerUpLeftIcon, FolderIcon, PinIcon, PlusIcon } from "lucide-react";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import { memo } from "react";
 
+import type { PreviousThreadHighlightStyle } from "~/hooks/usePreviousThreadHighlight";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -50,6 +51,7 @@ export interface SidebarTagGroupHeaderProps {
   readonly first?: boolean;
   readonly totalCount: number;
   readonly dot: SidebarGroupDot | null;
+  readonly previousThreadProxy?: PreviousThreadHighlightStyle | null;
   readonly isDropActive?: boolean;
   readonly onToggle: (groupKey: string) => void;
   readonly onNewThread?: (
@@ -80,6 +82,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
   first = false,
   totalCount,
   dot,
+  previousThreadProxy = null,
   isDropActive,
   onToggle,
   onNewThread,
@@ -102,6 +105,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
   const isScratch = kind === "scratch";
   const dotClass = dot ? GROUP_DOT_CLASS_NAME[dot] : null;
   const dotLabel = dot ? m(GROUP_DOT_LABEL[dot]) : null;
+  const activePreviousProxy = collapsed ? previousThreadProxy : null;
   const canCreate = kind === "tag" || kind === "repository" || kind === "untagged_repository";
 
   return (
@@ -114,8 +118,13 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
       className={cn("group/tag-group relative list-none", first ? "mt-0" : "mt-2 first:mt-0")}
     >
       <div
+        data-previous-thread-proxy={activePreviousProxy ?? undefined}
         className={cn(
           "isolate relative flex h-7 w-full items-center rounded-(--control-radius) transition-colors hover:bg-sidebar-row-hover",
+          activePreviousProxy === "glyph" &&
+            "bg-info/8 ring-1 ring-inset ring-info/25 hover:bg-info/12",
+          activePreviousProxy === "trail" &&
+            "bg-sidebar-foreground/4 after:pointer-events-none after:absolute after:inset-0 after:rounded-(--control-radius) after:border after:border-dashed after:border-info/45 after:content-['']",
           showDropHighlight && "bg-sidebar-row-hover ring-1 ring-inset ring-primary/70",
         )}
       >
@@ -179,6 +188,20 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
               <PinIcon
                 aria-label={gt`Pinned tag`}
                 className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+              />
+            ) : null}
+            {activePreviousProxy === "glyph" ? (
+              <CornerUpLeftIcon
+                data-testid="sidebar-tag-group-previous-proxy"
+                aria-label={gt`Contains previous thread`}
+                className="size-3 shrink-0 text-info-foreground"
+              />
+            ) : activePreviousProxy === "trail" ? (
+              <span
+                data-testid="sidebar-tag-group-previous-proxy"
+                role="img"
+                aria-label={gt`Contains previous thread`}
+                className="size-2 shrink-0 rounded-full border-2 border-info-foreground bg-sidebar"
               />
             ) : null}
             {dotClass ? (

@@ -19,9 +19,11 @@ import {
 import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
+  resolvePreviousTrailSegments,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
+  planGroupedSidebarReorder,
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
@@ -962,6 +964,33 @@ describe("resolveScopedNewThreadProjectRef", () => {
   });
 });
 
+describe("resolvePreviousTrailSegments", () => {
+  const rows = [
+    { rowKey: "g1:a", threadKey: "env:a" },
+    { rowKey: "g1:b", threadKey: "env:b" },
+    { rowKey: "g1:c", threadKey: "env:c" },
+    { rowKey: "g1:d", threadKey: "env:d" },
+  ];
+
+  it("maps start, middle, and end segments regardless of active/previous order", () => {
+    expect(Array.from(resolvePreviousTrailSegments(rows, "env:d", "env:a").entries())).toEqual([
+      ["g1:a", "start"],
+      ["g1:b", "middle"],
+      ["g1:c", "middle"],
+      ["g1:d", "end"],
+    ]);
+    expect(Array.from(resolvePreviousTrailSegments(rows, "env:b", "env:c").entries())).toEqual([
+      ["g1:b", "start"],
+      ["g1:c", "end"],
+    ]);
+  });
+
+  it("returns empty when either thread is outside the group", () => {
+    expect(resolvePreviousTrailSegments(rows, "env:d", "env:other").size).toBe(0);
+    expect(resolvePreviousTrailSegments(rows, "env:d", null).size).toBe(0);
+  });
+});
+
 describe("sidebar actionable triage", () => {
   const now = "2026-06-20T02:00:00.000Z";
   const baseRun = makeLatestRun({
@@ -1086,6 +1115,61 @@ describe("sidebar actionable triage", () => {
         orderedKeys,
         actionableKeys: new Set(),
         currentKey: "a",
+      }),
+    ).toBeNull();
+  });
+
+  it("plans within-group inbox reorders without disturbing other groups or hidden keys", () => {
+    const keysById = new Map<string, string | null>([
+      ["env:a", "0bbbbbbbbbn"],
+      ["env:x", "0cccccccccn"],
+      ["env:b", "0dddddddddn"],
+      ["env:hidden", "0eeeeeeeeen"],
+      ["env:c", "0fffffffffn"],
+    ]);
+    const reorderableKeys = new Set(["env:a", "env:x", "env:b", "env:c"]);
+
+    const planned = planGroupedSidebarReorder({
+      sectionKeys: ["env:a", "env:b", "env:c"],
+      allSectionKeys: ["env:a", "env:x", "env:b", "env:c"],
+      activeKey: "env:c",
+      overKey: "env:a",
+      keysById,
+      reorderableKeys,
+      section: "active",
+    });
+    expect(planned).not.toBeNull();
+    expect(planned!.order).toEqual(["env:c", "env:a", "env:x", "env:b"]);
+    expect(planned!.assignments).toHaveLength(1);
+    expect(planned!.assignments[0]!.id).toBe("env:c");
+    expect(planned!.assignments[0]!.orderKey < "0bbbbbbbbbn").toBe(true);
+
+    // Dropping onto the last visible preview row keeps the moved row before hidden tail entries.
+    const truncated = planGroupedSidebarReorder({
+      sectionKeys: ["env:a", "env:b", "env:c"],
+      allSectionKeys: ["env:a", "env:x", "env:b", "env:c"],
+      activeKey: "env:a",
+      overKey: "env:b",
+      keysById,
+      reorderableKeys,
+      section: "active",
+    });
+    expect(truncated).not.toBeNull();
+    expect(truncated!.order).toEqual(["env:x", "env:b", "env:a", "env:c"]);
+    expect(truncated!.assignments).toHaveLength(1);
+    expect(truncated!.assignments[0]!.orderKey > "0dddddddddn").toBe(true);
+    expect(truncated!.assignments[0]!.orderKey < "0fffffffffn").toBe(true);
+
+    // Cross-group target (not in sectionKeys) is rejected.
+    expect(
+      planGroupedSidebarReorder({
+        sectionKeys: ["env:a", "env:b", "env:c"],
+        allSectionKeys: ["env:a", "env:x", "env:b", "env:c"],
+        activeKey: "env:c",
+        overKey: "env:x",
+        keysById,
+        reorderableKeys,
+        section: "active",
       }),
     ).toBeNull();
   });

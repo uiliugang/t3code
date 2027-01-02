@@ -27,13 +27,18 @@ export function Chip(props: {
   readonly flexible?: boolean;
 }) {
   const small = props.size === "small";
+  const useGlass = Boolean(props.glass && NATIVE_LIQUID_GLASS_SUPPORTED);
   const layout = cn(
     "flex-row items-center gap-1.5 rounded-2xl px-3",
     small ? "py-1" : "min-h-8 py-1.5",
     // 36pt plus the hit slop is a 48pt touch target.
     props.flexible && "min-h-9 min-w-0 max-w-full px-2",
   );
-  const iconColor = props.selected ? "accent-primary-foreground" : "accent-icon-muted";
+  const iconColor = props.selected
+    ? useGlass
+      ? "accent-primary-foreground"
+      : "accent-primary-text"
+    : "accent-icon-muted";
   const content = (
     <>
       {props.icon ? (
@@ -46,7 +51,11 @@ export function Chip(props: {
           "shrink",
           !small && "max-w-[180px]",
           !small && "font-t3-medium",
-          props.selected ? "text-primary-foreground" : "text-foreground-muted",
+          props.selected
+            ? useGlass
+              ? "text-primary-foreground"
+              : "text-primary-text"
+            : "text-foreground-muted",
         )}
       >
         {props.label}
@@ -56,26 +65,30 @@ export function Chip(props: {
       ) : null}
     </>
   );
-  const body =
-    props.glass && NATIVE_LIQUID_GLASS_SUPPORTED ? (
-      <ChipGlass
-        isInteractive
-        colorScheme={props.colorScheme}
-        tintColorClassName={props.selected ? "accent-primary" : undefined}
-        className={layout}
-      >
-        {content}
-      </ChipGlass>
-    ) : (
-      <View
-        className={cn(
-          layout,
-          props.selected ? "bg-primary" : small ? "bg-grouped-card" : "bg-subtle",
-        )}
-      >
-        {content}
-      </View>
-    );
+  const body = useGlass ? (
+    <ChipGlass
+      isInteractive
+      colorScheme={props.colorScheme}
+      tintColorClassName={props.selected ? "accent-primary" : undefined}
+      className={layout}
+    >
+      {content}
+    </ChipGlass>
+  ) : (
+    <View
+      className={cn(
+        layout,
+        "border",
+        props.selected
+          ? "border-primary bg-primary/15"
+          : small
+            ? "border-border bg-grouped-card"
+            : "border-border bg-subtle",
+      )}
+    >
+      {content}
+    </View>
+  );
   return props.onPress ? (
     <Pressable
       accessibilityRole="button"

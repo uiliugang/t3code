@@ -322,8 +322,7 @@ export function formatMobileScopeSummary(
 
   let envPart: string;
   if (item.kind === "local-only") {
-    const envName = environmentLabels.get(item.originEnvironmentId) ?? item.originEnvironmentId;
-    envPart = resolve(msg`Local only · ${{ environment: envName }}`);
+    envPart = environmentLabels.get(item.originEnvironmentId) ?? item.originEnvironmentId;
   } else if (environments.mode === "all") {
     envPart = resolve(msg("All environments"));
   } else if (environments.ids.length === 0) {

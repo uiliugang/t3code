@@ -2189,7 +2189,10 @@ const WsBotLaneReadRpc = Rpc.make(WS_METHODS.botLaneRead, {
 });
 
 const WsBotRouterGetOverviewRpc = Rpc.make(WS_METHODS.botRouterGetOverview, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    /** Older clients omit this flag; the server withholds `decision_needed` items unless opted in. */
+    includeDecisionNeeded: Schema.optional(Schema.Boolean),
+  }),
   success: BotRouterOverviewSnapshot,
   error: EnvironmentAuthorizationError,
 });
