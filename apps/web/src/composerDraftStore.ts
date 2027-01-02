@@ -272,6 +272,7 @@ const reportDraftSave = createDraftSaveReporter(async (signal) => {
 // Attachment verification drops pictures that do not fit and schedules a text-only save.
 let verifyingAttachments = false;
 let latestSave = 0;
+let composerDraftNeedsFlush = false;
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
   {
     getItem: (name) => {
@@ -283,13 +284,24 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     },
     setItem: (name, text) => {
       try {
+        let didWrite = false;
         if (composerDraftPendingWrite?.text !== text) {
-          composerDraftBaseStorage.setItem(name, text);
+          if (composerDraftBaseStorage.getItem(name) !== text) {
+            composerDraftBaseStorage.setItem(name, text);
+            didWrite = true;
+          }
         } else {
-          composerDraftImages.write(name, text, composerDraftPendingWrite.images);
+          didWrite = composerDraftImages.write(name, text, composerDraftPendingWrite.images);
           composerDraftLastWrite = composerDraftPendingWrite;
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
+        }
+        if (didWrite) {
+          composerDraftNeedsFlush = true;
+        }
+        if (!composerDraftNeedsFlush) {
+          reportDraftSave(true);
+          return true;
         }
         const flush =
           typeof window === "undefined" ? undefined : window.desktopBridge?.flushLocalStorage?.();
@@ -297,13 +309,17 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
           const save = latestSave;
           void flush.then(
             () => {
-              if (save === latestSave) reportDraftSave(true);
+              if (save === latestSave) {
+                composerDraftNeedsFlush = false;
+                reportDraftSave(true);
+              }
             },
             () => {
               if (save === latestSave) reportDraftSave(false);
             },
           );
         } else {
+          composerDraftNeedsFlush = false;
           reportDraftSave(true);
         }
         return true;
@@ -320,6 +336,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
       } catch {
         // Ignore storage removal errors.
       }
+      composerDraftNeedsFlush = false;
       composerDraftLoadedState = null;
       composerDraftLastWrite = null;
       composerDraftClearedKeys.clear();

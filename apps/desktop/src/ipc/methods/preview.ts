@@ -270,10 +270,12 @@ const setCaptureDrawn = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_SET_CAPTURE_DRAWN_CHANNEL,
   payload: DesktopPreviewSetCaptureDrawnInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.setCaptureDrawn")(function* ({ tabId, drawn }) {
-    const manager = yield* PreviewManager.PreviewManager;
-    yield* manager.setCaptureDrawn(tabId, drawn);
-  }),
+  handler: Effect.fn("desktop.ipc.preview.setCaptureDrawn", { attributes: routineSpan })(
+    function* ({ tabId, drawn }) {
+      const manager = yield* PreviewManager.PreviewManager;
+      yield* manager.setCaptureDrawn(tabId, drawn);
+    },
+  ),
 });
 const openDevTools = tabMethod(
   IpcChannels.PREVIEW_OPEN_DEVTOOLS_CHANNEL,

@@ -1,4 +1,5 @@
 import { RelayEnvironmentConfigRequest } from "@t3tools/contracts/relay";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -42,7 +43,7 @@ const journalSchema = Schema.Struct({
   confirmed: Schema.NullOr(Schema.String),
   standby: standbySchema,
 });
-const readJson = Effect.fn("cloud.readRelaySecret")(function* <A>(
+const readJson = Effect.fn("cloud.readRelaySecret", { attributes: routineSpan })(function* <A>(
   secrets: Secrets,
   name: string,
   schema: Schema.Codec<A, unknown>,

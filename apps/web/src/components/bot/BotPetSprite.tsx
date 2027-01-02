@@ -8,6 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import {
+  getDocumentActivity,
+  subscribeDocumentActivity,
+  type DocumentActivity,
+} from "../../lib/documentActivity";
 import { observeResize } from "../../lib/observeResize";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { cn } from "../../lib/utils";
@@ -18,6 +23,7 @@ const POINTER_LOOK_IDLE_RESET_MS = 2_600;
 const POINTER_LOOK_WORKING_RESET_MS = 1_100;
 const POINTER_LOOK_DEADZONE_SQ = 14 * 14;
 const HOVER_WAVE_COOLDOWN_MS = 1_500;
+const ACTIVE_DOCUMENT_ACTIVITY: DocumentActivity = { visible: true, focused: true };
 
 interface ActiveGesture {
   readonly kind: "waving" | "jumping";
@@ -91,29 +97,32 @@ export function BotPetSprite({
         : false,
     () => false,
   );
-  const pageVisible = useSyncExternalStore(
-    (onStoreChange) => {
-      const doc = ownerWindow.document;
-      doc.addEventListener("visibilitychange", onStoreChange);
-      return () => doc.removeEventListener("visibilitychange", onStoreChange);
-    },
-    () => ownerWindow.document.visibilityState !== "hidden",
-    () => true,
+  const documentActivity = useSyncExternalStore(
+    (onStoreChange) => subscribeDocumentActivity(onStoreChange, ownerWindow),
+    () => getDocumentActivity(ownerWindow),
+    () => ACTIVE_DOCUMENT_ACTIVITY,
   );
   const [loopFrame, setLoopFrame] = useState(0);
   const [gesture, setGesture] = useState<ActiveGesture | null>(null);
   const [lookCell, setLookCell] = useState<LookCell | null>(null);
   const [handledJumpNonce, setHandledJumpNonce] = useState(jumpNonce);
 
+  const canAnimate =
+    documentActivity.visible &&
+    documentActivity.focused &&
+    !reducedMotion &&
+    visualState !== "offline";
+
   if (jumpNonce !== handledJumpNonce) {
     setHandledJumpNonce(jumpNonce);
-    if (interactive && jumpNonce > 0 && visualState !== "offline" && !reducedMotion) {
+    if (interactive && jumpNonce > 0 && canAnimate) {
       setLookCell(null);
       setGesture({ kind: "jumping", frame: 0 });
     }
   }
-
-  const canAnimate = pageVisible && !reducedMotion && visualState !== "offline";
+  if (gesture !== null && !canAnimate) {
+    setGesture(null);
+  }
   const baseAnimation: BotPetSpriteSheetAnimation =
     overrideAnimation ?? animationForVisualState(visualState);
   const activeGesture = canAnimate && interactive ? gesture : null;
