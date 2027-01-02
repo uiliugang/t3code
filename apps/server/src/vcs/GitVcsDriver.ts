@@ -19,10 +19,10 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { ChildProcessSpawner } from "effect/process";
 
+import { CheckpointRef } from "@t3tools/contracts";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import {
   GitCommandError,
-  type CheckpointRef,
   VcsCheckpointSizeLimitError,
   VcsCheckpointStorageError,
   VcsProcessExitError,
@@ -74,6 +74,7 @@ import {
 import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
+import { makeLooseCheckpointRefs } from "./gitLooseCheckpointRef.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import { makeCheckpointIndexCache } from "./checkpointIndexCache.ts";
@@ -927,6 +928,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
   const checkpointIndexes = makeCheckpointIndexCache();
+  const looseCheckpointRefs = yield* makeLooseCheckpointRefs;
   // Returns stdout, or null when there is no work tree. A non-repository exits 128 like a broken
   // one, so only Git's message (pinned to the C locale) or a missing cwd tells them apart.
   const probeWorkTree = Effect.fn("GitVcsDriver.probeWorkTree", { attributes: routineSpan })(
@@ -1251,7 +1253,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ...(env !== undefined ? { env } : {}),
     }).pipe(Effect.map((result) => result.exitCode === 0));
 
-  const resolveCheckpointCommit = (cwd: string, checkpointRef: string) =>
+  const resolveCheckpointCommitWithGit = (cwd: string, checkpointRef: string) =>
     execute({
       operation: "GitVcsDriver.checkpoints.resolveCheckpointCommit",
       cwd,
@@ -1281,6 +1283,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         return Effect.succeed(commit.length > 0 ? commit : null);
       }),
     );
+
+  const resolveCheckpointCommit = Effect.fnUntraced(function* (cwd: string, checkpointRef: string) {
+    const commit = yield* looseCheckpointRefs.resolve(cwd, checkpointRef);
+    return commit ?? (yield* resolveCheckpointCommitWithGit(cwd, checkpointRef));
+  });
 
   // Git reports relative paths from the physical cwd, which can differ from a symlink.
   const resolveGitCommonDir = Effect.fn("GitVcsDriver.resolveGitCommonDir", {
@@ -4289,6 +4296,28 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     hasCheckpointRef: (input) =>
       resolveCheckpointCommit(input.cwd, input.checkpointRef).pipe(
         Effect.map((commit) => commit !== null),
+      ),
+
+    listCheckpointRefs: ({ cwd, prefix }) =>
+      execute({
+        operation: "GitVcsDriver.checkpoints.listCheckpointRefs",
+        cwd,
+        args: ["for-each-ref", "--format=%(committerdate:unix) %(refname)", `${prefix}*`],
+        // A cut-off list would pass for one without the ref the caller looks for.
+        outputMode: "error",
+      }).pipe(
+        Effect.map(({ stdout }) =>
+          stdout
+            .split("\n")
+            .filter((line) => line !== "")
+            .map((line) => {
+              const space = line.indexOf(" ");
+              return {
+                checkpointRef: CheckpointRef.make(line.slice(space + 1)),
+                committedAtSeconds: Number(line.slice(0, space)),
+              };
+            }),
+        ),
       ),
 
     copyCheckpointRef: Effect.fn("GitVcsDriver.checkpoints.copyCheckpointRef")(function* (input) {

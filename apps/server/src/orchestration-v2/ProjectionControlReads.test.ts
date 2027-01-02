@@ -360,6 +360,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
         checkCompatible: () => Effect.void,
         open: () => Effect.die("Unexpected open in ProjectionControlReads"),
         get: () => Effect.succeedSome(controlSession),
+        getOrReopen: () => Effect.succeed(controlSession),
         isLive: () => Effect.succeed(true),
         releaseIfIdle: () => Effect.succeed(false),
         close: () => Effect.void,
@@ -669,13 +670,13 @@ it.effect("reads checkout commands and node lineage without decoding full payloa
     );
     assert.isDefined(commandQuery);
     assert.notInclude(commandQuery, "SELECT payload_json");
-    assert.include(commandQuery, "orchestration_v2_projection_turn_items_thread_run_idx");
+    assert.include(commandQuery, "orchestration_v2_projection_turn_items_fold_run_idx");
     const commandPlan = yield* sql.unsafe<{ readonly detail: string }>(
       `EXPLAIN QUERY PLAN ${commandQuery}`,
     );
     assert.isTrue(
       commandPlan.some((row) =>
-        row.detail.includes("orchestration_v2_projection_turn_items_thread_run_idx"),
+        row.detail.includes("orchestration_v2_projection_turn_items_fold_run_idx"),
       ),
     );
     assert.deepEqual(yield* store.getRunCheckoutCommands(threadId, RunId.make("run:missing")), {

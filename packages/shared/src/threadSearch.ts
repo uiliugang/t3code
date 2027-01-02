@@ -5,7 +5,7 @@ const foldCharacters = (text: string) =>
     ? text.replace(/ς/g, "σ").replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
     : text;
 
-function foldThreadSearchCase(text: string): string {
+export function foldThreadSearchCase(text: string): string {
   const lowered = foldCharacters(text.toLowerCase());
   if (lowered.length === text.length) return lowered;
 

@@ -194,10 +194,7 @@ describe("runMigrations", () => {
       `;
         assert.deepStrictEqual(
           indexes.map(({ name }) => name),
-          [
-            "orchestration_v2_projection_turn_items_active_ordinal_idx",
-            "orchestration_v2_projection_turn_items_active_run_idx",
-          ],
+          ["orchestration_v2_projection_turn_items_active_ordinal_idx"],
         );
         const perfIndexes = yield* sql<{ name: string }>`
           SELECT name FROM sqlite_master WHERE type = 'index'
@@ -896,6 +893,9 @@ describe("runMigrations", () => {
         [241, "VerificationOptimization"],
         [242, "VerificationBlindReview"],
         [243, "VerificationParallelTracks"],
+        [244, "SubagentThreadIndex"],
+        [245, "RunInstanceExecutionOrder"],
+        [246, "FewerTurnItemIndexes"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
       assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
@@ -999,6 +999,62 @@ describe("runMigrations", () => {
 });
 
 // The npm launcher reads the highest migration id from these file names.
+it.effect(
+  "upgrades from 243 to 246 with new indexes, drops redundant turn-item indexes, and stays idempotent",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 243 });
+      const applied = yield* runMigrations();
+      assert.deepStrictEqual(applied, [
+        [244, "SubagentThreadIndex"],
+        [245, "RunInstanceExecutionOrder"],
+        [246, "FewerTurnItemIndexes"],
+      ]);
+
+      const subagentIdx = yield* sql<{ name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'index' AND name = 'orchestration_v2_projection_subagents_id_thread_idx'
+    `;
+      assert.strictEqual(subagentIdx.length, 1);
+
+      const [runInstanceIdx] = yield* sql<{ sql: string }>`
+      SELECT sql FROM sqlite_master
+      WHERE type = 'index' AND name = 'orchestration_v2_projection_runs_thread_instance_idx'
+    `;
+      assert.include(runInstanceIdx?.sql ?? "", "completed_at IS NULL");
+      assert.include(runInstanceIdx?.sql ?? "", "ordinal DESC");
+
+      const dropped = yield* sql<{ name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'index' AND name IN (
+        'orchestration_v2_projection_turn_items_thread_ordinal_idx',
+        'orchestration_v2_projection_turn_items_run_ordinal_idx',
+        'orchestration_v2_projection_turn_items_thread_run_idx',
+        'orchestration_v2_projection_turn_items_active_run_idx',
+        'orchestration_v2_projection_turn_items_recovery_idx'
+      )
+    `;
+      assert.deepStrictEqual(dropped, []);
+
+      const triggers = yield* sql<{ name: string; sql: string }>`
+      SELECT name, sql FROM sqlite_master
+      WHERE type = 'trigger' AND name IN (
+        'orchestration_v2_thread_item_counts_run_insert',
+        'orchestration_v2_thread_item_counts_run_delete'
+      )
+      ORDER BY name
+    `;
+      assert.strictEqual(triggers.length, 2);
+      for (const trigger of triggers) {
+        assert.include(trigger.sql, "inline_work_output >= 0");
+      }
+
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 it.effect("registers every migration file", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
