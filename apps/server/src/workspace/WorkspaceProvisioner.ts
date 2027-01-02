@@ -28,6 +28,7 @@ import {
   WorkspaceRevisionId,
   WorkspaceRootBinding,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  trimAsciiWhitespace,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
@@ -897,16 +898,20 @@ export const layer = Layer.effect(
                     }
                   }
                   const identity = yield* resolver.inspect(item.path);
-                  const branch = (yield* git.execute({
-                    operation: "WorkspaceProvisioner.verify",
-                    cwd: item.path,
-                    args: ["symbolic-ref", "--short", "HEAD"],
-                  })).stdout.trim();
-                  const head = (yield* git.execute({
-                    operation: "WorkspaceProvisioner.verify",
-                    cwd: item.path,
-                    args: ["rev-parse", "HEAD"],
-                  })).stdout.trim();
+                  const branch = trimAsciiWhitespace(
+                    (yield* git.execute({
+                      operation: "WorkspaceProvisioner.verify",
+                      cwd: item.path,
+                      args: ["symbolic-ref", "--short", "HEAD"],
+                    })).stdout,
+                  );
+                  const head = trimAsciiWhitespace(
+                    (yield* git.execute({
+                      operation: "WorkspaceProvisioner.verify",
+                      cwd: item.path,
+                      args: ["rev-parse", "HEAD"],
+                    })).stdout,
+                  );
                   if (
                     identity.commonDir !== item.source.identity.commonDir ||
                     branch !== item.branch ||

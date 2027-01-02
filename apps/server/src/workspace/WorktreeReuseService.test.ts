@@ -2053,6 +2053,113 @@ describe("WorktreeReuseService", () => {
           });
           assert.equal(hookBackRef.exitCode, 1);
 
+          // Revision expressions like `@{-1}` must be rejected before journaling.
+          assert.isNull(
+            yield* reuse.tryAcquire({
+              targetThreadId: ThreadId.make("thread-rev-expr"),
+              projectId: confirmProjectId,
+              repositoryCwd: confirmRepo,
+              targetBaseRef: "main",
+              newBranch: "@{-1}",
+              targetPath: null,
+              origin: "bot-launch",
+            }),
+          );
+
+          // Legacy allocation must skip deterministic paths still referenced by another thread
+          // even when missing on disk, so resuming the original thread cannot alias the new task.
+          const aliasBranch = "t3/alias-target";
+          const aliasHash = Hex.encode(
+            yield* digester.digest(
+              Digest.sha256,
+              new TextEncoder().encode(`reuse\0${confirmIdentity.commonDir}\0${aliasBranch}`),
+            ),
+          );
+          const reservedAliasPath = path.join(
+            canonicalWorktreesDir,
+            "confirm-guard-repo",
+            `t3-alias-target-${aliasHash.slice(0, 16)}`,
+          );
+          yield* insertThreadProjection({
+            threadId: ThreadId.make("thread-alias-owner"),
+            projectId: confirmProjectId,
+            worktreePath: reservedAliasPath,
+            branch: aliasBranch,
+          });
+          const acquiredAlias = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-alias-new"),
+            projectId: confirmProjectId,
+            repositoryCwd: confirmRepo,
+            targetBaseRef: "main",
+            newBranch: aliasBranch,
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredAlias);
+          assert.notEqual(acquiredAlias!.worktreePath, reservedAliasPath);
+          assert.equal(acquiredAlias!.worktreePath, `${reservedAliasPath}-2`);
+          assert.isTrue(yield* reuse.confirmTransfer(acquiredAlias!.transferId));
+
+          // Crash recovery in `creating_branch` stage cleans up a branch created with the
+          // transfer's reflog ownership marker and restores the source checkout.
+          const cbTargetWt = path.join(harness.worktreesDir, "confirm-guard-repo", "moved-cb");
+          yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["worktree", "add", "-b", "t3/cb-old", cbTargetWt, confirmBase],
+          });
+          const canonicalCbTarget = yield* fs.realPath(cbTargetWt);
+          const canonicalCbSource = path.join(path.dirname(canonicalCbTarget), "cand-cb");
+          const cbTargetIdentity = yield* resolver.inspect(canonicalCbTarget);
+          const cbTxId = "tx-creating-branch-crash";
+          yield* git.execute({
+            operation: "test",
+            cwd: cbTargetIdentity.commonDir,
+            args: [
+              "--git-dir",
+              cbTargetIdentity.commonDir,
+              "update-ref",
+              "--no-deref",
+              "--create-reflog",
+              "-m",
+              `t3-worktree-reuse:${cbTxId}`,
+              "refs/heads/t3/cb-new",
+              confirmBase,
+              "",
+            ],
+          });
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              ${cbTxId}, 'thread-cb-old', 'thread-cb-new', ${canonicalCbSource}, ${canonicalCbTarget},
+              't3/cb-old', ${confirmBase}, 't3/cb-new', ${confirmBase},
+              ${cbTargetIdentity.commonDir}, ${cbTargetIdentity.gitDir},
+              ${JSON.stringify(cbTargetIdentity.commonDirIdentity)},
+              ${JSON.stringify(cbTargetIdentity.gitDirIdentity)},
+              NULL, NULL, 'creating_branch', '2026-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          assert.isTrue(yield* fs.exists(canonicalCbSource));
+          assert.isFalse(yield* fs.exists(canonicalCbTarget));
+          const cbRef = yield* git.execute({
+            operation: "test",
+            cwd: confirmRepo,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/cb-new"],
+            allowNonZeroExit: true,
+          });
+          assert.equal(cbRef.exitCode, 1);
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${cbTxId}`)
+              .length,
+            0,
+          );
+
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
           yield* git.execute({

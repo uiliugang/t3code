@@ -411,8 +411,118 @@ const make = Effect.gen(function* () {
     return (yield* statPathPresence(destPath)) === "missing";
   });
 
+  const overlapsAnyPath = (target: string, paths: ReadonlySet<string>) => {
+    for (const entry of paths) {
+      if (contains(target, entry) || contains(entry, target)) return true;
+    }
+    return false;
+  };
+
+  const loadReservedDestinationPaths = Effect.fnUntraced(function* (
+    canonicalCached: (target: string) => Effect.Effect<string>,
+    excludeTargetThreadId?: ThreadId,
+  ): Effect.fn.Return<ReadonlySet<string> | null> {
+    const rawPathsOpt = yield* sql<{ readonly ref_path: string }>`
+      SELECT DISTINCT ref_path FROM (
+        SELECT json_extract(payload_json, '$.worktreePath') AS ref_path
+        FROM orchestration_v2_projection_threads
+        WHERE (${excludeTargetThreadId ?? null} IS NULL OR thread_id != ${excludeTargetThreadId ?? ""})
+          AND json_valid(payload_json) = 1
+          AND json_type(payload_json, '$.worktreePath') = 'text'
+        UNION
+        SELECT json_extract(payload_json, '$.projectWorkspaceRoot') AS ref_path
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND json_valid(payload_json) = 1
+          AND json_type(payload_json, '$.projectWorkspaceRoot') = 'text'
+        UNION
+        SELECT json_extract(r.value, '$.checkoutRoot') AS ref_path
+        FROM orchestration_v2_projection_threads t,
+          json_each(t.payload_json, '$.workspace.resources') r
+        WHERE (${excludeTargetThreadId ?? null} IS NULL OR t.thread_id != ${excludeTargetThreadId ?? ""})
+          AND json_valid(t.payload_json) = 1
+          AND json_type(t.payload_json, '$.workspace.resources') = 'array'
+          AND json_type(r.value, '$.checkoutRoot') = 'text'
+        UNION
+        SELECT json_extract(s.payload_json, '$.cwd') AS ref_path
+        FROM orchestration_v2_projection_checkpoint_scopes s
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
+        WHERE t.deleted_at IS NULL
+          AND (${excludeTargetThreadId ?? null} IS NULL OR t.thread_id != ${excludeTargetThreadId ?? ""})
+          AND json_valid(s.payload_json) = 1
+          AND json_type(s.payload_json, '$.cwd') = 'text'
+        UNION
+        SELECT json_extract(r.value, '$.checkoutRoot') AS ref_path
+        FROM orchestration_v2_projection_checkpoint_scopes s
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id,
+          json_each(s.payload_json, '$.workspace.resources') r
+        WHERE t.deleted_at IS NULL
+          AND (${excludeTargetThreadId ?? null} IS NULL OR t.thread_id != ${excludeTargetThreadId ?? ""})
+          AND json_valid(s.payload_json) = 1
+          AND json_type(s.payload_json, '$.workspace.resources') = 'array'
+          AND json_type(r.value, '$.checkoutRoot') = 'text'
+        UNION
+        SELECT json_extract(r.value, '$.checkoutRoot') AS ref_path
+        FROM managed_worktree_snapshots m,
+          json_each(m.payload_json, '$.resources') r
+        WHERE json_valid(m.payload_json) = 1
+          AND json_type(m.payload_json, '$.resources') = 'array'
+          AND json_type(r.value, '$.checkoutRoot') = 'text'
+        UNION
+        SELECT json_extract(workspace_strategy_json, '$.worktreePath') AS ref_path
+        FROM scheduled_tasks
+        WHERE workspace_strategy_json IS NOT NULL
+          AND json_valid(workspace_strategy_json) = 1
+          AND json_extract(workspace_strategy_json, '$.type') = 'existing_worktree'
+          AND json_type(workspace_strategy_json, '$.worktreePath') = 'text'
+        UNION
+        SELECT root AS ref_path FROM task_folders
+        UNION
+        SELECT real_root AS ref_path FROM task_folders
+        UNION
+        SELECT project_path AS ref_path FROM task_folders
+        UNION
+        SELECT json_extract(r.value, '$.path') AS ref_path
+        FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
+        WHERE (${excludeTargetThreadId ?? null} IS NULL OR p.thread_id != ${excludeTargetThreadId ?? ""})
+          AND json_valid(p.payload_json) = 1
+          AND json_type(r.value, '$.path') = 'text'
+        UNION
+        SELECT json_extract(r.value, '$.carryCheckoutRoot') AS ref_path
+        FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
+        WHERE (${excludeTargetThreadId ?? null} IS NULL OR p.thread_id != ${excludeTargetThreadId ?? ""})
+          AND json_valid(p.payload_json) = 1
+          AND json_type(r.value, '$.carryCheckoutRoot') = 'text'
+        UNION
+        SELECT source_path AS ref_path FROM worktree_reuse_transfers
+        UNION
+        SELECT target_path AS ref_path FROM worktree_reuse_transfers
+        UNION
+        SELECT workspace_root AS ref_path FROM projection_projects WHERE deleted_at IS NULL
+        UNION
+        SELECT json_extract(r.value, '$.sourcePath') AS ref_path
+        FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
+        WHERE p.deleted_at IS NULL AND p.workspace_config_json IS NOT NULL
+      )
+      WHERE ref_path IS NOT NULL AND ref_path != ''
+    `.pipe(NodeSqliteClient.readOnly, Effect.option);
+    if (Option.isNone(rawPathsOpt)) return null;
+    const resolved = yield* Effect.forEach(
+      rawPathsOpt.value,
+      (row) => canonicalCached(row.ref_path),
+      { concurrency: 16 },
+    );
+    return new Set(resolved);
+  });
+
   const allocateLegacyTargetPath = Effect.fn("WorktreeReuseService.allocateLegacyTargetPath")(
-    function* (repositoryCwd: string, commonDir: string, branch: string, worktreesSetting: string) {
+    function* (
+      repositoryCwd: string,
+      commonDir: string,
+      branch: string,
+      worktreesSetting: string,
+      reservedPaths: ReadonlySet<string>,
+    ) {
       const rawParentDir = resolveWorktreesDirectory(
         worktreesSetting,
         config.worktreesDir,
@@ -435,14 +545,20 @@ const make = Effect.gen(function* () {
       }
       const basePath = path.join(canonicalRepoContainer, `${prefix}-${hash.slice(0, 16)}`);
       let candidate = basePath;
+      let canonicalCandidate = yield* canonical(candidate);
       for (let suffix = 2; suffix < 10_000; suffix++) {
         const presence = yield* statPathPresence(candidate);
         if (presence === "unknown") return null;
-        if (presence === "missing") break;
+        if (presence === "missing" && !overlapsAnyPath(canonicalCandidate, reservedPaths)) break;
         candidate = `${basePath}-${suffix}`;
+        canonicalCandidate = yield* canonical(candidate);
       }
-      if ((yield* statPathPresence(candidate)) !== "missing") return null;
-      const canonicalCandidate = yield* canonical(candidate);
+      if (
+        (yield* statPathPresence(candidate)) !== "missing" ||
+        overlapsAnyPath(canonicalCandidate, reservedPaths)
+      ) {
+        return null;
+      }
       if (!contains(parentDir, canonicalCandidate) || canonicalCandidate === parentDir) {
         return null;
       }
@@ -806,7 +922,7 @@ const make = Effect.gen(function* () {
                     if (!todo.ok) return true;
                     if (todo.value !== null) {
                       for (const line of todo.value.split(/\r?\n/)) {
-                        const match = /^\s*(?:update-ref|u)\s+(\S+)/.exec(line);
+                        const match = /^[ \t]*(?:update-ref|u)[ \t]+([^ \t\r\n]+)/.exec(line);
                         if (match && (match[1] === fullRef || match[1] === branch)) {
                           return true;
                         }
@@ -1127,6 +1243,56 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const transferBranchReflogMarker = (transferId: string) => `t3-worktree-reuse:${transferId}`;
+
+  // Verifies whether a `creating_branch` transfer actually created `row.target_branch` via its
+  // atomic `--create-reflog` ownership marker, failing closed on unreadable ref/reflog state.
+  const resolveCreatingBranchCleanup = Effect.fnUntraced(function* (
+    row: TransferRow,
+  ): Effect.fn.Return<
+    { readonly ok: true; readonly needsCleanup: boolean } | { readonly ok: false }
+  > {
+    const fullRef = `refs/heads/${row.target_branch}`;
+    const refState = yield* git
+      .execute({
+        operation: "WorktreeReuseService.checkCreatingBranchRef",
+        cwd: row.expected_common_dir,
+        args: ["--git-dir", row.expected_common_dir, "show-ref", "--verify", "--quiet", fullRef],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(refState)) return { ok: false };
+    if (refState.value.exitCode === 1) return { ok: true, needsCleanup: false };
+    if (refState.value.exitCode !== 0) return { ok: false };
+
+    const reflogState = yield* git
+      .execute({
+        operation: "WorktreeReuseService.checkCreatingBranchReflog",
+        cwd: row.expected_common_dir,
+        args: [
+          "--git-dir",
+          row.expected_common_dir,
+          "reflog",
+          "show",
+          "-n",
+          "1",
+          "--format=%gs",
+          fullRef,
+        ],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(reflogState) || reflogState.value.exitCode !== 0) return { ok: false };
+    return {
+      ok: true,
+      needsCleanup:
+        trimAsciiWhitespace(reflogState.value.stdout) ===
+        transferBranchReflogMarker(row.transfer_id),
+    };
+  });
+
   const reconcileTransferUnderLocks = Effect.fn("WorktreeReuseService.reconcileTransferUnderLocks")(
     function* (
       initialRow: TransferRow,
@@ -1209,12 +1375,24 @@ const make = Effect.gen(function* () {
         }
         // If rollback was interrupted after moving back (or switching branches), ensure the
         // transfer-owned target branch and metadata are cleaned before clearing the journal.
-        if (
+        let preMoveNeedsBranchCleanup =
           row.target_branch !== row.source_branch &&
           (row.stage === "rolling_back" ||
             row.stage === "checked_out" ||
-            row.stage === "cleaning_metadata")
-        ) {
+            row.stage === "cleaning_metadata");
+        if (row.target_branch !== row.source_branch && row.stage === "creating_branch") {
+          const creatingCheck = yield* resolveCreatingBranchCleanup(row);
+          if (!creatingCheck.ok) {
+            yield* Effect.logWarning("worktree_reuse_recovered", {
+              transferId: row.transfer_id,
+              action: "retained_ambiguous_creating_branch_transfer",
+              sourcePath,
+            });
+            return;
+          }
+          preMoveNeedsBranchCleanup = creatingCheck.needsCleanup;
+        }
+        if (preMoveNeedsBranchCleanup) {
           const branchCleaned = yield* deleteBranchIfAtCommit({
             transferId: row.transfer_id,
             stage: row.stage,
@@ -1334,10 +1512,24 @@ const make = Effect.gen(function* () {
         (currentStage === "rolling_back" ||
           currentStage === "checked_out" ||
           currentStage === "cleaning_metadata");
+      if (row.target_branch !== row.source_branch && currentStage === "creating_branch") {
+        const creatingCheck = yield* resolveCreatingBranchCleanup(row);
+        if (!creatingCheck.ok) {
+          yield* Effect.logWarning("worktree_reuse_recovered", {
+            transferId: row.transfer_id,
+            action: "retained_ambiguous_creating_branch_transfer",
+            sourcePath,
+            targetPath,
+          });
+          return;
+        }
+        needsTargetBranchCleanup = creatingCheck.needsCleanup;
+      }
       const isDetachedAtTargetCommit =
         head.branch === null &&
         head.headSha === row.target_base_commit &&
         (currentStage === "moved" ||
+          currentStage === "creating_branch" ||
           currentStage === "checked_out" ||
           currentStage === "rolling_back");
       if (head.branch === row.source_branch && head.headSha === row.source_head_sha) {
@@ -1406,6 +1598,7 @@ const make = Effect.gen(function* () {
                   "--no-overwrite-ignore",
                   "--quiet",
                   row.source_branch,
+                  "--",
                 ],
               })
               .pipe(
@@ -1991,6 +2184,7 @@ const make = Effect.gen(function* () {
     const {
       sourceThreadId,
       sourcePath,
+      targetThreadId,
       targetPath,
       targetCommonDirIdentity,
       targetBaseCommit,
@@ -2002,8 +2196,21 @@ const make = Effect.gen(function* () {
     if (contains(sourcePath, serverDirectory)) {
       return { ok: false, reason: "busy" };
     }
+    if (contains(sourcePath, targetPath) || contains(targetPath, sourcePath)) {
+      return { ok: false, reason: "lease_conflict" };
+    }
     if (!managedRoots.some((root) => root !== sourcePath && contains(root, sourcePath))) {
       return { ok: false, reason: "unsupported_workspace" };
+    }
+
+    // Verify under locks that `targetPath` does not alias any persisted thread, checkpoint,
+    // snapshot, scheduled task, task folder, other preparation, transfer, or project path.
+    const reservedDestinations = yield* loadReservedDestinationPaths(
+      canonicalCached,
+      targetThreadId,
+    );
+    if (reservedDestinations === null || overlapsAnyPath(targetPath, reservedDestinations)) {
+      return { ok: false, reason: "shared_reference" };
     }
 
     const activeTransfersOpt = yield* sql<{
@@ -2575,9 +2782,26 @@ const make = Effect.gen(function* () {
     generatedBranchName?: GitVcsDriver.CreateWorktreeOptions["generatedBranchName"],
   ) {
     const isAbsent = Effect.fnUntraced(function* (candidate: string) {
-      if (trimAsciiWhitespace(candidate).length === 0 || candidate.startsWith("-")) {
+      if (
+        trimAsciiWhitespace(candidate).length === 0 ||
+        candidate.startsWith("-") ||
+        candidate.includes("@{")
+      ) {
         return false;
       }
+      const validFormat = yield* git
+        .execute({
+          operation: "WorktreeReuseService.checkNewBranchFormat",
+          cwd: repositoryCwd,
+          args: ["check-ref-format", `refs/heads/${candidate}`],
+          allowNonZeroExit: true,
+          routine: true,
+        })
+        .pipe(
+          Effect.map((res) => res.exitCode === 0),
+          Effect.orElseSucceed(() => false),
+        );
+      if (!validFormat) return false;
       const refAbsent = yield* git
         .execute({
           operation: "WorktreeReuseService.checkNewBranchAbsent",
@@ -2598,7 +2822,7 @@ const make = Effect.gen(function* () {
       return (yield* isAbsent(newBranch)) ? newBranch : null;
     }
     const baseName = trimAsciiWhitespace(generatedBranchName.branch);
-    if (baseName.length === 0 || baseName.startsWith("-")) return null;
+    if (baseName.length === 0 || baseName.startsWith("-") || baseName.includes("@{")) return null;
     if (generatedBranchName.exactName) {
       return (yield* isAbsent(baseName)) ? baseName : null;
     }
@@ -2729,7 +2953,11 @@ const make = Effect.gen(function* () {
     if (settings === null || settings.botWorktreeReuse !== true) {
       return null;
     }
-    if (trimAsciiWhitespace(input.newBranch).length === 0 || input.newBranch.startsWith("-")) {
+    if (
+      trimAsciiWhitespace(input.newBranch).length === 0 ||
+      input.newBranch.startsWith("-") ||
+      input.newBranch.includes("@{")
+    ) {
       return null;
     }
 
@@ -2965,6 +3193,14 @@ const make = Effect.gen(function* () {
     let lastSkipReason: WorktreeReuseSkipReason = "no_candidate";
     const seenPaths = new Set<string>();
 
+    const initialReservedDestinations =
+      explicitTargetPath === null
+        ? yield* loadReservedDestinationPaths(canonicalCached, input.targetThreadId)
+        : null;
+    if (explicitTargetPath === null && initialReservedDestinations === null) {
+      return null;
+    }
+
     for (const row of eligibleRows) {
       if (inspectedCount >= MAX_CANDIDATE_INSPECTIONS) break;
       const sourceThreadId = ThreadId.make(row.thread_id);
@@ -2989,6 +3225,7 @@ const make = Effect.gen(function* () {
               targetCommonDir,
               input.newBranch,
               settings.worktreesDirectory,
+              initialReservedDestinations!,
             );
       if (allocatedTarget === null) {
         return null;
@@ -3261,19 +3498,37 @@ const make = Effect.gen(function* () {
                               ) {
                                 return false;
                               }
-                              // Create the target branch without checkout hooks and journal `checked_out`
-                              // before running `git checkout` so a failing post-checkout hook that
-                              // switches back to `source_branch` still cleans up `targetBranch`.
+                              // Journal `creating_branch` intent BEFORE creating the ref, then create
+                              // the branch atomically with `--create-reflog` ownership evidence so a
+                              // crash between ref creation and `checked_out` still cleans it up.
+                              const markedCreatingBranch = yield* sql<{
+                                readonly transfer_id: string;
+                              }>`
+                                UPDATE worktree_reuse_transfers
+                                SET stage = 'creating_branch'
+                                WHERE transfer_id = ${transferId} AND stage = 'moved'
+                                RETURNING transfer_id
+                              `.pipe(
+                                Effect.map((rows) => rows.length === 1),
+                                Effect.orElseSucceed(() => false),
+                              );
+                              if (!markedCreatingBranch) return false;
+
                               const createdBranch = yield* git
                                 .execute({
                                   operation: "WorktreeReuseService.createTargetBranch",
-                                  cwd: allocatedTargetPath,
+                                  cwd: targetCommonDir,
                                   args: [
-                                    "branch",
-                                    "--no-track",
-                                    "--",
-                                    targetBranch,
+                                    "--git-dir",
+                                    targetCommonDir,
+                                    "update-ref",
+                                    "--no-deref",
+                                    "--create-reflog",
+                                    "-m",
+                                    transferBranchReflogMarker(transferId),
+                                    `refs/heads/${targetBranch}`,
                                     targetBaseCommit,
+                                    "",
                                   ],
                                   env: { LANGUAGE: "C" },
                                 })
@@ -3284,32 +3539,15 @@ const make = Effect.gen(function* () {
                               if (!createdBranch) return false;
 
                               const markedCheckedOut = yield* sql<{ readonly transfer_id: string }>`
-                              UPDATE worktree_reuse_transfers
-                              SET stage = 'checked_out'
-                              WHERE transfer_id = ${transferId} AND stage = 'moved'
-                              RETURNING transfer_id
-                            `.pipe(
+                                UPDATE worktree_reuse_transfers
+                                SET stage = 'checked_out'
+                                WHERE transfer_id = ${transferId} AND stage = 'creating_branch'
+                                RETURNING transfer_id
+                              `.pipe(
                                 Effect.map((rows) => rows.length === 1),
                                 Effect.orElseSucceed(() => false),
                               );
-                              if (!markedCheckedOut) {
-                                yield* git
-                                  .execute({
-                                    operation: "WorktreeReuseService.deleteUnjournaledBranch",
-                                    cwd: targetCommonDir,
-                                    args: [
-                                      "--git-dir",
-                                      targetCommonDir,
-                                      "update-ref",
-                                      "--no-deref",
-                                      "-d",
-                                      `refs/heads/${targetBranch}`,
-                                      targetBaseCommit,
-                                    ],
-                                  })
-                                  .pipe(Effect.ignore);
-                                return false;
-                              }
+                              if (!markedCheckedOut) return false;
 
                               yield* writeNewBranchMetadata({
                                 repositoryCwd: input.repositoryCwd,
@@ -3329,6 +3567,7 @@ const make = Effect.gen(function* () {
                                       "--no-overwrite-ignore",
                                       "--quiet",
                                       targetBranch,
+                                      "--",
                                     ],
                                     env: { LANGUAGE: "C" },
                                   })
