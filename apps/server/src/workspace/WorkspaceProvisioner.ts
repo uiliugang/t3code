@@ -764,20 +764,22 @@ export const layer = Layer.effect(
               for (let index = 0; index < state.resources.length; index++) {
                 let item = state.resources[index]!;
                 yield* resolver.verify(item.source.identity);
+                // Reconcile or reject any unresolved worktree-reuse transfer referencing item.path
+                // for managed preparations (including retries where `item.resource` was persisted
+                // before confirmation completed).
+                if (
+                  state.mode === "isolated" &&
+                  Option.isSome(worktreeReuse) &&
+                  !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(item.path))
+                ) {
+                  return yield* new WorkspacePreparationError({
+                    threadId: input.threadId,
+                    detail: `Cannot recover the prepared checkout at ${item.path}; an unresolved worktree reuse transfer still references this path.`,
+                  });
+                }
                 if (item.resource === undefined) {
                   let createdThisPass = false;
                   yield* fs.makeDirectory(path.dirname(item.path), { recursive: true });
-                  // Reconcile or reject any unresolved worktree-reuse transfer referencing item.path
-                  // before adopting an existing checkout directory on retry.
-                  if (
-                    Option.isSome(worktreeReuse) &&
-                    !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(item.path))
-                  ) {
-                    return yield* new WorkspacePreparationError({
-                      threadId: input.threadId,
-                      detail: `Cannot recover the prepared checkout at ${item.path}; an unresolved worktree reuse transfer still references this path.`,
-                    });
-                  }
                   if (!(yield* fs.exists(item.path))) {
                     if (
                       rows[0] &&

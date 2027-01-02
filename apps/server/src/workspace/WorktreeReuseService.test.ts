@@ -1738,14 +1738,22 @@ describe("WorktreeReuseService", () => {
           assert.isFalse(yield* fs.exists(escapedOutside));
           assert.isTrue(acquiredConfirm!.worktreePath.startsWith(canonicalWorktreesDir));
           assert.notEqual(acquiredConfirm!.worktreePath, danglingTarget);
-          // Detaching HEAD before confirmation must be rejected without deleting markers or clearing journal.
+          // Detaching HEAD before confirmation must be rejected without deleting markers or clearing journal,
+          // including on crash recovery even when the target thread binding was already persisted.
           const replacedConfirmPath = acquiredConfirm!.worktreePath;
+          yield* insertThreadProjection({
+            threadId: ThreadId.make("thread-confirm-new"),
+            projectId: confirmProjectId,
+            worktreePath: replacedConfirmPath,
+            branch: targetBranchName,
+          });
           yield* git.execute({
             operation: "test",
             cwd: replacedConfirmPath,
             args: ["checkout", "--detach", "HEAD"],
           });
           assert.isFalse(yield* reuse.confirmTransfer(acquiredConfirm!.transferId));
+          yield* reuse.recoverInterruptedTransfers();
           assert.isTrue(yield* fs.exists(path.join(replacedConfirmPath, ".t3", "setup-done")));
           assert.equal(
             (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${acquiredConfirm!.transferId}`)

@@ -1222,20 +1222,16 @@ const make = Effect.gen(function* () {
       if (options.allowBoundCheck) {
         const boundState = yield* isTargetDurablyBound(row.target_thread_id, targetPath);
         if (boundState === "bound") {
-          const pendingCleanup = pendingSetupMarkerCleanups.get(row.transfer_id);
-          pendingSetupMarkerCleanups.delete(row.transfer_id);
-          if (pendingCleanup !== undefined) {
-            yield* removeUntrackedSetupMarkers(pendingCleanup.targetPath, pendingCleanup.markers);
-          } else {
-            const untrackedMarkers = yield* listUntrackedSetupMarkers(targetPath);
-            yield* removeUntrackedSetupMarkers(targetPath, untrackedMarkers);
-          }
-          yield* deleteRow;
-          yield* Effect.logInfo("worktree_reuse_recovered", {
-            transferId: row.transfer_id,
-            action: "cleared_completed_transfer",
-            targetPath,
+          const confirmed = yield* confirmTransferUnderLocks(row, {
+            fallbackDiscoverMarkers: true,
           });
+          if (confirmed) {
+            yield* Effect.logInfo("worktree_reuse_recovered", {
+              transferId: row.transfer_id,
+              action: "cleared_completed_transfer",
+              targetPath,
+            });
+          }
           return;
         }
         if (boundState === "unknown") {
@@ -1339,23 +1335,33 @@ const make = Effect.gen(function* () {
         currentStage = "rolling_back";
         const restoredBranch = yield* withWorkspaceLease(
           row.expected_common_dir,
-          git
-            .execute({
-              operation: "WorktreeReuseService.recoverRestoreSourceBranch",
-              cwd: targetPath,
-              args: [
-                "-c",
-                "core.hooksPath=/dev/null",
-                "checkout",
-                "--no-overwrite-ignore",
-                "--quiet",
-                row.source_branch,
-              ],
-            })
-            .pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
-            ),
+          Effect.gen(function* () {
+            if (!(yield* matchesTransferIdentity(targetPath, row))) return false;
+            const currentHead = yield* readHeadState(targetPath);
+            const expectedPreRestore =
+              currentHead !== null &&
+              ((currentHead.branch === row.target_branch &&
+                currentHead.headSha === row.target_base_commit) ||
+                (currentHead.branch === null && currentHead.headSha === row.target_base_commit));
+            if (!expectedPreRestore || !(yield* isWorkingTreeClean(targetPath))) return false;
+            return yield* git
+              .execute({
+                operation: "WorktreeReuseService.recoverRestoreSourceBranch",
+                cwd: targetPath,
+                args: [
+                  "-c",
+                  "core.hooksPath=/dev/null",
+                  "checkout",
+                  "--no-overwrite-ignore",
+                  "--quiet",
+                  row.source_branch,
+                ],
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+          }),
         );
         const verifiedAfterCheckout = yield* readHeadBranchAndSha(targetPath);
         if (
@@ -1422,6 +1428,18 @@ const make = Effect.gen(function* () {
         row.expected_common_dir,
         Effect.gen(function* () {
           if (!(yield* verifyMoveDestinationReady(sourcePath, managedRoots))) {
+            return false;
+          }
+          if (!(yield* matchesTransferIdentity(targetPath, row))) {
+            return false;
+          }
+          const preMoveHead = yield* readHeadBranchAndSha(targetPath);
+          if (
+            preMoveHead === null ||
+            preMoveHead.branch !== row.source_branch ||
+            preMoveHead.headSha !== row.source_head_sha ||
+            !(yield* isWorkingTreeClean(targetPath))
+          ) {
             return false;
           }
           return yield* git
@@ -1521,6 +1539,57 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const confirmTransferUnderLocks = Effect.fnUntraced(function* (
+    row: TransferRow,
+    options?: { readonly fallbackDiscoverMarkers?: boolean },
+  ) {
+    const stillPresent = yield* sql<{ readonly transfer_id: string }>`
+      SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${row.transfer_id} LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((found) => found.length === 1),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!stillPresent) {
+      pendingSetupMarkerCleanups.delete(row.transfer_id);
+      return false;
+    }
+    const verifiedHead = yield* readHeadBranchAndSha(row.target_path);
+    if (
+      !(yield* matchesTransferIdentity(row.target_path, row)) ||
+      verifiedHead === null ||
+      verifiedHead.branch !== row.target_branch ||
+      verifiedHead.headSha !== row.target_base_commit
+    ) {
+      pendingSetupMarkerCleanups.delete(row.transfer_id);
+      yield* Effect.logWarning("worktree_reuse_recovered", {
+        transferId: row.transfer_id,
+        action: "retained_mismatched_confirm_identity",
+        sourcePath: row.source_path,
+        targetPath: row.target_path,
+      });
+      return false;
+    }
+    const deleted = yield* sql<{ readonly transfer_id: string }>`
+      DELETE FROM worktree_reuse_transfers
+      WHERE transfer_id = ${row.transfer_id}
+      RETURNING transfer_id
+    `.pipe(
+      Effect.map((rows) => rows.length === 1),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!deleted) return false;
+    const pendingCleanup = pendingSetupMarkerCleanups.get(row.transfer_id);
+    if (pendingCleanup !== undefined) {
+      pendingSetupMarkerCleanups.delete(row.transfer_id);
+      yield* removeUntrackedSetupMarkers(pendingCleanup.targetPath, pendingCleanup.markers);
+    } else if (options?.fallbackDiscoverMarkers) {
+      const untrackedMarkers = yield* listUntrackedSetupMarkers(row.target_path);
+      yield* removeUntrackedSetupMarkers(row.target_path, untrackedMarkers);
+    }
+    return true;
+  });
+
   const confirmTransfer: WorktreeReuseService["Service"]["confirmTransfer"] = Effect.fn(
     "WorktreeReuseService.confirmTransfer",
   )(function* (transferId) {
@@ -1553,56 +1622,7 @@ const make = Effect.gen(function* () {
           row.source_path,
           withWorkspaceLeases(
             checkoutLeaseKeys,
-            withWorkspaceLeases(
-              leasePaths,
-              Effect.gen(function* () {
-                const stillPresent = yield* sql<{ readonly transfer_id: string }>`
-                  SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = ${transferId} LIMIT 1
-                `.pipe(
-                  NodeSqliteClient.readOnly,
-                  Effect.map((found) => found.length === 1),
-                  Effect.orElseSucceed(() => false),
-                );
-                if (!stillPresent) {
-                  pendingSetupMarkerCleanups.delete(transferId);
-                  return false;
-                }
-                const verifiedHead = yield* readHeadBranchAndSha(row.target_path);
-                if (
-                  !(yield* matchesTransferIdentity(row.target_path, row)) ||
-                  verifiedHead === null ||
-                  verifiedHead.branch !== row.target_branch ||
-                  verifiedHead.headSha !== row.target_base_commit
-                ) {
-                  pendingSetupMarkerCleanups.delete(transferId);
-                  yield* Effect.logWarning("worktree_reuse_recovered", {
-                    transferId,
-                    action: "retained_mismatched_confirm_identity",
-                    sourcePath: row.source_path,
-                    targetPath: row.target_path,
-                  });
-                  return false;
-                }
-                const deleted = yield* sql<{ readonly transfer_id: string }>`
-                  DELETE FROM worktree_reuse_transfers
-                  WHERE transfer_id = ${transferId}
-                  RETURNING transfer_id
-                `.pipe(
-                  Effect.map((rows) => rows.length === 1),
-                  Effect.orElseSucceed(() => false),
-                );
-                if (!deleted) return false;
-                const pendingCleanup = pendingSetupMarkerCleanups.get(transferId);
-                if (pendingCleanup !== undefined) {
-                  pendingSetupMarkerCleanups.delete(transferId);
-                  yield* removeUntrackedSetupMarkers(
-                    pendingCleanup.targetPath,
-                    pendingCleanup.markers,
-                  );
-                }
-                return true;
-              }),
-            ),
+            withWorkspaceLeases(leasePaths, confirmTransferUnderLocks(row)),
           ),
         );
       }).pipe(Effect.orElseSucceed(() => false)),
@@ -3023,6 +3043,17 @@ const make = Effect.gen(function* () {
                             ) {
                               return false;
                             }
+                            if (!(yield* matchesTransferIdentity(sourcePath, transferRow))) {
+                              return false;
+                            }
+                            const preMoveHead = yield* readHeadBranchAndSha(sourcePath);
+                            if (
+                              preMoveHead === null ||
+                              preMoveHead.branch !== transferRow.source_branch ||
+                              preMoveHead.headSha !== transferRow.source_head_sha
+                            ) {
+                              return false;
+                            }
                             return yield* git
                               .execute({
                                 operation: "WorktreeReuseService.moveWorktree",
@@ -3063,6 +3094,20 @@ const make = Effect.gen(function* () {
                         withSharedRepositoryBranchLease(
                           targetCommonDir,
                           Effect.gen(function* () {
+                            if (
+                              !(yield* matchesTransferIdentity(allocatedTargetPath, transferRow))
+                            ) {
+                              return false;
+                            }
+                            const preCheckoutHead =
+                              yield* readHeadBranchAndSha(allocatedTargetPath);
+                            if (
+                              preCheckoutHead === null ||
+                              preCheckoutHead.branch !== transferRow.source_branch ||
+                              preCheckoutHead.headSha !== transferRow.source_head_sha
+                            ) {
+                              return false;
+                            }
                             const checkedOut = yield* restore(
                               git
                                 .execute({
