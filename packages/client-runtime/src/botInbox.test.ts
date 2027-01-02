@@ -77,6 +77,7 @@ describe("bot inbox", () => {
       approval: "Approval",
       user_input: "Question",
       milestone_ready: "Milestone",
+      briefing: "Briefing",
       watchdog_circuit_open: "Auto-retry paused",
       watchdog_confirmation: "Needs confirmation",
       lane_attention: "Supervision",

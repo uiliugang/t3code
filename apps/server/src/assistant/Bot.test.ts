@@ -10706,6 +10706,7 @@ function makeLaneMock(input: {
           updatedAt: NOW_ISO,
         };
       }),
+    reportBriefing: () => Effect.die("reportBriefing is not used by this mock"),
     notifyOverviewChanged: () =>
       Effect.gen(function* () {
         if (input.notifyOverviewChangedRef !== undefined) {
@@ -22140,6 +22141,7 @@ describe("supervision lane MCP permissions", () => {
               };
             }),
           syncLaneModels: () => Effect.void,
+          reportBriefing: () => Effect.die("reportBriefing is not used by this mock"),
           notifyOverviewChanged: () => Effect.void,
         } as never),
       );

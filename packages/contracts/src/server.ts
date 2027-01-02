@@ -1091,6 +1091,7 @@ export const BotRouterInboxItemKind = Schema.Literals([
   "approval",
   "user_input",
   "milestone_ready",
+  "briefing",
   "watchdog_circuit_open",
   "watchdog_confirmation",
   "lane_attention",
@@ -1110,9 +1111,10 @@ export const BOT_ROUTER_INBOX_KIND_PRIORITY: Readonly<Record<BotRouterInboxItemK
   user_input: 4,
   issue_create_confirm: 5,
   delivery_attention: 6,
-  milestone_ready: 7,
-  triage_proposal: 8,
-  mention: 9,
+  briefing: 7,
+  milestone_ready: 8,
+  triage_proposal: 9,
+  mention: 10,
 };
 
 export const BotDeliveryAttentionReason = Schema.Literals([
@@ -1357,6 +1359,7 @@ export const BotRouterOverviewSnapshot = Schema.Struct({
   totalEscalatedEventCount: NonNegativeInt,
   inboxItems: Schema.Array(BotRouterInboxItem),
   lanes: Schema.Array(BotSupervisionLaneSummary),
+  latestRouterMessage: Schema.optional(BotRouterInboxRecentMessage),
   updatedAt: IsoDateTime,
 });
 export type BotRouterOverviewSnapshot = typeof BotRouterOverviewSnapshot.Type;

@@ -670,24 +670,13 @@ describe("BotBriefSheet", () => {
     const header = container.querySelector<HTMLElement>("div.border-b");
     expect(header?.style.paddingTop).toBe("68px");
 
-    // All machines shows items from both ENV_A and ENV_B; selecting Build Box filters down to ENV_B.
+    // All machines groups items by environment without duplicating inline machine tags.
     expect(container.textContent).toContain("Local issue triage");
     expect(container.textContent).toContain("Remote deploy approval");
+    expect(buttonByAria("Brain")).toBeNull();
     act(() => buttonByAria("Build Box, 1 pending")!.click());
     expect(container.textContent).not.toContain("Local issue triage");
     expect(container.textContent).toContain("Remote deploy approval");
-
-    // Brain tab toggles botAutoRemediate on ENV_B.
-    act(() => buttonByAria("Brain")!.click());
-    const autoFixSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="Auto-fix issues before reporting"]',
-    );
-    expect(autoFixSwitch).not.toBeNull();
-    await act(async () => autoFixSwitch!.click());
-    expect(updateSettings).toHaveBeenCalledWith({
-      environmentId: ENV_B,
-      input: { patch: { botAutoRemediate: false } },
-    });
 
     // Attach image and verify thumbnail renders
     await act(async () => buttonByAria("Attach images")!.click());
@@ -749,27 +738,7 @@ describe("BotBriefSheet", () => {
 });
 
 describe("BotBriefHomeScreen", () => {
-  it("renders masthead, global env pill, explicit Chat button, segmented tabs, and docked multiline/image handoff", async () => {
-    const imageA: DraftComposerImageAttachment = {
-      id: "img-a",
-      type: "image",
-      name: "error.png",
-      mimeType: "image/png",
-      sizeBytes: 2048,
-      previewUri: "file:///docs/error.png",
-      fileUri: "file:///docs/error.png",
-    };
-    const imageB: DraftComposerImageAttachment = {
-      id: "img-b",
-      type: "image",
-      name: "trace.png",
-      mimeType: "image/png",
-      sizeBytes: 1024,
-      previewUri: "file:///docs/trace.png",
-      fileUri: "file:///docs/trace.png",
-    };
-    mocks.pickComposerImages.mockResolvedValue({ images: [imageA, imageB], error: null });
-
+  it("renders masthead, global env pill, explicit Chat button, and Supervision in More without a duplicate handoff bar", () => {
     act(() => root.render(<BotBriefHomeScreen />));
 
     expect(container.querySelector('[data-testid="global-env-pill"]')).not.toBeNull();
@@ -780,6 +749,12 @@ describe("BotBriefHomeScreen", () => {
     expect(container.textContent).toContain("Local issue triage");
     expect(container.textContent).toContain("Remote deploy approval");
 
+    // Top-right Chat button is the single entry to Bot chat; no duplicate handoff input or Brain tab.
+    expect(buttonByAria("Attach images")).toBeNull();
+    expect(buttonByAria("Send")).toBeNull();
+    expect(container.querySelector('textarea[aria-label="Quick task handoff"]')).toBeNull();
+    expect(buttonByAria("Brain")).toBeNull();
+
     // Explicit Chat button pushes Bot route for active environment
     act(() => buttonByAria("Chat")!.click());
     expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith(ENV_A);
@@ -788,33 +763,18 @@ describe("BotBriefHomeScreen", () => {
       payload: { name: "Bot", params: { environmentId: ENV_A } },
     });
 
-    // Attach 2 images, remove 1 (deleting persisted file), submit image-only handoff
-    await act(async () => buttonByAria("Attach images")!.click());
-    expect(container.querySelector('img[alt="error.png"]')).not.toBeNull();
-    expect(container.querySelector('img[alt="trace.png"]')).not.toBeNull();
-
-    act(() => buttonByAria("Remove trace.png")!.click());
-    expect(mocks.removePersistedFile).toHaveBeenCalledWith("file:///docs/trace.png");
-    expect(container.querySelector('img[alt="trace.png"]')).toBeNull();
-
+    // Supervision stays reachable from the header More menu.
     mocks.dispatch.mockClear();
-    await act(async () => buttonByAria("Send")!.click());
-    expect(mocks.appendDraft).not.toHaveBeenCalled();
-    expect(mocks.appendAttachments).toHaveBeenCalledWith(`${ENV_A}:${BOT_A}`, [imageA]);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('button[data-menu-action="supervision"]')!.click(),
+    );
     expect(mocks.dispatch).toHaveBeenCalledWith({
       type: "PUSH",
-      payload: { name: "Bot", params: { environmentId: ENV_A } },
+      payload: { name: "BotSupervision", params: { environmentId: ENV_A, botName: "Alpha" } },
     });
-
-    // Brain tab opens Memory sheet
-    act(() => buttonByAria("Brain")!.click());
-    expect(container.textContent).toContain("Watchdog");
-    expect(container.textContent).toContain("WeChat");
-    act(() => buttonByText("Memory & instructions")!.click());
-    expect(container.querySelector('[data-testid="bot-memory-sheet"]')).not.toBeNull();
   });
 
-  it("renders active supervised threads with mixed pending/active summary and quick supervision link", () => {
+  it("renders active supervised threads with mixed pending/active summary without redundant body links", () => {
     mocks.projects = [{ environmentId: ENV_A, id: PROJECT_A, title: "t3code", isScratch: false }];
     mocks.threadShells = [
       {
@@ -843,8 +803,8 @@ describe("BotBriefHomeScreen", () => {
 
     act(() => root.render(<BotBriefHomeScreen />));
     expect(container.textContent).toContain("2 decisions waiting · 1 active");
-
-    act(() => buttonByAria("Active")!.click());
+    expect(buttonByAria("Decisions")).toBeNull();
+    expect(buttonByAria("Active")).toBeNull();
     expect(container.textContent).toContain("Refactor auth flow");
     expect(container.textContent).toContain("t3code");
     expect(container.textContent).toContain("feat/auth");
@@ -855,12 +815,11 @@ describe("BotBriefHomeScreen", () => {
       payload: { name: "Thread", params: { environmentId: ENV_A, threadId: THREAD_A } },
     });
 
-    mocks.dispatch.mockClear();
-    act(() => buttonByAria("Mission & supervision")!.click());
-    expect(mocks.dispatch).toHaveBeenCalledWith({
-      type: "PUSH",
-      payload: { name: "BotSupervision", params: { environmentId: ENV_A, botName: "Alpha" } },
-    });
+    // In single-machine view, redundant body links are omitted because Chat and Supervision live in the header.
+    mocks.excludedEnvironmentIds = new Set([ENV_B]);
+    act(() => root.render(<BotBriefHomeScreen />));
+    expect(buttonByAria("Mission & supervision")).toBeNull();
+    expect(buttonByAria("Open Alpha chat")).toBeNull();
   });
 
   it("filters decisions by global environment filter and offers recovery when all Bot environments are hidden", () => {
