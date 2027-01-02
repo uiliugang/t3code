@@ -19,6 +19,7 @@ import {
   resizeImageAttachmentsFromPreferences,
   saveMobilePreferences,
 } from "../../state/preferences";
+import { setMobileActionableFilterActive } from "../../state/sidebarTriage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
@@ -81,6 +82,19 @@ export function ChatPreferencesSections() {
           }
           disabled={!preferencesReady}
           onValueChange={(value) => void savePreferences({ personalPromptsEnabled: value })}
+        />
+        <SettingsSwitchRow
+          label={gt`Sidebar actionable triage`}
+          subtitle={gt`Keep read completed threads clear and add a Needs my action filter.`}
+          value={
+            AsyncResult.isSuccess(preferencesResult) &&
+            preferencesResult.value.sidebarTriageEnabled === true
+          }
+          disabled={!preferencesReady}
+          onValueChange={(value) => {
+            if (!value) setMobileActionableFilterActive(false);
+            void savePreferences({ sidebarTriageEnabled: value });
+          }}
         />
       </SettingsSection>
       <View className="gap-3">

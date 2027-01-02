@@ -8,14 +8,25 @@ import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useProjects } from "../../state/entities";
 import { filterVisibleEnvironments } from "../../state/global-environment-filter";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads } from "../../state/use-pending-new-tasks";
+import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
+import {
+  toggleMobileActionableFilter,
+  useMobileActionableFilterActive,
+  useMobileSidebarTriageEnabled,
+} from "../../state/sidebarTriage";
+import { isMobileBotThread } from "../bot/bot.logic";
+import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useWorkspaceState } from "../../state/workspace";
 import { useHomeListOptions } from "./home-list-options";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "./home-route-visibility";
 import { homeListFilterEnvironments, type HomeListSelection } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
+  countActionableThreads,
+  createHomeProjectFilterMatcher,
   resolveHomeProjectFilterSelection,
   sortHomeProjectScopes,
 } from "./homeThreadList";
@@ -49,9 +60,14 @@ export function useHomeListScopeOptions(): HomeListSelection {
     () => filterVisibleEnvironments(projects, excludedEnvironmentIds),
     [excludedEnvironmentIds, projects],
   );
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const nonBotThreads = useMemo(
+    () => threads.filter((thread) => !isMobileBotThread(thread, serverConfigs)),
+    [serverConfigs, threads],
+  );
   const visibleThreads = useMemo(
-    () => filterVisibleEnvironments(threads, excludedEnvironmentIds),
-    [excludedEnvironmentIds, threads],
+    () => filterVisibleEnvironments(nonBotThreads, excludedEnvironmentIds),
+    [excludedEnvironmentIds, nonBotThreads],
   );
   const projectScopes = useMemo(
     () =>
@@ -83,16 +99,59 @@ export function useHomeListScopeOptions(): HomeListSelection {
       })),
     [capitalizeProjectNames, gt, projectScopes, visibleProjects, visibleThreads],
   );
+  const resolvedSelection = resolveHomeProjectFilterSelection(
+    projectScopes,
+    visibleProjects,
+    options,
+  );
+  const triageEnabled = useMobileSidebarTriageEnabled();
+  const actionableFilterActive = useMobileActionableFilterActive();
+  const actionableOnly = triageEnabled && actionableFilterActive;
+  const now = useThreadListNow(visibleThreads);
+  const matchesProjectScope = useMemo(
+    () => createHomeProjectFilterMatcher(resolvedSelection.selectedProjectScopes, visibleProjects),
+    [resolvedSelection.selectedProjectScopes, visibleProjects],
+  );
+  const queuedThreadKeys = useQueuedThreadKeys();
+  const actionableCounts = useMemo(
+    () =>
+      triageEnabled
+        ? countActionableThreads({
+            threads: visibleThreads,
+            environmentId: options.selectedEnvironmentId,
+            matchesProjectScope,
+            now,
+            queuedThreadKeys,
+          })
+        : { count: 0, hasPendingAttention: false },
+    [
+      matchesProjectScope,
+      now,
+      options.selectedEnvironmentId,
+      queuedThreadKeys,
+      triageEnabled,
+      visibleThreads,
+    ],
+  );
+
   return {
     environments,
     projects: projectFilterOptions,
     selectedEnvironmentId: options.selectedEnvironmentId,
-    selectedProjectKeys: resolveHomeProjectFilterSelection(
-      projectScopes,
-      visibleProjects,
-      options,
-    ).selectedProjectScopes.map((scope) => scope.key),
+    selectedProjectKeys: resolvedSelection.selectedProjectScopes.map((scope) => scope.key),
     onEnvironmentChange: setSelectedEnvironmentId,
     onProjectsChange: setSelectedProjectKeys,
+    ...(triageEnabled
+      ? {
+          actionableFilter: {
+            active: actionableOnly,
+            count: actionableCounts.count,
+            hasPendingAttention: actionableCounts.hasPendingAttention,
+            onToggle: () => {
+              toggleMobileActionableFilter();
+            },
+          },
+        }
+      : {}),
   };
 }

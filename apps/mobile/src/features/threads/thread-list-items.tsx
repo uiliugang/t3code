@@ -109,7 +109,10 @@ import {
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  resolveThreadListRowEmphasis,
+  shouldRecedeThreadListRow,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -142,6 +145,7 @@ import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
+import { useMobileSidebarTriageEnabled } from "../../state/sidebarTriage";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -1430,6 +1434,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
+  const triageEnabled = useMobileSidebarTriageEnabled();
   const recede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -1437,7 +1442,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     isActive: false,
     isSelected: selected,
   });
-  const fadeCard = shouldFadeThreadRow({ status, selected });
+  const rowEmphasis = triageEnabled
+    ? resolveThreadListRowEmphasis({
+        status,
+        isUnread,
+        isWoke: showsWoke,
+        isActive: false,
+        isSelected: selected,
+      })
+    : null;
+  const fadeCard = triageEnabled ? false : shouldFadeThreadRow({ status, selected });
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -2246,23 +2260,30 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const muteTitle =
-    status === "ready" &&
-    recede &&
-    !multiSelected &&
-    !syncing &&
-    !pendingSync &&
-    !isRegeneratingTitle;
+    rowEmphasis !== null
+      ? rowEmphasis === "receded" &&
+        !multiSelected &&
+        !syncing &&
+        !pendingSync &&
+        !isRegeneratingTitle
+      : status === "ready" &&
+        recede &&
+        !multiSelected &&
+        !syncing &&
+        !pendingSync &&
+        !isRegeneratingTitle;
   const titleColor = selected
     ? selectedThreadRowColors.foregroundClassName
     : muteTitle
       ? rowAppearance.mutedForegroundClassName
       : rowAppearance.foregroundClassName;
+  const isEmphasizedTitle = rowEmphasis !== null ? rowEmphasis === "emphasized" : !recede;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
     titleClassName: cn(
       "text-base",
-      !recede && "font-t3-medium",
+      isEmphasizedTitle && "font-t3-medium",
       titleColor,
       isRegeneratingTitle && "opacity-55",
     ),
@@ -2685,7 +2706,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             <Text
               className={cn(
                 "text-base",
-                inFolder && !recede && "font-t3-medium",
+                inFolder && isEmphasizedTitle && "font-t3-medium",
                 inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
                 (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
               )}

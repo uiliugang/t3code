@@ -68,6 +68,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  ArrowRightIcon,
   BookOpenIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
@@ -80,6 +81,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  InboxIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -140,6 +142,11 @@ import {
 } from "./promptLinks/copyPromptLink";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../privacy/privacyMode";
+import {
+  jumpToNextActionableThread,
+  toggleSidebarActionableFilter,
+  useSidebarActionableFilterActive,
+} from "../sidebarTriageStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
@@ -501,6 +508,8 @@ function OpenCommandPaletteDialog(props: {
   const presetComposer = useComposerHandleContext();
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const privacyModeEnabled = usePrivacyModeEnabled();
+  const sidebarTriageEnabled = useClientSettings((settings) => settings.sidebarTriageEnabled);
+  const sidebarActionableFilterActive = useSidebarActionableFilterActive();
   const sidebarGroupBy = useClientSettings((settings) => settings.sidebarGroupBy);
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
@@ -1765,6 +1774,46 @@ function OpenCommandPaletteDialog(props: {
       setPrivacyModeEnabled(!privacyModeEnabled);
     },
   });
+
+  if (sidebarTriageEnabled) {
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-actionable-filter",
+      searchTerms: [
+        "needs my action",
+        "actionable",
+        "triage",
+        "filter",
+        "sidebar",
+        "ready",
+        "待我处理",
+        "筛选",
+      ],
+      title: sidebarActionableFilterActive
+        ? gt`Show all sidebar threads`
+        : gt`Filter sidebar to needs my action`,
+      description: sidebarActionableFilterActive
+        ? gt`Clear the Needs my action filter`
+        : gt`Hide working and waiting threads while keeping groups`,
+      shortcutCommand: "sidebar.toggleActionableFilter",
+      icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        toggleSidebarActionableFilter();
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:next-actionable-thread",
+      searchTerms: ["next actionable", "needs my action", "triage", "jump", "下一条", "待处理"],
+      title: gt`Jump to next actionable thread`,
+      description: gt`Open the next thread waiting for your decision or response`,
+      shortcutCommand: "thread.nextActionable",
+      icon: <ArrowRightIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        jumpToNextActionableThread();
+      },
+    });
+  }
 
   if (
     presetsEnabled &&

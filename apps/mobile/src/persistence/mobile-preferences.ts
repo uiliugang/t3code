@@ -209,6 +209,7 @@ export interface Preferences {
   /** Whether the user has ever accepted a predicted composer message via double-tap. */
   readonly predictionDoubleTapAccepted?: boolean;
   readonly personalPromptsEnabled?: boolean;
+  readonly sidebarTriageEnabled?: boolean;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
@@ -357,6 +358,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     showPredictedMessages?: boolean;
     predictionDoubleTapAccepted?: boolean;
     personalPromptsEnabled?: boolean;
+    sidebarTriageEnabled?: boolean;
     streamingHapticsEnabled?: boolean;
     resizeImageAttachments?: boolean;
     language?: string;
@@ -564,6 +566,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.personalPromptsEnabled === "boolean") {
     preferences.personalPromptsEnabled = parsed.personalPromptsEnabled;
+  }
+  if (typeof parsed.sidebarTriageEnabled === "boolean") {
+    preferences.sidebarTriageEnabled = parsed.sidebarTriageEnabled;
   }
   if (typeof parsed.predictionDoubleTapAccepted === "boolean") {
     preferences.predictionDoubleTapAccepted = parsed.predictionDoubleTapAccepted;
