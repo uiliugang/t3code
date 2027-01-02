@@ -1131,6 +1131,110 @@ describe("WorktreeReuseService", () => {
               .length,
             1,
           );
+
+          // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["branch", "t3/recreated-branch", firstCommit],
+          });
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-recreated', ${oldThreadId}, 'new', ${canonicalOld}, ${missingTarget},
+              't3/rec-old', ${firstCommit}, 't3/recreated-branch', ${firstCommit},
+              ${canonicalOldIdentity.commonDir}, ${canonicalOldIdentity.gitDir},
+              ${JSON.stringify(canonicalOldIdentity.commonDirIdentity)},
+              ${JSON.stringify(canonicalOldIdentity.gitDirIdentity)},
+              NULL, NULL, 'cleaning_metadata', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          const recreatedStillExists = yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/recreated-branch"],
+            allowNonZeroExit: true,
+          });
+          assert.equal(recreatedStillExists.exitCode, 0);
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-recreated'`)
+              .length,
+            1,
+          );
+
+          // Verify a clean repository whose `git ls-files -v` exceeds 64 KiB still reuses cleanly.
+          const largeRepo = path.join(harness.temp, "large-index-repo");
+          yield* fs.makeDirectory(largeRepo, { recursive: true });
+          yield* initGitRepo(largeRepo);
+          const bulkDir = path.join(
+            largeRepo,
+            "packages/very-long-directory-segment-for-index-size-check",
+          );
+          yield* fs.makeDirectory(bulkDir, { recursive: true });
+          for (let i = 0; i < 1200; i++) {
+            yield* fs.writeFileString(
+              path.join(bulkDir, `module-entry-with-long-name-${String(i).padStart(4, "0")}.ts`),
+              "export {};\n",
+            );
+          }
+          yield* git.execute({ operation: "test", cwd: largeRepo, args: ["add", "packages"] });
+          yield* git.execute({
+            operation: "test",
+            cwd: largeRepo,
+            args: [
+              "-c",
+              "user.name=Test",
+              "-c",
+              "user.email=test@example.com",
+              "commit",
+              "-m",
+              "large index",
+            ],
+          });
+          const largeHead = (yield* git.execute({
+            operation: "test",
+            cwd: largeRepo,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const largeWt = path.join(harness.worktreesDir, "large-index-repo", "cand-large");
+          yield* fs.makeDirectory(path.dirname(largeWt), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: largeRepo,
+            args: ["worktree", "add", "-b", "t3/large-old", largeWt, largeHead],
+          });
+          const canonicalLargeWt = yield* fs.realPath(largeWt);
+          const largeThreadId = ThreadId.make("thread-large-old");
+          const largeProjectId = ProjectId.make("project-large");
+          yield* insertThreadProjection({
+            threadId: largeThreadId,
+            projectId: largeProjectId,
+            worktreePath: canonicalLargeWt,
+            branch: "t3/large-old",
+          });
+          yield* reuse.recordOrigin({
+            threadId: largeThreadId,
+            origin: "bot-launch",
+            projectId: largeProjectId,
+          });
+          const acquiredLarge = yield* reuse.tryAcquire({
+            targetThreadId: ThreadId.make("thread-large-new"),
+            projectId: largeProjectId,
+            repositoryCwd: largeRepo,
+            targetBaseRef: "main",
+            newBranch: "t3/large-new",
+            targetPath: null,
+            origin: "bot-launch",
+          });
+          assert.isNotNull(acquiredLarge);
+          yield* reuse.confirmTransfer(acquiredLarge!.transferId);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
   );

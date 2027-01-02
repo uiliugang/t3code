@@ -324,6 +324,7 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       cwd,
       args: ["-c", "core.quotePath=false", "ls-files", "-v", "--full-name"],
       maxOutputBytes: 64 * 1024,
+      appendTruncationMarker: true,
       keepLineCallbacksAfterTruncation: true,
       progress: {
         onStdoutLine: (line) => {

@@ -489,15 +489,16 @@ const make = Effect.gen(function* () {
     );
   });
 
-  // Small internal helper called inside traced service operations.
-  // Returns true once the branch is confirmed absent (deleted at expectedCommit or already gone)
-  // and transfer-owned branch metadata has been cleared. Refuses to delete a branch checked out
-  // by any registered worktree.
-  const deleteBranchIfAtCommit = Effect.fnUntraced(function* (
-    commonDir: string,
-    branch: string,
-    expectedCommit: string,
-  ): Effect.fn.Return<boolean> {
+  // Internal untraced helper: refuses to delete checked-out or recreated branches and persists
+  // `cleaning_metadata` after deletion so retried metadata cleanup never removes a recreated ref.
+  const deleteBranchIfAtCommit = Effect.fnUntraced(function* (input: {
+    readonly transferId: string;
+    readonly stage: string;
+    readonly commonDir: string;
+    readonly branch: string;
+    readonly expectedCommit: string;
+  }): Effect.fn.Return<boolean> {
+    const { transferId, stage, commonDir, branch, expectedCommit } = input;
     const fullRef = `refs/heads/${branch}`;
     const branchStatus = yield* withWorkspaceLease(
       commonDir,
@@ -521,6 +522,11 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => "error" as const),
           );
         if (refState !== "present") return refState;
+        // Once we already deleted the branch in an earlier attempt, a present ref belongs to
+        // someone else; never delete a recreated branch on retried metadata cleanup.
+        if (stage === "cleaning_metadata") {
+          return "recreated" as const;
+        }
 
         // Protect against deleting a branch checked out in another registered worktree.
         const worktrees = yield* git
@@ -532,7 +538,11 @@ const make = Effect.gen(function* () {
             routine: true,
           })
           .pipe(Effect.option);
-        if (Option.isNone(worktrees) || worktrees.value.exitCode !== 0) {
+        if (
+          Option.isNone(worktrees) ||
+          worktrees.value.exitCode !== 0 ||
+          worktrees.value.stdoutTruncated
+        ) {
           return "error" as const;
         }
         const checkedOutElsewhere = worktrees.value.stdout
@@ -558,6 +568,18 @@ const make = Effect.gen(function* () {
     );
     if (branchStatus !== "absent" && branchStatus !== "deleted") {
       return false;
+    }
+    if (stage !== "cleaning_metadata") {
+      const markedMetadataStage = yield* sql<{ readonly transfer_id: string }>`
+        UPDATE worktree_reuse_transfers
+        SET stage = 'cleaning_metadata'
+        WHERE transfer_id = ${transferId}
+        RETURNING transfer_id
+      `.pipe(
+        Effect.map((rows) => rows.length === 1),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!markedMetadataStage) return false;
     }
     return yield* unsetTransferBranchMetadata(commonDir, branch);
   });
@@ -829,13 +851,17 @@ const make = Effect.gen(function* () {
         // transfer-owned target branch and metadata are cleaned before clearing the journal.
         if (
           row.target_branch !== row.source_branch &&
-          (row.stage === "rolling_back" || row.stage === "checked_out")
+          (row.stage === "rolling_back" ||
+            row.stage === "checked_out" ||
+            row.stage === "cleaning_metadata")
         ) {
-          const branchCleaned = yield* deleteBranchIfAtCommit(
-            row.expected_common_dir,
-            row.target_branch,
-            row.target_base_commit,
-          );
+          const branchCleaned = yield* deleteBranchIfAtCommit({
+            transferId: row.transfer_id,
+            stage: row.stage,
+            commonDir: row.expected_common_dir,
+            branch: row.target_branch,
+            expectedCommit: row.target_base_commit,
+          });
           if (!branchCleaned) {
             yield* Effect.logWarning("worktree_reuse_recovered", {
               transferId: row.transfer_id,
@@ -907,7 +933,9 @@ const make = Effect.gen(function* () {
 
       let needsTargetBranchCleanup =
         row.target_branch !== row.source_branch &&
-        (row.stage === "rolling_back" || row.stage === "checked_out");
+        (row.stage === "rolling_back" ||
+          row.stage === "checked_out" ||
+          row.stage === "cleaning_metadata");
       if (head.branch === row.source_branch && head.headSha === row.source_head_sha) {
         if (!(yield* isWorkingTreeClean(targetPath))) {
           yield* Effect.logWarning("worktree_reuse_recovered", {
@@ -1043,11 +1071,13 @@ const make = Effect.gen(function* () {
       }
 
       if (needsTargetBranchCleanup) {
-        const branchCleaned = yield* deleteBranchIfAtCommit(
-          row.expected_common_dir,
-          row.target_branch,
-          row.target_base_commit,
-        );
+        const branchCleaned = yield* deleteBranchIfAtCommit({
+          transferId: row.transfer_id,
+          stage: row.stage,
+          commonDir: row.expected_common_dir,
+          branch: row.target_branch,
+          expectedCommit: row.target_base_commit,
+        });
         if (!branchCleaned) {
           yield* Effect.logWarning("worktree_reuse_recovered", {
             transferId: row.transfer_id,

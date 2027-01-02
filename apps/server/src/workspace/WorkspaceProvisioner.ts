@@ -837,6 +837,15 @@ export const layer = Layer.effect(
                       createdThisPass = true;
                       item = yield* update(index, { branch: reused.branch });
                     } else {
+                      if (
+                        allowWorktreeReuse &&
+                        !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(item.path))
+                      ) {
+                        return yield* new WorkspacePreparationError({
+                          threadId: input.threadId,
+                          detail: `Cannot prepare checkout at ${item.path}; an unresolved worktree reuse transfer still references this path.`,
+                        });
+                      }
                       let preparedCheckout: PreparedCheckout | undefined;
                       for (const binding of state.bindings) {
                         if (binding.resourceId !== item.source.id) continue;
