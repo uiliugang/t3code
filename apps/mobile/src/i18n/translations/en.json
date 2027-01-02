@@ -7388,6 +7388,8 @@
   ],
   "88371b74f569f3ce": ["Time, ", ["time"], " ", ["zone"]],
   "883cb1fd1467ce6f": "Usage",
+  "3ec291a05872d6fc": "Hold phone alerts while you're at your computer",
+  "cfeaffbcbdad649a": "A finished turn waits up to two minutes, and reading it first skips the alert. Approvals, questions and failures alert right away.",
   "883d489d2c10e9c0": ["Accepted for ", ["machine"]],
   "88520f583bd9918c": "Hide details",
   "8860c743bf0b5088": "No weekly limit reported",
@@ -11748,6 +11750,7 @@
   "d2c450be66287f70": "Pinned projects come first in project pickers.",
   "d2c60c72dce56502": "Sign in",
   "d2da9b34a4ad54f6": "Connect an environment to see limits.",
+  "9ed5508f0bc1e2fa": "Other models",
   "d312196d36b0344c": [
     [
       "day",

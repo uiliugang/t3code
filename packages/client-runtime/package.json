@@ -43,6 +43,10 @@
       "types": "./src/scopedSwitch.ts",
       "default": "./src/scopedSwitch.ts"
     },
+    "./phone-alert-hold": {
+      "types": "./src/phoneAlertHold.ts",
+      "default": "./src/phoneAlertHold.ts"
+    },
     "./scoped-choice": {
       "types": "./src/scopedChoice.ts",
       "default": "./src/scopedChoice.ts"

@@ -4,7 +4,7 @@ import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
-  displayLimitWindows,
+  limitPageWindows,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -29,10 +29,12 @@ import {
 } from "@t3tools/contracts";
 import { deriveProviderDriverOrder } from "@t3tools/shared/providerOrder";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+import * as Schema from "effect/Schema";
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  EllipsisIcon,
   ExternalLinkIcon,
   InfoIcon,
   TicketIcon,
@@ -49,6 +51,7 @@ import {
 } from "react";
 
 import { ensureLocalApi } from "../../localApi";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "../../lib/utils";
@@ -58,6 +61,7 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
+import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   PaceIcon,
@@ -297,16 +301,18 @@ function ActiveSegmentPopover({
   actions,
   payload,
   pools,
+  showOtherModels,
   now,
 }: {
   readonly handle: ReturnType<typeof PopoverCreateHandle<SegmentPayload>>;
   readonly actions: RefObject<PopoverPrimitive.Root.Actions | null>;
   readonly payload: SegmentPayload;
   readonly pools: readonly LimitPool[];
+  readonly showOtherModels: boolean;
   readonly now: number;
 }) {
   const available = pools.some((pool) =>
-    displayLimitWindows(pool).some((window) =>
+    limitPageWindows(pool, showOtherModels).windows.some((window) =>
       window.members.some(
         (member) =>
           member.account.key === payload.account.key &&
@@ -809,14 +815,19 @@ function PoolSection({
   pool,
   now,
   links,
+  showOtherModels,
+  onShowOtherModelsChange,
 }: {
   readonly pool: LimitPool;
   readonly now: number;
   readonly links: readonly ExternalUsageLink[];
+  readonly showOtherModels: boolean;
+  readonly onShowOtherModelsChange: (show: boolean) => void;
 }) {
   const color = barColor(pool.driver);
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
-  const windows = displayLimitWindows(pool);
+  const { windows, hasOtherModels } = limitPageWindows(pool, showOtherModels);
+  const gt = useGT();
   const m = useMessages();
   return (
     <section className="flex flex-col gap-3">
@@ -834,6 +845,31 @@ function PoolSection({
         {links.map((link) => (
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
         ))}
+        {hasOtherModels ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  className="-my-0.5 ms-auto"
+                  aria-label={gt`More actions for ${{ label }}`}
+                />
+              }
+            >
+              <EllipsisIcon className="size-3.5" />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuCheckboxItem
+                variant="switch"
+                checked={showOtherModels}
+                onCheckedChange={onShowOtherModelsChange}
+              >
+                {gt`Other models`}
+              </MenuCheckboxItem>
+            </MenuPopup>
+          </Menu>
+        ) : null}
       </div>
       {windows.map((window) => {
         const details =
@@ -971,6 +1007,8 @@ type UsageLimitsPooledPresentations = ReadonlyMap<
   }
 >;
 
+const SHOW_OTHER_MODELS_KEY = "t3code:usage-limits:show-other-models";
+
 export function UsageLimitsPooled({
   presentations,
   now,
@@ -981,6 +1019,11 @@ export function UsageLimitsPooled({
   const t = useUiTranslation();
   const language = useUiLanguage();
   const m = useMessages();
+  const [showOtherModels, setShowOtherModels] = useLocalStorage(
+    SHOW_OTHER_MODELS_KEY,
+    false,
+    Schema.Boolean,
+  );
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const driverOrder = deriveProviderDriverOrder(
@@ -1029,6 +1072,8 @@ export function UsageLimitsPooled({
             <PoolSection
               pool={pool}
               now={now}
+              showOtherModels={showOtherModels}
+              onShowOtherModelsChange={setShowOtherModels}
               links={externalLinks.filter((link) => link.driver === pool.driver)}
             />
           </Fragment>
@@ -1042,6 +1087,7 @@ export function UsageLimitsPooled({
               actions={segmentPopoverActions}
               payload={payload}
               pools={pools}
+              showOtherModels={showOtherModels}
               now={now}
             />
           ) : null
