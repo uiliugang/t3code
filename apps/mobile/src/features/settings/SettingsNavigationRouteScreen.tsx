@@ -10,7 +10,8 @@ import {
   toggleNavigationTabVisibility,
   resolveHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tab-order";
-import { useActiveBotEnabled, useActiveBotName } from "../../state/bot";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useActiveBotEnabled, useActiveBotName, useActiveBotPetStyle } from "../../state/bot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
@@ -28,6 +29,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { resolveWorkspaceTabOrder } from "../layout/workspace/workspace-tabs-state";
 import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 
 export function SettingsNavigationRouteScreen() {
   const t = useUiTranslation();
@@ -37,6 +39,8 @@ export function SettingsNavigationRouteScreen() {
   const order = useNavigationTabOrder();
   const botEnabled = useActiveBotEnabled();
   const botName = useActiveBotName();
+  const botPetStyle = useActiveBotPetStyle();
+  const { themeVariables } = useAppearancePreferences();
   // Both Material and One UI Android navigation bars (and the split-view rail) hold all five primary tabs.
   const capacity = Platform.OS === "android" ? 5 : 4;
   const workbenchRequired = Platform.OS === "android";
@@ -78,11 +82,19 @@ export function SettingsNavigationRouteScreen() {
             )
             .map((tab, index) => (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
-                <SymbolView
-                  name={NAVIGATION_TAB_ICONS[tab]}
-                  size={22}
-                  tintColorClassName="accent-icon"
-                />
+                {tab === "bot" ? (
+                  <BotPetIcon
+                    petStyle={botPetStyle}
+                    size={22}
+                    color={themeVariables["--color-icon"]}
+                  />
+                ) : (
+                  <SymbolView
+                    name={NAVIGATION_TAB_ICONS[tab]}
+                    size={22}
+                    tintColorClassName="accent-icon"
+                  />
+                )}
                 <View className="flex-1">
                   <Text>{tabLabel(tab)}</Text>
                   <Text className="text-xs text-foreground-muted">

@@ -388,7 +388,7 @@ function UsageScreen(props: {
         title: gt`Providers`,
         icon:
           hiddenProviders.size === 0
-            ? ("cpu" as const)
+            ? ("line.3.horizontal.decrease" as const)
             : ("line.3.horizontal.decrease.circle.fill" as const),
         items: providerGroup.items,
       }
@@ -1058,9 +1058,7 @@ function TotalsSection(props: {
           label={gt({ context: "output tokens" })`Output`}
           value={formatTokens(merged.outputTokens, locale)}
           detail={
-            thinking > 0
-              ? gt`incl. ${{ tokens: formatTokens(thinking, locale) }} reasoning`
-              : gt`${{ share: formatPercent(merged.totalTokens > 0 ? merged.outputTokens / merged.totalTokens : 0, undefined, locale) }} of total`
+            thinking > 0 ? gt`incl. ${{ tokens: formatTokens(thinking, locale) }} reasoning` : null
           }
         />
         <MetricCell

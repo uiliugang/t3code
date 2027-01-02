@@ -35,7 +35,12 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
-import { useActiveBotName, useActiveBotPendingCount } from "../../../state/bot";
+import {
+  useActiveBotName,
+  useActiveBotPendingCount,
+  useActiveBotPetStyle,
+} from "../../../state/bot";
+import { BotPetIcon } from "../../bot/BotPetIcon";
 import { formatBotTabBadgeCount } from "../../bot/bot.logic";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
@@ -72,8 +77,12 @@ const ANDROID_TAB_SELECTED_SYMBOLS: Readonly<
 
 const TAB_TITLES = {
   ...NAVIGATION_TAB_LABELS,
-  requirements: NAVIGATION_TAB_LABELS.requirements,
-  pullRequests: NAVIGATION_TAB_LABELS.pullRequests,
+  requirements: msg({
+    context: "compact bottom navigation tab for the board",
+  })`Board`,
+  pullRequests: msg({
+    context: "compact bottom navigation tab for pull requests",
+  })`PR`,
   workbench: NAVIGATION_TAB_LABELS.workbench,
   settings: msg`Settings`,
 };
@@ -138,6 +147,7 @@ export function AndroidWorkspaceNavigation(props: {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const botName = useActiveBotName();
+  const botPetStyle = useActiveBotPetStyle();
   const botPendingCount = useActiveBotPendingCount();
   const botBadgeText = formatBotTabBadgeCount(botPendingCount);
   const botAccessibilityLabel =
@@ -395,15 +405,19 @@ export function AndroidWorkspaceNavigation(props: {
                       justifyContent: "center",
                     }}
                   >
-                    <SymbolView
-                      name={
-                        (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
-                        ANDROID_TAB_SYMBOLS[tab]
-                      }
-                      size={RAIL_ICON_SIZE}
-                      tintColor={tint}
-                      emphasized={selected}
-                    />
+                    {tab === "bot" ? (
+                      <BotPetIcon petStyle={botPetStyle} size={RAIL_ICON_SIZE} color={tint} />
+                    ) : (
+                      <SymbolView
+                        name={
+                          (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
+                          ANDROID_TAB_SYMBOLS[tab]
+                        }
+                        size={RAIL_ICON_SIZE}
+                        tintColor={tint}
+                        emphasized={selected}
+                      />
+                    )}
                     {tab === "bot" && botBadgeText !== null ? (
                       <BotTabCornerBadge
                         text={botBadgeText}
@@ -498,15 +512,19 @@ export function AndroidWorkspaceNavigation(props: {
                     justifyContent: "center",
                   }}
                 >
-                  <SymbolView
-                    name={
-                      (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
-                      ANDROID_TAB_SYMBOLS[tab]
-                    }
-                    size={iconSize}
-                    tintColor={tint}
-                    emphasized={selected}
-                  />
+                  {tab === "bot" ? (
+                    <BotPetIcon petStyle={botPetStyle} size={iconSize} color={tint} />
+                  ) : (
+                    <SymbolView
+                      name={
+                        (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
+                        ANDROID_TAB_SYMBOLS[tab]
+                      }
+                      size={iconSize}
+                      tintColor={tint}
+                      emphasized={selected}
+                    />
+                  )}
                   {tab === "bot" && botBadgeText !== null ? (
                     <BotTabCornerBadge
                       text={botBadgeText}
@@ -548,11 +566,9 @@ export function AndroidWorkspaceNavigation(props: {
           const accessibilityLabel =
             tab === "bot"
               ? botAccessibilityLabel
-              : tab === "requirements"
-                ? gt`Requirements & deliveries`
-                : tab === "pullRequests"
-                  ? gt`Pull requests`
-                  : label;
+              : tab === "pullRequests"
+                ? gt`Pull requests`
+                : label;
           return (
             <Pressable
               key={tab}
@@ -589,15 +605,19 @@ export function AndroidWorkspaceNavigation(props: {
                     justifyContent: "center",
                   }}
                 >
-                  <SymbolView
-                    name={
-                      (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
-                      ANDROID_TAB_SYMBOLS[tab]
-                    }
-                    size={21}
-                    tintColor={tint}
-                    emphasized={selected}
-                  />
+                  {tab === "bot" ? (
+                    <BotPetIcon petStyle={botPetStyle} size={21} color={tint} />
+                  ) : (
+                    <SymbolView
+                      name={
+                        (selected ? ANDROID_TAB_SELECTED_SYMBOLS[tab] : undefined) ??
+                        ANDROID_TAB_SYMBOLS[tab]
+                      }
+                      size={21}
+                      tintColor={tint}
+                      emphasized={selected}
+                    />
+                  )}
                   {tab === "bot" && botBadgeText !== null ? (
                     <BotTabCornerBadge
                       text={botBadgeText}

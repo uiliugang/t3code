@@ -105,11 +105,9 @@ export function SegmentedControl<Value extends string | number>(
     props.size === "touch"
       ? 54
       : props.size === "compact"
-        ? Platform.OS === "android"
-          ? 42
-          : 32
+        ? 32
         : Platform.OS === "android"
-          ? 44
+          ? 40
           : 36;
 
   return (
@@ -171,7 +169,6 @@ export function SegmentedControl<Value extends string | number>(
               accessibilityRole={props.role ?? "button"}
               accessibilityLabel={option.accessibilityLabel ?? option.label}
               accessibilityState={{ selected }}
-              hitSlop={Platform.OS === "android" ? { top: 6, bottom: 6 } : undefined}
               onPress={() => props.onSelect(option.value)}
               className={cn(
                 segmentWidth === undefined && "flex-1",
