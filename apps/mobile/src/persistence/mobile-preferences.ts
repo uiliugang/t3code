@@ -1,3 +1,4 @@
+import { DevelopmentPresets } from "@t3tools/client-runtime/development-presets";
 import { ThreadSwipePreferences } from "@t3tools/client-runtime/state/thread-list";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -137,6 +138,8 @@ const PullRequestActivityVisibility = Schema.Struct({
 });
 export type PullRequestActivityVisibility = typeof PullRequestActivityVisibility.Type;
 
+const PresetsByOwner = Schema.Record(Schema.String, DevelopmentPresets);
+const isPresetCollection = Schema.is(PresetsByOwner);
 const isThreadListFilters = Schema.is(ThreadListFilters);
 const isPullRequestActivityVisibility = Schema.is(PullRequestActivityVisibility);
 const isWorkspaceSelections = Schema.is(WorkspaceSelections);
@@ -182,6 +185,9 @@ export interface Preferences {
   readonly markdownFontSize?: number;
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
+  readonly messageBookmarksEnabled?: boolean;
+  readonly developmentPresetsEnabled?: boolean;
+  readonly developmentPresets?: typeof PresetsByOwner.Type;
   readonly diffIgnoreWhitespace?: boolean;
   readonly diffFilesCollapsed?: boolean;
   readonly diffColorScheme?: "red-green" | "blue-orange";
@@ -330,6 +336,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     markdownFontSize?: number;
     codeFontSize?: number | null;
     codeWordBreak?: boolean;
+    messageBookmarksEnabled?: boolean;
+    developmentPresetsEnabled?: boolean;
+    developmentPresets?: typeof PresetsByOwner.Type;
     diffIgnoreWhitespace?: boolean;
     diffFilesCollapsed?: boolean;
     diffColorScheme?: NonNullable<Preferences["diffColorScheme"]>;
@@ -496,6 +505,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.codeFontSize = parsed.codeFontSize;
   }
   if (typeof parsed.codeWordBreak === "boolean") preferences.codeWordBreak = parsed.codeWordBreak;
+  if (typeof parsed.messageBookmarksEnabled === "boolean")
+    preferences.messageBookmarksEnabled = parsed.messageBookmarksEnabled;
+  if (typeof parsed.developmentPresetsEnabled === "boolean")
+    preferences.developmentPresetsEnabled = parsed.developmentPresetsEnabled;
+  if (isPresetCollection(parsed.developmentPresets))
+    preferences.developmentPresets = parsed.developmentPresets;
   if (typeof parsed.diffIgnoreWhitespace === "boolean")
     preferences.diffIgnoreWhitespace = parsed.diffIgnoreWhitespace;
   if (typeof parsed.diffFilesCollapsed === "boolean")

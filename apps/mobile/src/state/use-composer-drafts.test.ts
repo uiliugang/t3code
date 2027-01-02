@@ -202,6 +202,8 @@ import {
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
   composerDraftsAtom,
+  applyMobilePresetDraft,
+  restoreMobilePresetDrafts,
   composerDraftHasUserContent,
   threadDraftEntries,
   composerCloudDraftsAtom,
@@ -364,6 +366,174 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("rejects a stale preset check and restores an unsent draft without granting access or losing manual edits", () => {
+    const environmentId = EnvironmentId.make("E1");
+    const projectId = ProjectId.make("P");
+    const instanceId = ProviderInstanceId.make("A");
+    const project = { environmentId, projectId, createdAt: "2026-01-01T00:00:00.000Z" };
+    const before = { project, text: "old", attachments: [], runtimeMode: "full-access" as const };
+    const edited = { ...before, text: "changed" };
+    appAtomRegistry.set(composerDraftsAtom, { draft: edited });
+    applyMobilePresetDraft("draft", before, { ...before, text: "replacement" });
+    expect(appAtomRegistry.get(composerDraftsAtom).draft).toEqual(edited);
+    const selection = {
+      instanceId,
+      model: "M",
+      options: [{ id: "reasoningEffort", value: "low" }],
+    };
+    applyMobilePresetDraft("draft", edited, {
+      ...edited,
+      text: "changed $K3 $K1 $K2",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      preset: {
+        name: "review",
+        owner: "me",
+        targetSession: "session",
+        environmentId,
+        projectId,
+        instanceId,
+        model: "M",
+        effort: "high",
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        skills: ["K1", "K2"],
+        insertedSkills: ["K1", "K2"],
+        previous: { project, runtimeMode: "full-access", interactionMode: "default" },
+      },
+    });
+    restoreMobilePresetDrafts(() => true);
+    const draft = appAtomRegistry.get(composerDraftsAtom).draft;
+    expect(draft?.preset).toBeUndefined();
+    expect(draft?.text.trim()).toBe("changed $K3");
+    expect(draft?.modelSelection).toEqual(selection);
+    expect(draft?.interactionMode).toBe("default");
+    expect(draft?.runtimeMode).toBe("approval-required");
+  });
+  it("does not return to a previous project after access is revoked and preserves environment overrides", () => {
+    const projectId = ProjectId.make("P");
+    const project = {
+      environmentId: EnvironmentId.make("E1"),
+      projectId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const environmentId = EnvironmentId.make("E2");
+    const instanceId = ProviderInstanceId.make("A");
+    const original = { project, text: "keep $K3", attachments: [] };
+    const preset = {
+      name: "review",
+      owner: "me",
+      targetSession: "session",
+      environmentId,
+      projectId,
+      instanceId,
+      model: "M",
+      effort: null,
+      runtimeMode: "full-access" as const,
+      interactionMode: "plan" as const,
+      skills: ["K1"],
+      insertedSkills: ["K1"],
+      workspace: { mode: "worktree" as const, branch: "release", startFromOrigin: false },
+      previous: { project, runtimeMode: "auto" as const, interactionMode: "plan" as const },
+    };
+    const applied = {
+      ...original,
+      project: { ...project, environmentId },
+      text: "keep $K3\n$K1",
+      workspaceSelection: { mode: "worktree" as const, branch: "release", worktreePath: null },
+      modelSelection: { instanceId, model: "M" },
+      runtimeMode: "full-access" as const,
+      interactionMode: "plan" as const,
+      botSupervision: false,
+      preset,
+    };
+    appAtomRegistry.set(composerDraftsAtom, { draft: applied });
+    const canAccessProject = vi.fn(() => false);
+    restoreMobilePresetDrafts(canAccessProject);
+    expect(canAccessProject).toHaveBeenCalledWith({
+      environmentId: project.environmentId,
+      projectId,
+    });
+    const denied = appAtomRegistry.get(composerDraftsAtom).draft;
+    expect(denied?.project?.environmentId).toBe(environmentId);
+    expect(denied?.preset).toBeUndefined();
+    expect(denied?.text.trim()).toBe("keep $K3");
+
+    appAtomRegistry.set(composerDraftsAtom, {
+      draft: {
+        ...applied,
+        botSupervision: undefined,
+        initialScratchTagIds: undefined,
+        preset: {
+          ...preset,
+          previous: {
+            ...preset.previous,
+            botSupervision: true,
+            initialScratchTagIds: [TagId.make("tag")],
+          },
+        },
+      },
+    });
+    restoreMobilePresetDrafts(() => true);
+    expect(appAtomRegistry.get(composerDraftsAtom).draft).toMatchObject({
+      project,
+      botSupervision: true,
+      initialScratchTagIds: [TagId.make("tag")],
+    });
+  });
+  it("removes preset skills before returning to the original project and keeps manual choices", () => {
+    const projectId = ProjectId.make("P");
+    const project = {
+      environmentId: EnvironmentId.make("E1"),
+      projectId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const environmentId = EnvironmentId.make("E2");
+    const instanceId = ProviderInstanceId.make("A");
+    const original = { project, text: "keep $K3", attachments: [] };
+    const workspace = { mode: "worktree" as const, branch: "release", startFromOrigin: false };
+    appAtomRegistry.set(composerDraftsAtom, { draft: original });
+    applyMobilePresetDraft("draft", original, {
+      ...original,
+      project: { ...project, environmentId },
+      text: "keep $K3\n$K1 $K2",
+      workspaceSelection: { ...workspace, worktreePath: null },
+      modelSelection: { instanceId, model: "M" },
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      preset: {
+        name: "review",
+        owner: "me",
+        targetSession: "session",
+        environmentId,
+        projectId,
+        instanceId,
+        model: "M",
+        effort: null,
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        skills: ["K1", "K2", "K3"],
+        insertedSkills: ["K1", "K2"],
+        workspace,
+        previous: { project, runtimeMode: "auto", interactionMode: "plan" },
+      },
+    });
+    setComposerDraftText("draft", "keep $K3\n$K2");
+    setComposerDraftText("draft", "keep $K3\n$K2 edited $K1");
+    const edits = {
+      runtimeMode: "auto-accept-edits" as const,
+      interactionMode: "default" as const,
+      modelSelection: { instanceId, model: "N" },
+      workspaceSelection: { ...workspace, worktreePath: null, branch: "main" },
+    };
+    updateComposerDraftSettings("draft", edits);
+    restoreMobilePresetDrafts(() => true);
+    const restored = appAtomRegistry.get(composerDraftsAtom).draft;
+    expect(restored).toMatchObject({ project, ...edits });
+    expect(restored?.text).toBe("keep $K3\n edited $K1");
+    expect(restored?.preset).toBeUndefined();
+  });
   it("finds unsent queued edits only for their own thread", () => {
     const drafts = {
       "env:thread~queued-edit~run": DRAFT,
@@ -1633,11 +1803,13 @@ describe("mobile composer drafts", () => {
       worktreePath: "/old-machine/worktrees/pr-42",
       startFromOrigin: false,
       pullRequestReference: "https://github.com/acme/repo/pull/42",
+      baseRefByRootId: { api: "main", docs: "release" },
     };
     updateComposerDraftSettings(key, { workspaceSelection: pullRequestSelection });
     retargetNewTaskDraft(key, from, { keepPullRequestWorkspace: true });
+    const { baseRefByRootId: _baseRefByRootId, ...pullRequestWorkspace } = pullRequestSelection;
     expect(getComposerDraftSnapshot(key).workspaceSelection).toEqual({
-      ...pullRequestSelection,
+      ...pullRequestWorkspace,
       worktreePath: null,
     });
     retargetNewTaskDraft(key, to);
@@ -1661,6 +1833,7 @@ describe("mobile composer drafts", () => {
         worktreePath: null,
         startFromOrigin: true,
         repositories: ["/old-machine/repo"],
+        baseRefByRootId: { api: "main", docs: "release" },
       },
     });
 

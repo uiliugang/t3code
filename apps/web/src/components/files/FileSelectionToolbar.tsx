@@ -126,6 +126,7 @@ export function FileSelectionToolbar({
   watchKeyboard = false,
   toolbarElementRef,
   resolveSelection,
+  onTrace,
   onQuote,
   onComment,
 }: {
@@ -135,6 +136,7 @@ export function FileSelectionToolbar({
   readonly watchKeyboard?: boolean;
   readonly toolbarElementRef?: RefObject<HTMLDivElement | null>;
   readonly resolveSelection: () => ResolvedFileSelection | null;
+  readonly onTrace?: ((range: FileLineSelectionRange) => void) | undefined;
   readonly onQuote: (range: FileLineSelectionRange) => void;
   readonly onComment?: (range: FileLineSelectionRange) => void;
 }) {
@@ -275,6 +277,18 @@ export function FileSelectionToolbar({
         <QuoteIcon aria-hidden="true" />
         {gt({ context: "verb, quotes selected code into the prompt" })`Quote`}
       </Button>
+      {onTrace ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            const range = resolveSelection()?.range;
+            dismiss();
+            if (range) onTrace(range);
+          }}
+        >{gt`View change source`}</Button>
+      ) : null}
       {onComment ? (
         <Button
           type="button"

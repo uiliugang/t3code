@@ -64,6 +64,7 @@ const UNAVAILABLE = {
  * the signal aborts.
  */
 export async function loadCitedHistory(input: {
+  readonly bookmark?: boolean;
   readonly signal: AbortSignal;
   readonly readThread: () => Promise<CitedThreadSnapshot | null>;
   readonly loadThrough: () => Promise<HistoryPageResult>;
@@ -74,7 +75,8 @@ export async function loadCitedHistory(input: {
     const thread = await input.readThread();
     if (thread === null || input.signal.aborted) return { _tag: "aborted" };
     if (thread.loadFailed) return COULD_NOT_LOAD;
-    if (thread.message === "assistant") return { _tag: "found" };
+    if (thread.message === "assistant" || (input.bookmark && thread.message === "other"))
+      return { _tag: "found" };
     if (thread.message === "other") {
       return {
         _tag: "failed",
@@ -99,6 +101,7 @@ export async function loadCitedHistory(input: {
 
 /** Where the citation stands for the rows the timeline currently shows. */
 export function resolveCitationPhase(input: {
+  readonly bookmark?: boolean;
   readonly history: CitedHistory;
   readonly messageId: string;
   readonly entries: ReadonlyArray<TimelineEntry>;
@@ -115,7 +118,8 @@ export function resolveCitationPhase(input: {
   );
   // The history store can hold the message a render before the entries do.
   if (!source) return { _tag: "loading" };
-  if (source.kind === "message" && source.message.role !== "assistant") return { _tag: "failed" };
+  if (!input.bookmark && source.kind === "message" && source.message.role !== "assistant")
+    return { _tag: "failed" };
   const row = input.rows.find(
     (candidate) =>
       (candidate.kind === "message" && candidate.message.id === input.messageId) ||
@@ -179,6 +183,7 @@ export function citedThreadSnapshot(input: {
 }
 
 interface CitedHistoryKey {
+  readonly bookmark: boolean;
   readonly key: string;
   readonly environmentId: AssistantCitationRequest["citation"]["environmentId"];
   readonly threadId: AssistantCitationRequest["citation"]["threadId"];
@@ -217,7 +222,7 @@ function waitForSettledThread(
  * Plain-object keys compare structurally, so one activation is one procedure.
  */
 const citedHistoryAtom = Atom.family(
-  ({ key, environmentId, threadId, messageId }: CitedHistoryKey) => {
+  ({ key, environmentId, threadId, messageId, bookmark }: CitedHistoryKey) => {
     const ref = { environmentId, threadId };
     const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
     const historyAtom = environmentThreadDetails.historyAtom(ref);
@@ -236,6 +241,7 @@ const citedHistoryAtom = Atom.family(
       const controller = new AbortController();
       get.addFinalizer(() => controller.abort());
       void loadCitedHistory({
+        bookmark,
         signal: controller.signal,
         readThread: () => waitForSettledThread(get.registry, settledThreadAtom, controller.signal),
         loadThrough: async () => {
@@ -275,6 +281,7 @@ export function useCitedHistory(request: AssistantCitationRequest | null): Cited
       ? NO_CITED_HISTORY_ATOM
       : citedHistoryAtom({
           key: request.key,
+          bookmark: Boolean(request.bookmark),
           environmentId: request.citation.environmentId,
           threadId: request.citation.threadId,
           messageId: request.citation.messageId,

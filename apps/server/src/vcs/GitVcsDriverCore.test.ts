@@ -50,6 +50,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
 import {
   batchExplicitFetchRefspecs,
+  batchLsRemoteRefs,
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
 } from "./GitVcsDriverCore.ts";
@@ -1791,7 +1792,7 @@ describe("pullCurrentBranch", () => {
       Effect.gen(function* () {
         const { cwd, remote, remoteHead, initialBranch } = yield* cloneBehindRemote;
         const extraBranches = Array.from(
-          { length: 60 },
+          { length: 70 },
           (_, index) => `feature/${String(index).padStart(2, "0")}-${"x".repeat(110)}`,
         );
         yield* gitWithStdin(
@@ -1824,10 +1825,14 @@ describe("pullCurrentBranch", () => {
         );
         let waitFailures = 0;
         let statusFetchCalls = 0;
+        let listRemoteRefsCalls = 0;
         const tracer = Tracer.make({
           span(options) {
             const span = new Tracer.NativeSpan(options);
             if (options.name === "GitVcsDriver.fetchRemoteForStatus") statusFetchCalls += 1;
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.listRemoteRefs") {
+              listRemoteRefsCalls += 1;
+            }
             if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
               const end = span.end.bind(span);
               span.end = (endTime, exit) => {
@@ -1846,6 +1851,7 @@ describe("pullCurrentBranch", () => {
           );
         assert.equal(firstStatus.behindCount, 1);
         assert.equal(waitFailures, 0);
+        assert.equal(listRemoteRefsCalls, 1);
         const expectedRefspecs = [initialBranch, ...extraBranches].map(
           (branch) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
         );
@@ -1875,6 +1881,7 @@ describe("pullCurrentBranch", () => {
           );
         assert.equal(waitFailures, 0);
         assert.equal(statusFetchCalls - fetchesAfterFirst, 1);
+        assert.equal(listRemoteRefsCalls, 1);
 
         const oversizedPositive = Array.from(
           { length: 500 },
@@ -1892,6 +1899,33 @@ describe("pullCurrentBranch", () => {
           splitBatches.flatMap((batch) => batch.slice(0, -1)),
           oversizedPositive,
         );
+
+        const manyRefs = Array.from(
+          { length: 513 },
+          (_, index) => `refs/heads/feature/${String(index)}`,
+        );
+        const refBatches = batchLsRemoteRefs(manyRefs);
+        assert.equal(refBatches.length, 2);
+        assert.equal(refBatches[0]!.length, 512);
+        assert.deepEqual(refBatches[1], manyRefs.slice(512));
+
+        const longRefs = Array.from(
+          { length: 500 },
+          (_, index) => `refs/heads/feature/${String(index).padStart(3, "0")}-${"x".repeat(300)}`,
+        );
+        const longRefBatches = batchLsRemoteRefs(longRefs);
+        assert.isAtLeast(longRefBatches.length, 2);
+        for (const batch of longRefBatches) {
+          assert.isTrue(batchChars(batch) <= 128_000);
+          assert.isAtMost(batch.length, 512);
+        }
+        assert.deepEqual(longRefBatches.flat(), longRefs);
+
+        const oversizedRef = `refs/heads/${"x".repeat(128_001)}`;
+        assert.deepEqual(batchLsRemoteRefs([oversizedRef, "refs/heads/next"]), [
+          [oversizedRef],
+          ["refs/heads/next"],
+        ]);
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -2833,9 +2867,25 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     const movedWorktree = path.join(cwd, "moved checkout");
     yield* initRepoWithCommit(cwd);
     yield* git(cwd, ["branch", "feature"]);
-    const driver = yield* GitVcsDriver.GitVcsDriver;
+    yield* git(cwd, ["branch", "deleted"]);
+    const { spawner, release, fullReads } = yield* makeGatedFullRefsSpawner();
+    yield* Deferred.succeed(release, undefined);
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     const list = driver.listRefs({ cwd, refresh: true, query: "feature" });
     yield* list;
+
+    yield* git(cwd, ["branch", "-D", "deleted"]);
+    const missing = yield* driver.listRefs({
+      cwd,
+      refKind: "local",
+      query: "deleted",
+      checkLocalBranchOnly: true,
+    });
+    assert.isFalse(missing.localBranchExists);
+    const fallback = yield* driver.listRefs({ cwd, refresh: true });
+    assert.isFalse(fallback.refs.some((ref) => ref.name === "deleted"));
 
     yield* git(cwd, ["worktree", "add", worktree, "feature"]);
     assert.equal((yield* list).refs[0]?.worktreePath, worktree);
@@ -2852,8 +2902,20 @@ it.effect("lists external worktrees and branches even within the ref snapshot re
     );
     assert.equal((yield* driver.listRefs(newBranchQuery)).refs[0]?.worktreePath, worktree);
 
+    const readsBeforeCheck = fullReads();
+    const check = driver.listRefs({
+      cwd,
+      refKind: "local",
+      query: "made-outside",
+      checkLocalBranchOnly: true,
+    });
+    assert.isFalse((yield* check).localBranchExists);
     yield* git(cwd, ["branch", "made-outside"]);
+    const verified = yield* check;
+    assert.isTrue(verified.localBranchExists);
+    assert.deepStrictEqual(verified.refs, []);
     const madeOutside = yield* driver.listRefs({ cwd, refresh: true, query: "made-outside" });
+    assert.equal(fullReads(), readsBeforeCheck);
     assert.deepStrictEqual(
       madeOutside.refs.map((ref) => [ref.name, ref.worktreePath]),
       [["made-outside", null]],
@@ -3330,6 +3392,85 @@ it.effect(
           [],
         );
         assert.deepEqual(validatedCwds, [linked]);
+      }),
+    ).pipe(
+      Effect.provide(
+        layerServerConfig.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "lists standard worktrees without spawning git and falls back when metadata is unusual",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.realPath(yield* makeTmpDir());
+        const linked = path.join(yield* fs.realPath(yield* makeTmpDir()), "linked-fast");
+        const pruned = path.join(yield* fs.realPath(yield* makeTmpDir()), "pruned-fast");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let observedArgs: Array<ReadonlyArray<string>> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command)) {
+            observedArgs.push(command.args.map(String));
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* git(cwd, ["worktree", "add", "--detach", linked]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* git(cwd, ["worktree", "add", "--detach", pruned]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* fs.remove(pruned, { recursive: true });
+
+        const hasPosixUid = (yield* HostProcess.UserId) !== undefined;
+        observedArgs = [];
+        assert.deepEqual(yield* driver.listWorktreePaths(cwd), [cwd, linked]);
+        if (hasPosixUid) {
+          assert.deepEqual(observedArgs, []);
+        } else {
+          assert.isTrue(observedArgs.some((args) => args.includes("worktree")));
+        }
+
+        observedArgs = [];
+        assert.deepEqual(
+          yield* driver.listWorktreePaths(cwd, { matchPath: (physical) => physical === linked }),
+          [linked],
+        );
+        if (hasPosixUid) {
+          assert.deepEqual(observedArgs, []);
+        } else {
+          assert.isTrue(observedArgs.some((args) => args.includes("worktree")));
+        }
+
+        observedArgs = [];
+        assert.deepEqual(
+          yield* driver
+            .listWorktreePaths(cwd, { matchPath: (physical) => physical === linked })
+            .pipe(Effect.provideService(HostProcess.UserId, undefined)),
+          [linked],
+        );
+        assert.isTrue(observedArgs.some((args) => args.includes("worktree")));
+
+        const stray = path.join(cwd, ".git", "worktrees", "stray");
+        yield* fs.writeFileString(stray, "not a directory\n");
+        observedArgs = [];
+        assert.deepEqual(yield* driver.listWorktreePaths(cwd), [cwd, linked]);
+        assert.isTrue(
+          observedArgs.some((args) => args.includes("worktree") && args.includes("list")),
+        );
+        yield* fs.remove(stray);
       }),
     ).pipe(
       Effect.provide(
@@ -5436,6 +5577,54 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(source.files![0]!.additions, 1);
           assert.include(source.diff, "\n+xxx");
         }
+
+        // Oversized binary working-tree files probed for UTF-16 must skip cleanly without
+        // emitting readWorkingTreeReviewBytes failure spans, while explicit expansion still fails.
+        yield* fileSystem.writeFile(
+          NodePath.join(cwd, "liboversized.a"),
+          Buffer.alloc(1024 * 1024 + 64, 0),
+        );
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        yield* driver
+          .getReviewDiffPreview({
+            ...comparison,
+            files: [
+              {
+                path: "liboversized.a",
+                previousPath: null,
+                sourceKind,
+                changeType: "new",
+              },
+            ],
+          })
+          .pipe(Effect.withTracer(tracer));
+        assert.isEmpty(
+          spans.filter(
+            (span) =>
+              span.name === "readWorkingTreeReviewBytes" &&
+              span.status._tag === "Ended" &&
+              Exit.isFailure(span.status.exit),
+          ),
+        );
+        const expandError = yield* driver
+          .getReviewDiffFileContents({
+            cwd,
+            sourceKind,
+            changeType: "new",
+            baseRef: null,
+            headRef: null,
+            oldPath: "liboversized.a",
+            newPath: "liboversized.a",
+          })
+          .pipe(Effect.flip);
+        assert.include(expandError.detail, "exceeds the 1 MB expansion limit");
       }),
     );
 

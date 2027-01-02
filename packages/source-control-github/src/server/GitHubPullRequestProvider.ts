@@ -62,6 +62,7 @@ function withViewerRequested<T extends { readonly reviewRequestLogins: ReadonlyA
 
 const CAPABILITIES: PullRequestCapabilities = {
   diff: true,
+  compareCommits: true,
   comment: true,
   actions: [...definition.changeRequestActions],
   mergeMethods: ["merge", "squash", "rebase"],
@@ -959,6 +960,8 @@ export const make = Effect.gen(function* () {
       );
     },
 
+    compareCommits: (input) =>
+      cli.compareCommits(input).pipe(Effect.mapError(fail("compareCommits"))),
     getDiff: (input) => cli.getPullRequestDiff(input).pipe(Effect.mapError(fail("getDiff"))),
 
     getDiffFileContents: (input) =>
@@ -1148,6 +1151,7 @@ export const make = Effect.gen(function* () {
     getChangeRequestActivity: inRepository(provider.getChangeRequestActivity),
     getReviewThreadComments: inRepository(provider.getReviewThreadComments),
     getViewerPermissions: inRepository(provider.getViewerPermissions),
+    compareCommits: inRepository(provider.compareCommits),
     getDiff: inRepository(provider.getDiff),
     getDiffFileContents: inRepository(provider.getDiffFileContents),
     getFilesViewed: inRepository(provider.getFilesViewed),

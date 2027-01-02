@@ -16,6 +16,9 @@ import {
   type TerminalAttachStreamEvent,
   type TerminalMetadataStreamEvent,
   type TerminalSummary,
+  VerificationRunId,
+  VerificationAttemptId,
+  type VerificationGetAttemptLogInput,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -45,6 +48,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import type * as Persistence from "../platform/persistence.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
+import { verificationLogTarget } from "../workItem.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createAttachmentEnvironmentAtoms } from "./attachments.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
@@ -53,6 +57,7 @@ import { EnvironmentQueryStore, type QueryPersistence } from "./queryPersistence
 import { createSourceControlEnvironmentAtoms } from "./sourceControl.ts";
 import { prefetchRequirementIssues } from "./requirementBoard.ts";
 import { createIssueEnvironmentAtoms } from "./issues.ts";
+import { createServerEnvironmentAtoms } from "./server.ts";
 import { createTerminalEnvironmentAtoms } from "./terminal.ts";
 import {
   atomCommandFailureMessage,
@@ -234,6 +239,127 @@ const mountEnvironmentQuery = Effect.fn("TestEnvironmentQuery.mount")(function* 
   );
   return registry;
 });
+
+it.effect("resumes a verified run and only the unfinished log page on a replacement socket", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeEnvironmentQueryHarness(Effect.void);
+    const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+      EnvironmentRegistry.EnvironmentRegistry | Persistence.EnvironmentCacheStore
+    >;
+    const rpc = createServerEnvironmentAtoms(runtime, {
+      initialConfigValueAtom: () => Atom.make(null),
+    });
+    const environmentId = QUERY_ENVIRONMENT.environmentId;
+    const runId = VerificationRunId.make("remote-run");
+    const target = { environmentId, input: { runId } };
+    const run = rpc.verificationRun(target);
+    const attempts = rpc.verificationAttempts(target);
+    const attempt = {
+      id: VerificationAttemptId.make("remote-attempt"),
+      startedAt: "2027-01-01T00:00:00.000Z",
+    };
+    const previousLogId = "11111111-1111-4111-8111-111111111111";
+    const replacementLogId = "22222222-2222-4222-8222-222222222222";
+    const page = (log: ReturnType<typeof verificationLogTarget>, offset: number) =>
+      rpc.verificationLog({ environmentId, input: { ...log.input, offset } });
+    const readOffsets: number[] = [];
+    const snapshots: number[] = [];
+    const pending = yield* Deferred.make<void>();
+    const resumed = yield* Deferred.make<void>();
+    const legacy = yield* Deferred.make<void>();
+    const replaced = yield* Deferred.make<void>();
+    const versions = { first: [2], legacy: [99], next: [2, 1, 3], replaced: [4] };
+    const session = (name: keyof typeof versions) => ({
+      ...QUERY_RPC_SESSION,
+      initialConfig: Effect.succeed({
+        environment: { capabilities: name === "legacy" ? {} : { verifiedRuns: true } },
+      } as ServerConfig).pipe(
+        Effect.tap(() => (name === "legacy" ? Deferred.succeed(legacy, undefined) : Effect.void)),
+      ),
+      client: {
+        [WS_METHODS.verificationSubscribeRun]: () =>
+          Stream.fromIterable(
+            versions[name].map((version) => ({
+              run: { id: runId, version },
+            })),
+          ),
+        [WS_METHODS.verificationListAttempts]: () =>
+          Effect.succeed({
+            attempts: [
+              {
+                ...attempt,
+                checks: [
+                  {
+                    checkId: "test",
+                    logId: name === "replaced" ? replacementLogId : previousLogId,
+                    exitCode: name === "replaced" ? 0 : 127,
+                  },
+                ],
+              },
+            ],
+          }),
+        [WS_METHODS.verificationGetAttemptLog]: ({
+          offset,
+          logId,
+        }: VerificationGetAttemptLogInput) => {
+          readOffsets.push(offset!);
+          if (logId === replacementLogId && name === "replaced")
+            return Effect.succeed({ text: "replacement", nextOffset: null });
+          if (offset === 7 && name === "first")
+            return Deferred.succeed(pending, undefined).pipe(Effect.andThen(Effect.never));
+          return Effect.succeed({
+            text: offset === 0 ? "initial" : name,
+            nextOffset: offset === 0 ? 7 : null,
+          });
+        },
+      } as unknown as RpcSession.RpcSession["client"],
+    });
+    yield* SubscriptionRef.set(harness.supervisorSession, Option.some(session("first")));
+    const registry = yield* mountEnvironmentQuery(run);
+    const unsubscribe = registry.subscribe(
+      run,
+      (result) => {
+        if (!AsyncResult.isSuccess(result)) return;
+        snapshots.push(result.value.run.version);
+        if (result.value.run.version === 3) Deferred.doneUnsafe(resumed, Exit.void);
+        if (result.value.run.version === 4) Deferred.doneUnsafe(replaced, Exit.void);
+      },
+      { immediate: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    expect((yield* AtomRegistry.getResult(registry, run)).run.version).toBe(2);
+    yield* AtomRegistry.mount(registry, attempts);
+    const readLog = readEnvironmentQuery(registry, attempts).pipe(
+      Effect.map(({ attempts: [current] }) =>
+        verificationLogTarget(environmentId, current!, current!.checks[0]!),
+      ),
+    );
+    const before = yield* readLog;
+    yield* AtomRegistry.mount(registry, page(before, 0));
+    const first = yield* readEnvironmentQuery(registry, page(before, 0));
+    const second = page(before, first.nextOffset!);
+    yield* AtomRegistry.mount(registry, second);
+    yield* Deferred.await(pending);
+    yield* SubscriptionRef.set(harness.supervisorSession, Option.none());
+    yield* SubscriptionRef.set(harness.supervisorSession, Option.some(session("legacy")));
+    yield* Deferred.await(legacy);
+    yield* SubscriptionRef.set(harness.supervisorSession, Option.some(session("next")));
+    yield* Deferred.await(resumed);
+    expect(yield* readLog).toEqual(before);
+    expect((yield* readEnvironmentQuery(registry, second)).text).toBe("next");
+    expect(snapshots).toEqual([2, 3]);
+    expect(readOffsets).toEqual([0, 7, 7]);
+    // Another device resumed the same attempt while both pages were mounted.
+    yield* SubscriptionRef.set(harness.supervisorSession, Option.none());
+    yield* SubscriptionRef.set(harness.supervisorSession, Option.some(session("replaced")));
+    yield* Deferred.await(replaced);
+    const after = yield* readLog;
+    expect(after.key).not.toEqual(before.key);
+    expect((yield* readEnvironmentQuery(registry, page(after, 0))).text).toBe("replacement");
+    expect((yield* readEnvironmentQuery(registry, page(before, 0))).text).toBe("initial");
+    expect(readOffsets).toEqual([0, 7, 7, 0]);
+  }),
+);
 
 function createTestVisibility(initialVisible = true) {
   let visible = initialVisible;

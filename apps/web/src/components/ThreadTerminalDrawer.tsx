@@ -1,3 +1,5 @@
+import { TerminalCommandBlocks } from "./terminal/TerminalCommandBlocks";
+import type { AddTerminalContext } from "./terminal/commandBlocks";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
@@ -540,7 +542,7 @@ interface TerminalViewportProps {
   runtimeEnv?: Record<string, string>;
   providerInstanceId?: ProviderInstanceId;
   onSessionExited: () => void;
-  onAddTerminalContext?: (selection: TerminalContextSelection) => void;
+  onAddTerminalContext?: AddTerminalContext;
   /** Focuses the viewport when it mounts; otherwise focus arrives through `focusTerminal`. */
   autoFocus?: boolean;
   visible: boolean;
@@ -707,8 +709,10 @@ function TerminalSessionViewport({
     }),
   );
   const terminalFontRef = useRef({ family: terminalFontFamily, size: terminalFontSize });
+  const commandBlocksSince = useClientSettings((settings) => settings.terminalCommandBlocksSince);
   // Keyed by the launch (see TerminalViewport), so the atom is fixed for this surface.
   const terminalSessionAtom = attachedTerminalSessionAtom(environmentId, {
+    ...(commandBlocksSince > 0 && { commandBlocks: true }),
     threadId,
     terminalId,
     cwd,
@@ -1472,7 +1476,7 @@ function TerminalSessionViewport({
 
   return (
     <div
-      className="relative h-full w-full"
+      className="relative flex h-full w-full flex-col"
       onKeyDown={(event) => {
         const native = event.nativeEvent;
         if (event.defaultPrevented || native.isComposing || native.keyCode === 229) return;
@@ -1482,10 +1486,21 @@ function TerminalSessionViewport({
         showFind();
       }}
     >
+      {commandBlocksSince > 0 && visible ? (
+        <TerminalCommandBlocks
+          key={commandBlocksSince}
+          since={commandBlocksSince}
+          threadRef={threadRef}
+          terminalId={terminalId}
+          sessionAtom={terminalSessionAtom}
+          onAdd={onAddTerminalContext}
+          onCloseFind={() => terminalRef.current?.focus()}
+        />
+      ) : null}
       <div
         ref={attachContainer}
         tabIndex={-1}
-        className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
+        className="relative min-h-0 w-full flex-1 overflow-hidden bg-(--terminal-background)"
       />
       {find.open ? (
         <FindBar
@@ -1535,7 +1550,7 @@ interface ThreadTerminalDrawerProps {
   onActiveTerminalChange: (terminalId: string) => void;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
   onHeightChange: (height: number) => void;
-  onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  onAddTerminalContext: AddTerminalContext;
   keybindings: ResolvedKeybindingsConfig;
   terminalLabelsById?: ReadonlyMap<string, string>;
   terminalLaunchLocationsById?: ReadonlyMap<string, TerminalLaunchLocation>;
@@ -1612,7 +1627,7 @@ function TerminalSplitPanes({
   advancedTypography: boolean;
   threadRef: ScopedThreadRef;
   threadId: ThreadId;
-  onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  onAddTerminalContext: AddTerminalContext;
   visible: boolean;
   keybindings: ResolvedKeybindingsConfig;
 }) {

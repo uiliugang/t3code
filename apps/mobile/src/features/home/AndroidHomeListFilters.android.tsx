@@ -29,8 +29,9 @@ export function HomeFilterTriggerButton(props: {
     >
       <View className="relative items-center justify-center">
         <SymbolView
-          name="slider.horizontal.3"
+          name="line.3.horizontal.decrease"
           size={iconSize}
+          emphasized={props.active}
           tintColorClassName="accent-foreground"
           type="monochrome"
         />
@@ -114,7 +115,7 @@ export function AndroidHomeListFilters(
             )}
           >
             <SymbolView
-              name={projectCount > 0 ? "folder" : "slider.horizontal.3"}
+              name={projectCount > 0 ? "folder" : "line.3.horizontal.decrease"}
               size={13}
               tintColorClassName={filterActive ? "accent-foreground" : "accent-foreground-muted"}
               type="monochrome"

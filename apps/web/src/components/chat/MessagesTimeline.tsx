@@ -727,7 +727,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? timelineEntries.find(
           (entry) =>
             (entry.kind === "message" &&
-              entry.message.role === "assistant" &&
+              (citationRequest.bookmark || entry.message.role === "assistant") &&
               entry.message.id === citationRequest.citation.messageId) ||
             ((entry.kind === "html-render" ||
               entry.kind === "sent-message" ||
@@ -981,6 +981,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     request: citationRequest,
     phase: citationRequest
       ? resolveCitationPhase({
+          bookmark: Boolean(citationRequest.bookmark),
           history: citationHistory,
           messageId: citationRequest.citation.messageId,
           entries: timelineEntries,

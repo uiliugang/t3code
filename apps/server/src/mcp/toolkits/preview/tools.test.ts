@@ -29,6 +29,11 @@ it("exports provider-compatible object schemas", () => {
     expect(schema.type, `${tool.name} must export a top-level object schema`).toBe("object");
     expect(schema.anyOf, `${tool.name} must not export a root anyOf`).toBeUndefined();
     expect(schema.oneOf, `${tool.name} must not export a root oneOf`).toBeUndefined();
+    if (tool.name === "preview_test") {
+      // Replays run in a fresh context and cannot act on a collaborator's tab.
+      expect(Object.keys(schema.properties ?? {}).sort()).toEqual(["id", "requestId", "version"]);
+      continue;
+    }
     if (tool.name === "preview_navigate") {
       expect(schemaHasMultipleAllOfDescriptions(schema)).toBe(false);
     }

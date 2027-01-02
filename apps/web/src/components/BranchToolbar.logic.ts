@@ -467,11 +467,15 @@ export function isBranchHoldCurrent(
 
 export function shouldPreserveWorktreeBaseBranch(input: {
   branch: string | null;
+  presetApplied?: boolean;
   allowed: boolean;
   lookupPending: boolean;
   lookupHasData: boolean;
 }): boolean {
-  return Boolean(input.branch && (input.allowed || (input.lookupPending && !input.lookupHasData)));
+  return Boolean(
+    input.branch &&
+    (input.presetApplied || input.allowed || (input.lookupPending && !input.lookupHasData)),
+  );
 }
 
 export function resolveBranchTriggerLabel(

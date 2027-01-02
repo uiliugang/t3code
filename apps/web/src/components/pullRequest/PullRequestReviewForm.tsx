@@ -1,9 +1,10 @@
+import { IncrementalReviewContext } from "./IncrementalReviewSession";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts";
 import { CheckIcon, MessageSquareIcon, XCircleIcon } from "lucide-react";
 import { getMessages, msg, useGT, useMessages, type Msg } from "gt-react";
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { use, useEffect, useState, type ReactNode, type RefObject } from "react";
 
 import {
   TextFieldDictationCover,
@@ -110,6 +111,7 @@ export function PullRequestReviewForm({
     if (!active) cancel();
   }, [active, cancel]);
   const clearSummary = usePullRequestReviewStore((store) => store.clearSummary);
+  const incremental = use(IncrementalReviewContext);
   const submitReview = useAtomCommand(pullRequestEnvironment.submitReview, {
     reportFailure: false,
   });
@@ -120,13 +122,19 @@ export function PullRequestReviewForm({
 
   const submit = async (verdict: (typeof VERDICTS)[number], text: string) => {
     const submittedComments = usePullRequestReviewStore.getState().drafts[reviewKey] ?? [];
-    if (pending || !canSubmit(verdict.value, text, submittedComments.length)) return;
+    if (
+      pending ||
+      incremental?.loading ||
+      !canSubmit(verdict.value, text, submittedComments.length)
+    )
+      return;
     const submittedBody = text;
     onPendingChange(true);
     const result = await submitReview({
       environmentId,
       input: {
         ...reference,
+        ...incremental?.reviewInput,
         ...(headSha === undefined ? {} : { expectedHeadSha: headSha }),
         verdict: verdict.value,
         body: submittedBody,
@@ -147,6 +155,7 @@ export function PullRequestReviewForm({
       onRefused();
       return;
     }
+    incremental?.complete(headSha, result.value, true);
     // Preserve comments and summary edits made during submission.
     removeComments(
       reviewKey,
@@ -174,6 +183,13 @@ export function PullRequestReviewForm({
 
   return (
     <>
+      {incremental ? (
+        <p className="mb-2 text-xs text-muted-foreground">
+          {headSha
+            ? gt`Review targets the PR head ${{ sha: headSha.slice(0, 9) }}`
+            : gt`The review target is unknown. Progress will not be updated.`}
+        </p>
+      ) : null}
       <TextFieldDictationCover speech={speech}>
         <PullRequestMarkdownTextarea
           ref={textareaRef}
@@ -227,6 +243,7 @@ export function PullRequestReviewForm({
           size="xs"
           disabled={
             speech.preparing ||
+            incremental?.loading ||
             pending ||
             selectedVerdict === undefined ||
             (!canSubmit(selectedVerdict.value, body, comments.length) && !speech.blocksSubmission)

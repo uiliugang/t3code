@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
 import { HttpClient } from "effect/http";
 
@@ -34,6 +35,7 @@ export class TextGenerators extends Context.Service<
     /** The runner for a text generator id, or undefined when the id names no text generator. */
     readonly runner: (
       id: ProviderInstanceId,
+      options?: { readonly strictJson: boolean },
     ) => Effect.Effect<TextGenerationOperations.Runner | undefined>;
     readonly listModels: (
       input: ListTextGeneratorModelsInput,
@@ -88,7 +90,7 @@ export const make = Effect.gen(function* () {
   });
 
   const runnerFor =
-    (config: TextGeneratorConfig): TextGenerationOperations.Runner =>
+    (config: TextGeneratorConfig, strictJson: boolean): TextGenerationOperations.Runner =>
     (request) => {
       const driver = TEXT_GENERATOR_DRIVERS[config.kind];
       const label = generatorLabel(config);
@@ -105,11 +107,30 @@ export const make = Effect.gen(function* () {
               cause: error,
             }),
         ),
-        Effect.flatMap((text) => TextGenerationOperations.decodeJsonReply(request, label, text)),
+        Effect.flatMap((text) =>
+          strictJson
+            ? // oxlint-disable-next-line t3code/no-inline-schema-compile -- Each request supplies its own output schema.
+              Schema.decodeEffect(Schema.fromJsonString(request.outputSchema))(text, {
+                onExcessProperty: "error",
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new TextGenerationError({
+                      operation: request.operation,
+                      detail: "Invalid structured reply.",
+                      cause,
+                    }),
+                ),
+              )
+            : TextGenerationOperations.decodeJsonReply(request, label, text),
+        ),
       );
     };
 
-  const runner = Effect.fn("TextGenerators.runner")(function* (id: ProviderInstanceId) {
+  const runner = Effect.fn("TextGenerators.runner")(function* (
+    id: ProviderInstanceId,
+    options?: { readonly strictJson: boolean },
+  ) {
     const config = yield* readConfig(id).pipe(Effect.orElseSucceed(() => undefined));
     if (config === undefined) return undefined;
     const label = generatorLabel(config);
@@ -122,7 +143,10 @@ export const make = Effect.gen(function* () {
           }),
         )) satisfies TextGenerationOperations.Runner;
     }
-    return TextGenerationOperations.withoutInvestigation(label, runnerFor(config));
+    return TextGenerationOperations.withoutInvestigation(
+      label,
+      runnerFor(config, options?.strictJson === true),
+    );
   });
 
   const listModels = Effect.fn("TextGenerators.listModels")(

@@ -52,6 +52,13 @@ describe("filterNewTaskBranches", () => {
 
 it.each([
   { mainBranchOnly: true, mode: "worktree", branch: "feature/a", expected: "team/origin/main" },
+  {
+    mainBranchOnly: true,
+    mode: "worktree",
+    branch: "release",
+    presetApplied: true,
+    expected: "release",
+  },
   { mainBranchOnly: false, mode: "worktree", branch: "feature/a", expected: "feature/a" },
   { mainBranchOnly: true, mode: "local", branch: "feature/a", expected: "feature/a" },
   { mainBranchOnly: true, mode: "worktree", branch: "master", expected: "master" },
@@ -76,9 +83,55 @@ it.each([
       ],
       projectCwd: "/repo",
       mainBranchOnly: input.mainBranchOnly,
+      presetApplied: "presetApplied" in input && input.presetApplied,
     }),
   ).toMatchObject({ mode: input.mode, branch: input.expected });
 });
+
+it("keeps allowed per-root bases when a non-Git container has no refs", () => {
+  const selection = {
+    mode: "worktree" as const,
+    branch: "main",
+    worktreePath: null,
+    baseRefByRootId: { api: "main", docs: "master" },
+  };
+  expect(
+    resolveNewTaskDraftWorkspace({
+      selection,
+      canChooseWorkspace: true,
+      defaultMode: "local",
+      defaultModeSettled: true,
+      isGitRepo: false,
+      multiRoot: true,
+      branches: [],
+      projectCwd: "/container",
+      mainBranchOnly: true,
+    }),
+  ).toEqual(selection);
+});
+
+it.each(["release", "main"])(
+  "drops restored per-root refs prohibited by a new main-only policy with base %s",
+  (branch) => {
+    const workspace = resolveNewTaskDraftWorkspace({
+      selection: {
+        mode: "worktree",
+        branch,
+        worktreePath: null,
+        baseRefByRootId: { api: "main", docs: "release" },
+      },
+      canChooseWorkspace: true,
+      defaultMode: "worktree",
+      defaultModeSettled: true,
+      isGitRepo: true,
+      branches: [{ name: "main", current: true, isDefault: true }],
+      projectCwd: "/repo",
+      mainBranchOnly: true,
+    });
+    expect(workspace.branch).toBe("main");
+    expect(workspace.baseRefByRootId).toBeUndefined();
+  },
+);
 
 describe("resolveNewTaskWorkspaceSelection", () => {
   const fallback = { mode: "worktree", branch: null, worktreePath: null } as const;

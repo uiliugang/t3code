@@ -172,6 +172,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.daxiangApprovalSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.meituanOidcSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlToolsRefresh]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverGetIncidents]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetTraceDiagnostics]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetProcessDiagnostics]: AuthDiagnosticsReadScope,
   // Thread load balancing reads host load, so it needs thread scope rather than diagnostics scope.
@@ -229,9 +230,16 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsChecks]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsActivity]: AuthOrchestrationReadScope,
+  [WS_METHODS.runtimeDebugGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.runtimeDebugAct]: AuthOrchestrationOperateScope,
+  [WS_METHODS.modelComparisonCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.modelComparisonGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.modelComparisonAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.pullRequestsReviewGuide]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsThreadComments]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsDiffFileContents]: AuthOrchestrationReadScope,
+  [WS_METHODS.pullRequestsReviewProgress]: AuthOrchestrationReadScope,
+  [WS_METHODS.pullRequestsCompare]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsFilesViewed]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsChangeBreakdown]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsInvalidate]: AuthOrchestrationReadScope,
@@ -405,6 +413,8 @@ const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (method === ORCHESTRATION_V2_WS_METHODS.changeTaskBudget)
+    return [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   // The enclosed HTTP route checks its own scope against the approved socket principal.
   if (method === WS_METHODS.serverNoiseHttp || method === WS_METHODS.serverNoiseHttpUpload)
     return [];

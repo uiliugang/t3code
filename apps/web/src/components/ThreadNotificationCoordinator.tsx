@@ -1,3 +1,4 @@
+import { commandNotifications } from "./terminal/commandNotifications";
 import { getMessages, msg, mSource } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import {
@@ -845,7 +846,9 @@ export function startThreadNotifications(
     return entry;
   };
 
+  const syncCommandNotifications = commandNotifications(registry, router, activeThread);
   const syncEnvironments = () => {
+    syncCommandNotifications(registry.get(environmentSummaries.environmentIdsAtom));
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
     const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
     if (!enabled) closeToasts(() => true);
@@ -977,6 +980,7 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
+    syncCommandNotifications([]);
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();

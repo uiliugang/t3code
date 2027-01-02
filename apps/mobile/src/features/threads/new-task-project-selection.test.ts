@@ -1,16 +1,27 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { type HomeProjectScope } from "../home/homeThreadList";
 import {
+  automaticPresetProject,
   filterProjectScopes,
   getProjectScopeSelectionTarget,
   isSameRepository,
   newTaskDestination,
   newTaskListEnvironmentId,
+  presetEditorEnvironments,
   resolveDraftProjectSelection,
   resolveEnvironmentProjectMatch,
+  resolvePresetProject,
   resolveNewTaskScratchOption,
 } from "./new-task-project-selection";
 
@@ -107,6 +118,94 @@ describe("newTaskListEnvironmentId", () => {
 });
 
 describe("resolveEnvironmentProjectMatch", () => {
+  it("balances automatic presets only across permitted copies of the repository folder", () => {
+    const checkout = (machine: string, folder = "web") => {
+      const rootPath = `/${machine}/repo`;
+      const project = makeProject(folder, machine, {
+        repositoryKey: "github.com/t3tools/t3code",
+        workspaceRoot: `${rootPath}/${folder}`,
+      });
+      return { ...project, repositoryIdentity: { ...project.repositoryIdentity!, rootPath } };
+    };
+    const local = checkout("local");
+    const idle = checkout("idle");
+    const projects = [
+      local,
+      idle,
+      checkout("wrong", "server"),
+      checkout("reader"),
+      checkout("no-git"),
+      checkout("offline"),
+      checkout("missing-model"),
+    ];
+    const instanceId = ProviderInstanceId.make("codex");
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: IsoDateTime.make("2026-12-01T00:00:00Z"),
+      models: [{ slug: "M", name: "M", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    };
+    const loads: string[] = [];
+    const select = (busy: string, model = "M") =>
+      automaticPresetProject(
+        projects,
+        local,
+        { instanceId, model, workspace: "worktree", runtimeMode: "approval-required" },
+        projects,
+        (id) =>
+          id === "offline"
+            ? null
+            : {
+                canOperate: id !== "reader",
+                canWrite: id !== "no-git",
+                config: {
+                  providers: id === "missing-model" ? [{ ...provider, models: [] }] : [provider],
+                  settings: DEFAULT_SERVER_SETTINGS,
+                },
+              },
+        (id) => {
+          loads.push(id);
+          return {
+            pending: busy === "sampling",
+            receivedAt: 100_000,
+            resources: {
+              sampledAt: 1,
+              cpuCount: 8,
+              cpuUtilization: busy === id || busy === "all" ? 0.99 : 0.1,
+              availableMemoryBytes: 8000,
+              totalMemoryBytes: 16000,
+            },
+          };
+        },
+        100_000,
+      );
+    expect(select("local")).toBe(idle);
+    expect(loads).toEqual(["local", "idle"]);
+    expect(select("idle")).toBe(local);
+    for (const target of [select("all"), select("sampling"), select("idle", "retired")]) {
+      expect(target).toBeNull();
+      expect(presetEditorEnvironments(null, target, local.environmentId)).toEqual({
+        targetId: null,
+        optionsId: local.environmentId,
+      });
+    }
+    expect(presetEditorEnvironments(null, select("local"), local.environmentId)).toEqual({
+      targetId: idle.environmentId,
+      optionsId: idle.environmentId,
+    });
+    expect(presetEditorEnvironments(idle.environmentId, null, local.environmentId)).toEqual({
+      targetId: idle.environmentId,
+      optionsId: idle.environmentId,
+    });
+  });
+
   it("follows the same repository onto the target machine", () => {
     const selected = makeProject("t3code", "mac", { repositoryKey: "github.com/t3tools/t3code" });
     const target = [
@@ -128,6 +227,9 @@ describe("resolveEnvironmentProjectMatch", () => {
     };
     const root = at("root", "server", "/srv/t3code", "");
     const web = at("web", "server", "/srv/t3code", "/apps/web");
+    const source = at("mine", "mac", "/work/t3code", "/apps/web");
+    expect(resolvePresetProject([source, root, web], source, web.environmentId)).toBe(web);
+    expect(resolvePresetProject([source, root], source, web.environmentId)).toBeNull();
 
     expect(
       resolveEnvironmentProjectMatch([root, web], at("mine", "mac", "/work/t3code", "/apps/web")),

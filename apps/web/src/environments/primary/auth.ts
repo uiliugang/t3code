@@ -25,6 +25,7 @@ import {
 
 import { PrimaryEnvironmentHttpClient } from "./httpClient";
 import { readDesktopPrimaryBearerToken, refreshDesktopPrimaryBearerToken } from "./desktopAuth";
+import { hasHostedPairingRequest } from "../../hostedPairing";
 import { runPrimaryHttp } from "../../lib/runtime";
 import { getMessages, msg } from "gt-react";
 
@@ -169,7 +170,8 @@ const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
 
 export function peekPairingTokenFromUrl(): string | null {
-  return getPairingTokenFromUrl(new URL(window.location.href));
+  const url = new URL(window.location.href);
+  return hasHostedPairingRequest(url) ? null : getPairingTokenFromUrl(url);
 }
 
 export function stripPairingTokenFromUrl() {

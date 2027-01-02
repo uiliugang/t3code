@@ -30,6 +30,65 @@ import {
   WorkspaceRepositoryResolver,
 } from "./WorkspaceRepositoryResolver.ts";
 
+const projectionStoreMock = (
+  readProjection: () => Effect.Effect<{
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  }>,
+  runId: RunId,
+  nodeLineageReads?: Ref.Ref<number>,
+) => ({
+  getRunCheckoutCommands: () =>
+    readProjection().pipe(
+      Effect.map((current) => {
+        const run = current.runs.find((item) => item.id === runId);
+        if (!run) return { run: null, commands: [] };
+        return {
+          run: { id: run.id, rootNodeId: run.rootNodeId, providerThreadId: run.providerThreadId },
+          commands: current.turnItems
+            .filter(
+              (
+                item,
+              ): item is Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }> =>
+                item.type === "command_execution" &&
+                item.runId === runId &&
+                item.status === "completed",
+            )
+            .toSorted((left, right) => left.ordinal - right.ordinal)
+            .map((item) => ({
+              id: item.id,
+              ordinal: item.ordinal,
+              nodeId: item.nodeId,
+              parentItemId: item.parentItemId,
+              providerThreadId: item.providerThreadId,
+              input: item.input,
+              cwd: item.cwd ?? null,
+              exitCode: item.exitCode ?? null,
+              outputIndicatesFailure: item.outputIndicatesFailure === true,
+            })),
+        };
+      }),
+    ),
+  getRunNodeLineage: () =>
+    (nodeLineageReads === undefined
+      ? Effect.void
+      : Ref.update(nodeLineageReads, (count) => count + 1)
+    ).pipe(
+      Effect.andThen(readProjection()),
+      Effect.map((current) =>
+        current.nodes
+          .filter((node) => node.runId === runId)
+          .map((node) => ({
+            id: node.id,
+            parentNodeId: node.parentNodeId,
+            kind: node.kind,
+            runId: node.runId,
+          })),
+      ),
+    ),
+});
+
 it.effect.each([
   "ordinary",
   "group",
@@ -239,12 +298,13 @@ it.effect.each([
           ...current,
           turnItems: [command(1, "node switch-branch.js")],
         }));
+      const nodeLineageReads = yield* Ref.make(0);
       const layer = RunCheckoutReconciler.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(ProjectionStoreV2)({
-              getThreadRecords: () => Ref.get(projection),
               getThreadShell: () => Ref.get(projection).pipe(Effect.map(threadShellFromProjection)),
+              ...projectionStoreMock(() => Ref.get(projection), run.id, nodeLineageReads),
             }),
             Layer.mock(WorkspaceRepositoryResolver)({
               inspect: (cwd) =>
@@ -348,6 +408,7 @@ it.effect.each([
         if (scenario === "branch-only") assert.equal(after.branch, "feature/actual");
         assert.isEmpty(refreshed);
       }
+      if (scenario === "branch-only") assert.equal(yield* Ref.get(nodeLineageReads), 0);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
@@ -402,8 +463,8 @@ it.effect.each(["non-git", "inspect-error"] as const)(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(ProjectionStoreV2)({
-              getThreadRecords: () => Ref.get(projection),
               getThreadShell: () => Ref.get(projection).pipe(Effect.map(threadShellFromProjection)),
+              ...projectionStoreMock(() => Ref.get(projection), run.id),
             }),
             Layer.mock(WorkspaceRepositoryResolver)({
               inspect: () => Effect.die("unexpected inspection"),

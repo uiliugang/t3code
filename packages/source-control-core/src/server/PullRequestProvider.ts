@@ -613,6 +613,27 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ProviderViewerPermissions, PullRequestProviderError>;
 
+  /** Keep identity, access checks and the entire review under a single credential. */
+  readonly withReviewCredential?: <A, E, R>(
+    input: ProviderRepositoryRef,
+    use: (identity: {
+      readonly accountId: string;
+      readonly viewer: string;
+    }) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | PullRequestProviderError, R>;
+
+  readonly compareCommits?: (
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      readonly from: string;
+      readonly to: string;
+      readonly cursor?: string | undefined;
+    },
+  ) => Effect.Effect<
+    ProviderDiffSlice & { readonly historyRewritten: boolean },
+    PullRequestProviderError
+  >;
+
   readonly getDiff: (
     input: ProviderRepositoryRef & {
       readonly number: number;

@@ -3682,7 +3682,17 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
               }),
           },
         });
-        const turn = yield* thread.startTurn("Continue.");
+        let prompts = 0;
+        const retries: number[] = [];
+        const turn = yield* thread.startTurn("Continue.", {
+          onPromptOffer: Effect.sync(() => {
+            prompts++;
+          }),
+          onRetryOffer: (ordinal) =>
+            Effect.sync(() => {
+              retries.push(ordinal);
+            }),
+        });
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
           yield* harness
             .awaitEventOf(
@@ -3751,6 +3761,9 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         assert.lengthOf(harness.terminals(), 1);
         const starts = controller.requests().filter((r) => r.method === "turn/start");
         assert.lengthOf(starts, mode === "stop-preparing" ? 2 : 1 + maxRetries);
+        assert.equal(prompts, 1);
+        assert.lengthOf(retries, starts.length - 1);
+        if (mode === "recover") assert.deepEqual(retries, [2]);
         for (const start of starts.slice(1)) {
           const params = start.params as { readonly input: unknown };
           assert.deepEqual(params.input, []);
@@ -8298,6 +8311,70 @@ describe("CodexAdapter fork customizations", () => {
       assert.isFalse(harness.session.isThreadArchived!(thread.currentProviderThread()));
       yield* harness.session.unloadThread!({
         providerThread: thread.currentProviderThread(),
+        archive: true,
+      });
+      assert.lengthOf(
+        controller.requests().filter((r) => r.method === "thread/archive"),
+        2,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("remembers an archived thread after the adapter reopens its session", () =>
+    Effect.gen(function* () {
+      const { adapter, harness, thread, controller } = yield* openCodexHarness({
+        scenario: "codex-archive-across-sessions",
+        client: {
+          onRequest: (method, params, _ctrl, fallback) => {
+            if (
+              method === "thread/fork" &&
+              controller.requests().filter((r) => r.method === "thread/fork").length === 1
+            ) {
+              return Effect.fail(
+                codexRpcError(
+                  method,
+                  -32600,
+                  `session ${(params as { readonly threadId: string }).threadId} is archived`,
+                ),
+              );
+            }
+            return fallback();
+          },
+        },
+      });
+      const archivedThread = thread.currentProviderThread();
+      yield* harness.session.unloadThread!({
+        providerThread: archivedThread,
+        archive: true,
+      });
+      const reopened = yield* AdapterHarness.open(adapter, {
+        threadId: ThreadId.make("thread-codex-archive-across-sessions-reopened"),
+        providerSessionId: ProviderSessionId.make(
+          "provider-session-codex-archive-across-sessions-reopened",
+        ),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        promptSuggestions: Effect.succeed(false),
+        backgroundCompaction: Effect.succeed(false),
+      });
+      assert.isTrue(reopened.session.isThreadArchived!(archivedThread));
+      yield* reopened.session.unloadThread!({
+        providerThread: archivedThread,
+        archive: true,
+      });
+      assert.lengthOf(
+        controller.requests().filter((r) => r.method === "thread/archive"),
+        1,
+      );
+      yield* reopened.session.forkThread!({
+        sourceProviderThread: archivedThread,
+        targetThreadId: ThreadId.make("codex-rearchive-after-reopen-target"),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      assert.isFalse(reopened.session.isThreadArchived!(archivedThread));
+      yield* reopened.session.unloadThread!({
+        providerThread: archivedThread,
         archive: true,
       });
       assert.lengthOf(

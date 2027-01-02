@@ -48,6 +48,7 @@ import * as PlusRelease from "./PlusReleaseService.ts";
 import * as DeliveryCommitVerification from "./DeliveryCommitVerificationService.ts";
 import {
   decideDelivery,
+  deliveryNeedsAcceptance,
   isReleaseSkipped,
   resolveDeliveryWorkItemStatus,
 } from "./deliveryDecision.ts";
@@ -1238,32 +1239,39 @@ export const layer = Layer.effect(
         ) {
           return { kind: "synced" } as const;
         }
-        const current = yield* items.get(item.id);
-        if (
-          current.version !== item.version ||
-          current.delivery?.scope.confirmedRevision !== scope.revision
-        )
-          return { kind: "skipped" } as const;
-        yield* issues.setState({ ...target, state });
-        const verified = yield* issues.read({
-          ...target,
-          includeTransitions: false,
-          forceRefresh: true,
-        });
-        if (verified.stateCategory !== "done")
-          return yield* new WorkItemError({
-            code: "execution",
-            message: "The external issue completion could not be confirmed.",
-          });
-        item = yield* items.recordDelivery(item.id, item.version, {
-          ...delivery,
-          syncedRevision: scope.revision,
-          externalState: verified.state,
-          externalStateCategory: verified.stateCategory,
-          syncError: null,
-        });
-        if (item.delivery) delivery = item.delivery;
-        onWritten?.(item);
+        // Acquire before the final read, outside the global writer and SQLite transaction.
+        return yield* items.withDeliveryCompletionLock(
+          item.id,
+          Effect.gen(function* () {
+            const current = yield* items.get(item.id);
+            if (
+              current.version !== item.version ||
+              deliveryNeedsAcceptance(current) ||
+              current.delivery?.scope.confirmedRevision !== scope.revision
+            )
+              return { kind: "skipped" } as const;
+            yield* issues.setState({ ...target, state });
+            const verified = yield* issues.read({
+              ...target,
+              includeTransitions: false,
+              forceRefresh: true,
+            });
+            if (verified.stateCategory !== "done")
+              return yield* new WorkItemError({
+                code: "execution",
+                message: "The external issue completion could not be confirmed.",
+              });
+            item = yield* items.recordDelivery(item.id, item.version, {
+              ...current.delivery,
+              syncedRevision: scope.revision,
+              externalState: verified.state,
+              externalStateCategory: verified.stateCategory,
+              syncError: null,
+            });
+            onWritten?.(item);
+            return { kind: "synced" } as const;
+          }),
+        );
       }
       return { kind: "synced" } as const;
     });

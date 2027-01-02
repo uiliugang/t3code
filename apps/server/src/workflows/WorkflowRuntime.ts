@@ -2,6 +2,7 @@
 // change while the server runs. A file that loads replaces what it defined before; one that does
 // not keeps its last good version running. With no definitions there is no engine, unless runs
 // from before are kept: then one with nothing registered serves their history.
+import * as BrowserTests from "../preview/BrowserTests.ts";
 import * as NodeAsyncHooks from "node:async_hooks";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the CommonJS cache is cleared in the same tick as the import.
 import * as NodeFS from "node:fs";
@@ -1100,6 +1101,7 @@ export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const override = yield* definitionsOverride;
     const config = yield* ServerConfig.ServerConfig;
+    const tests = yield* Effect.serviceOption(BrowserTests.BrowserTests);
     const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -1114,7 +1116,15 @@ export const layer = Layer.effectContext(
             (engine) => (definitions) =>
               engine
                 .layer(definitions)
-                .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
+                .pipe(
+                  Layer.provide(WorkflowAgentThreads.layer),
+                  Layer.provide(forge),
+                  Layer.provide(
+                    Option.isSome(tests)
+                      ? Layer.succeed(BrowserTests.BrowserTests, tests.value)
+                      : Layer.empty,
+                  ),
+                ),
           ),
           where,
           sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(

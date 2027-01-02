@@ -107,6 +107,7 @@ export class SshEnvironmentGateway extends Context.Service<
 export interface ApprovedNoiseConnection {
   readonly socket: Socket.Socket;
   readonly authSessionState: AuthSessionState;
+  readonly wsAckWindow?: number;
 }
 
 /** A direct address to open Noise against instead of the relay tunnel. */

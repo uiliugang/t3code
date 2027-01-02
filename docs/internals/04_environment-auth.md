@@ -44,6 +44,22 @@ model.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
 
+## Private message bookmarks
+
+An ordinary environment session identifies a grant. Pairing subjects, device names, message
+authors and shared permissions cannot identify the same person on another device. A person
+therefore enrolls with a separate random bookmark key for this environment. Only its digest
+identifies the collection. Unlocking issues a revocable proof bound to the current session.
+Clients retain the proof locally and must unlock again when the session changes. A lost
+personal key cannot be recovered from the database.
+
+The bookmark RPC requires orchestration read access. It resolves the owner from the proof
+and the authenticated session on every call. Project exclusions in
+`message_bookmark_restrictions` further limit source access for that owner. They leave the
+owner's personal notes editable. Guest links, MCP and scheduled tasks have no personal proof.
+Source text is read from live projections for explicit actions and stays out of the bookmark
+table and sync feed.
+
 ## Personal data
 
 A user role is not an author. Ordinary pairing establishes a session, not an account. Only a

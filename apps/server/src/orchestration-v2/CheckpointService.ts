@@ -241,6 +241,13 @@ export interface CheckpointServiceV2Shape {
     sequence: number;
     baseline?: VerificationCandidateManifest;
   }) => VerificationOperation<VerificationCandidateManifest>;
+  readonly restoreVerificationManifest: (input: {
+    repositories: ReadonlyArray<VerificationWorkspace>;
+    runId: VerificationRunId;
+    sequence: number;
+    candidate: VerificationCandidateManifest;
+    manifest: VerificationCandidateManifest;
+  }) => VerificationOperation<void>;
   readonly verifyVerificationManifest: (input: {
     repositories: ReadonlyArray<VerificationWorkspace>;
     manifest: VerificationCandidateManifest;
@@ -1118,27 +1125,30 @@ export const layer: Layer.Layer<
           const files =
             !previousExists || range?.unchanged === true
               ? []
-              : yield* Effect.all([
-                  checkpointStore.diffCheckpoints({
-                    ...refs,
-                    fallbackFromToHead: false,
-                    ignoreWhitespace: false,
-                    format: "numstat",
-                    // An earlier checkpoint can predate a nested folder getting its own scope.
-                    ...(input.excludePaths === undefined
-                      ? {}
-                      : { excludePaths: input.excludePaths }),
-                  }),
-                  checkpointStore.listAuthoredPaths(refs).pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("orchestration V2 checkpoint authored paths failed", {
-                        scopeId: input.scope.id,
-                        checkpointRef,
-                        cause: String(cause),
-                      }).pipe(Effect.as(null)),
+              : yield* Effect.all(
+                  [
+                    checkpointStore.diffCheckpoints({
+                      ...refs,
+                      fallbackFromToHead: false,
+                      ignoreWhitespace: false,
+                      format: "numstat",
+                      // An earlier checkpoint can predate a nested folder getting its own scope.
+                      ...(input.excludePaths === undefined
+                        ? {}
+                        : { excludePaths: input.excludePaths }),
+                    }),
+                    checkpointStore.listAuthoredPaths(refs).pipe(
+                      Effect.catch((cause) =>
+                        Effect.logWarning("orchestration V2 checkpoint authored paths failed", {
+                          scopeId: input.scope.id,
+                          checkpointRef,
+                          cause: String(cause),
+                        }).pipe(Effect.as(null)),
+                      ),
                     ),
-                  ),
-                ]).pipe(
+                  ],
+                  { concurrency: 2 },
+                ).pipe(
                   Effect.map(([diff, authoredPaths]) =>
                     parseTurnDiffFilesFromNumstat(diff)
                       .filter((file) => !isGitImport(file, authoredPaths))
@@ -1902,13 +1912,14 @@ export const layer: Layer.Layer<
         );
       const result = snapshot[0];
       if (!result || result.captureIncomplete) return yield* incomplete();
-      const nested = yield* residualNestedRepositories(cwd).pipe(
+      const nested = yield* residualNestedRepositories(cwd, { restrictSymlinks: true }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.mapError(unavailable),
       );
       if (
         nested.length > 0 ||
+        (yield* hasVerificationGitlink(cwd, ["ls-files", "--stage", "-z"])) ||
         (yield* hasVerificationGitlink(cwd, ["ls-tree", "-r", "-z", result.tree]))
       )
         return yield* incomplete();
@@ -1931,6 +1942,8 @@ export const layer: Layer.Layer<
           !repositories.length ||
           repositories.length > 32 ||
           new Set(repositories.map((repo) => repo.repoKey)).size !== repositories.length ||
+          new Set(repositories.map((repo) => repo.identity.commonDir)).size !==
+            repositories.length ||
           !Number.isSafeInteger(sequence) ||
           sequence < 0 ||
           (baseline && baseline.repoSnapshots.length !== repositories.length)
@@ -1999,6 +2012,135 @@ export const layer: Layer.Layer<
         );
       });
 
+    const workspaceChanged = () =>
+      new VerificationError({
+        code: "execution",
+        reasonCode: "workspace_changed",
+        message: "Workspace changed during optimization.",
+      });
+    const restoreVerificationManifest: CheckpointServiceV2Shape["restoreVerificationManifest"] =
+      Effect.fn("CheckpointService.restoreVerificationManifest")(function* ({
+        repositories,
+        runId,
+        sequence,
+        candidate,
+        manifest,
+      }) {
+        if (
+          !isManifest(candidate) ||
+          !isManifest(manifest) ||
+          candidate.baselineBundleSha !== manifest.baselineBundleSha ||
+          computeCandidateBundleSha(candidate.repoSnapshots) !== candidate.candidateBundleSha ||
+          repositories.length !== candidate.repoSnapshots.length ||
+          computeCandidateBundleSha(manifest.repoSnapshots) !== manifest.candidateBundleSha ||
+          repositories.length !== manifest.repoSnapshots.length ||
+          new Set(repositories.map((repo) => repo.repoKey)).size !== repositories.length ||
+          new Set(repositories.map((repo) => repo.identity.commonDir)).size !== repositories.length
+        )
+          return yield* incomplete();
+        return yield* lockVerification(
+          repositories,
+          Effect.gen(function* () {
+            const plan = yield* Effect.forEach(repositories, (repo) =>
+              Effect.gen(function* () {
+                const target = manifest.repoSnapshots.find((s) => s.repoKey === repo.repoKey);
+                const expected = candidate.repoSnapshots.find((s) => s.repoKey === repo.repoKey);
+                const prefix = `refs/t3/verification/${runId}/${computeRepoKeyHash(repo.repoKey)}/attempt-`;
+                if (
+                  !expected ||
+                  !sameRepo(repo, expected) ||
+                  expected.checkpointRef !== prefix + sequence ||
+                  !target ||
+                  !sameRepo(repo, target) ||
+                  repo.identity.gitDir === repo.identity.commonDir ||
+                  !verificationRef.test(target.checkpointRef) ||
+                  !target.checkpointRef.startsWith(prefix)
+                )
+                  return yield* unavailable();
+                const pinned = (yield* verificationGit(repo.cwd, [
+                  "rev-parse",
+                  "--verify",
+                  target.checkpointRef,
+                ])).trim();
+                if (
+                  pinned !== target.candidateCommitSha ||
+                  (yield* verificationGit(repo.cwd, [
+                    "rev-parse",
+                    "--verify",
+                    pinned + "^{tree}",
+                  ])).trim() !== target.candidateTreeSha
+                )
+                  return yield* unavailable();
+                const before = yield* strictSnapshot(repo, expected.checkpointRef);
+                if (before.tree !== expected.candidateTreeSha) return yield* workspaceChanged();
+                return { repo, target, before };
+              }),
+            );
+            // Pin the object IDs under all checkout leases. Never follow a mutable ref during restore.
+            const write = Effect.fn("CheckpointService.restoreVerificationTree")(function* (
+              repo: VerificationWorkspace,
+              commit: string,
+            ) {
+              if (
+                !(yield* identityMatches(repo)) ||
+                !(yield* checkpointStore
+                  .restoreCheckpoint({
+                    cwd: repo.cwd,
+                    checkpointRef: CheckpointRef.make(commit),
+                    fallbackToHead: false,
+                  })
+                  .pipe(Effect.mapError(unavailable)))
+              )
+                return yield* unavailable();
+            });
+            const touched: typeof plan = [];
+            yield* Effect.gen(function* () {
+              for (const entry of plan) {
+                const { repo, target, before } = entry;
+                if (before.tree === target.candidateTreeSha) continue;
+                // External editors do not participate in the checkout leases.
+                if (
+                  plan.length > 1 &&
+                  (yield* strictSnapshot(repo, target.checkpointRef)).tree !== before.tree
+                )
+                  return yield* workspaceChanged();
+                touched.push(entry);
+                yield* write(repo, target.candidateCommitSha);
+              }
+              for (const { repo, target } of plan) {
+                if (
+                  (yield* strictSnapshot(repo, target.checkpointRef)).tree !==
+                  target.candidateTreeSha
+                )
+                  return yield* unavailable();
+              }
+            }).pipe(
+              Effect.onError(() =>
+                Effect.forEach(
+                  touched.toReversed(),
+                  ({ repo, target, before }) =>
+                    strictSnapshot(repo, target.checkpointRef).pipe(
+                      Effect.flatMap((current) =>
+                        current.tree === target.candidateTreeSha
+                          ? write(repo, before.commit)
+                          : Effect.fail(workspaceChanged()),
+                      ),
+                      Effect.catch(() =>
+                        Effect.logWarning("Verification restore compensation failed", {
+                          runId,
+                          repoKey: repo.repoKey,
+                        }),
+                      ),
+                    ),
+                  { discard: true },
+                ),
+              ),
+              Effect.uninterruptible,
+            );
+          }),
+        );
+      });
+
     const verifyVerificationManifest: CheckpointServiceV2Shape["verifyVerificationManifest"] =
       Effect.fn("CheckpointService.verifyVerificationManifest")(function* ({
         repositories,
@@ -2009,6 +2151,12 @@ export const layer: Layer.Layer<
           Effect.gen(function* () {
             const missing = new Map(manifest.repoSnapshots.map((repo) => [repo.repoKey, repo]));
             const drifted = new Set<string>();
+            if (
+              missing.size !== manifest.repoSnapshots.length ||
+              new Set(repositories.map((repo) => repo.identity.commonDir)).size !==
+                repositories.length
+            )
+              return yield* incomplete();
             for (const repo of repositories) {
               const expected = missing.get(repo.repoKey);
               missing.delete(repo.repoKey);
@@ -2084,6 +2232,7 @@ export const layer: Layer.Layer<
 
     return CheckpointServiceV2.of({
       captureVerificationManifest,
+      restoreVerificationManifest,
       verifyVerificationManifest,
       diffTreesRaw,
       deleteVerificationRefs,

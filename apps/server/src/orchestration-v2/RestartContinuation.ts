@@ -57,6 +57,9 @@ function restartContinuationBlockReason(
   const { thread } = projection;
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";
+  // A task delegated from a linked environment is continued by its parent environment,
+  // whose budget and authorization this server cannot verify after a restart.
+  if (thread.delegatedFrom != null) return "delegated-from-link";
   if (thread.settledOverride === "settled") return "settled";
   if (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now))
     return "snoozed";
@@ -388,6 +391,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         // A client send would release all holds. An agent's source distinguishes manual and idle compactions.
         creationSource: compact?.createdBy === "agent" ? compact.creationSource : "server",
         restartContinuationOfRunId: input.sourceRunId,
+        automaticRetry: true,
       })
       .pipe(
         Effect.flatMap(({ storedEvents, replayed }) => {

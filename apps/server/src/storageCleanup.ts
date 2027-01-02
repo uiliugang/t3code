@@ -75,7 +75,7 @@ import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointServi
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
-import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/usageLimitRecovery.ts";
+import { MAX_OVERDUE_ARM_MS, explicitLimitResume } from "./orchestration-v2/usageLimitRecovery.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
@@ -426,9 +426,16 @@ function heldForLimitRecovery(
     return false;
   const resetMs = Date.parse(thread.usageLimitResetAt);
   const recovery = thread.limitRecovery;
+  // Mirror the Orchestrator: workflow steps and tasks delegated from a linked environment
+  // are not auto-resumed, but an explicit per-thread resume still holds the worktree.
+  const automaticLimitRecovery =
+    thread.delegatedFrom == null && thread.lineage.workflowStep !== true;
   if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
     // An auto-resume holds until its continuation replaces the failed run.
-    return recovery.autoResume || (recovery.snooze === true && resetMs > now);
+    return (
+      (recovery.autoResume === true && (explicitLimitResume(recovery) || automaticLimitRecovery)) ||
+      (recovery.snooze === true && resetMs > now)
+    );
   // The recovery worker arms this failure on a later tick; hold it until then.
   // Like the worker, skip a reset that had already passed when the run ended
   // or that is too overdue to arm.
@@ -438,7 +445,10 @@ function heldForLimitRecovery(
     now - resetMs > MAX_OVERDUE_ARM_MS
   )
     return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
+  return (
+    (settings.autoResumeLimitedThreads && automaticLimitRecovery) ||
+    (settings.snoozeLimitedThreads && resetMs > now)
+  );
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -652,6 +662,47 @@ const make = Effect.gen(function* () {
   const sweepRemoteHeads = new Map<string, string>();
   const nextPrBranch = new Map<string, string>();
   const sweepMergedCommitsByBase = new Map<string, ReadonlySet<string>>();
+  // Successful pre-lease local-changes checks shared by branch and worktree cleanup within one sweep.
+  const sweepLocalChanges = new Map<string, string | null>();
+  const lookupSweepLocalChanges = (
+    worktreePathKey: string,
+    keepWhen: WorktreeCleanupRules["worktreeKeepWhen"],
+  ): Option.Option<string | null> => {
+    const exactKey = `${worktreePathKey}\0${keepWhen}`;
+    if (sweepLocalChanges.has(exactKey)) {
+      return Option.some(sweepLocalChanges.get(exactKey)!);
+    }
+    if (keepWhen === "any-local-files") {
+      const uncommitted = sweepLocalChanges.get(`${worktreePathKey}\0uncommitted-changes`);
+      if (uncommitted !== undefined && uncommitted !== null) {
+        return Option.some(uncommitted);
+      }
+    } else if (keepWhen === "uncommitted-changes") {
+      if (sweepLocalChanges.get(`${worktreePathKey}\0any-local-files`) === null) {
+        return Option.some(null);
+      }
+    } else if (keepWhen === "tracked-changes") {
+      if (
+        sweepLocalChanges.get(`${worktreePathKey}\0uncommitted-changes`) === null ||
+        sweepLocalChanges.get(`${worktreePathKey}\0any-local-files`) === null
+      ) {
+        return Option.some(null);
+      }
+    }
+    return Option.none();
+  };
+  const recordSweepLocalChanges = (
+    worktreePathKey: string,
+    keepWhen: WorktreeCleanupRules["worktreeKeepWhen"],
+    reason: string | null,
+  ) => {
+    sweepLocalChanges.set(`${worktreePathKey}\0${keepWhen}`, reason);
+  };
+  const invalidateSweepLocalChanges = (worktreePathKey: string) => {
+    sweepLocalChanges.delete(`${worktreePathKey}\0tracked-changes`);
+    sweepLocalChanges.delete(`${worktreePathKey}\0uncommitted-changes`);
+    sweepLocalChanges.delete(`${worktreePathKey}\0any-local-files`);
+  };
   // Unmerged (repo, branch, sha) PR proofs reused across automatic sweeps until TTL, merge, or manual run.
   const unmergedBranchPrCache = new Map<
     string,
@@ -729,10 +780,13 @@ const make = Effect.gen(function* () {
       readonly projectId: ProjectId;
       readonly defaultHead: string | undefined;
       readonly remoteHeads: ReadonlyMap<string, string | null>;
+      readonly seededByMergeKey: string | null;
       readonly checkedAt: number;
       readonly expiresAt: number;
     }
   >();
+  const mergeRepositoryEventKey = (canonicalKey: string | null, number: number): string | null =>
+    canonicalKey === null ? null : `${canonicalKey}\0${number}`;
   // Remote HEAD symref lookups reused across automatic sweeps when refs/remotes/<remote>/HEAD is absent.
   const remoteDefaultBranchCache = new Map<
     string,
@@ -3502,24 +3556,39 @@ const make = Effect.gen(function* () {
       string,
       {
         readonly resourcePath: string;
+        readonly canonicalPathKey: string;
         readonly rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">;
       }
     >();
     const workspaceLocalChangesCache = yield* Cache.makeWith(
       (key: string) => {
         const input = workspaceLocalChangesInputs.get(key)!;
-        return localChangesReason(input.resourcePath, input.rules);
+        const cached = lookupSweepLocalChanges(
+          input.canonicalPathKey,
+          input.rules.worktreeKeepWhen,
+        );
+        if (Option.isSome(cached)) return Effect.succeed(cached.value);
+        return localChangesReason(input.resourcePath, input.rules).pipe(
+          Effect.tap((reason) =>
+            Effect.sync(() => {
+              recordSweepLocalChanges(input.canonicalPathKey, input.rules.worktreeKeepWhen, reason);
+            }),
+          ),
+        );
       },
       { capacity: 512, timeToLive: successOnlyTtl },
     );
     const checkWorkspaceLocalChanges = (
       resourcePath: string,
       rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">,
-    ) => {
-      const key = `${resourcePath}\0${rules.worktreeKeepWhen}`;
-      workspaceLocalChangesInputs.set(key, { resourcePath, rules });
-      return Cache.get(workspaceLocalChangesCache, key);
-    };
+    ) =>
+      canonical(resourcePath).pipe(
+        Effect.flatMap((canonicalPathKey) => {
+          const key = `${canonicalPathKey}\0${rules.worktreeKeepWhen}`;
+          workspaceLocalChangesInputs.set(key, { resourcePath, canonicalPathKey, rules });
+          return Cache.get(workspaceLocalChangesCache, key);
+        }),
+      );
     type WorkspaceGroupMemberCheck = {
       readonly member: CleanupThreadShell;
       readonly rules: WorktreeCleanupRules;
@@ -4248,12 +4317,28 @@ const make = Effect.gen(function* () {
               recordWait(terminalWaitTargets, thread.projectId, waitPaths);
               return "open terminal";
             }
+            for (const resource of workspaceGroup.resources) {
+              invalidateSweepLocalChanges(yield* canonical(resource.path));
+            }
             const [removed] = yield* managedWorktrees.remove(
               {
                 targets: [workspaceGroup],
                 deleteIgnoredFiles: keepWhen !== "any-local-files",
               },
-              { beforeRemove, releaseIdleSessions: true, keepWhen },
+              {
+                beforeRemove,
+                releaseIdleSessions: true,
+                keepWhen,
+                initialGroups: new Map([
+                  [
+                    workspaceGroup.id,
+                    {
+                      paths: workspaceGroup.resources.map((resource) => resource.path),
+                      threadIds: workspaceGroup.threads.map((thread) => thread.id),
+                    },
+                  ],
+                ]),
+              },
             );
             if (removed?.outcome !== "removed") {
               const blockedByTerminal = removed?.detail?.includes("terminals") === true;
@@ -4368,6 +4453,9 @@ const make = Effect.gen(function* () {
               });
             }
           }
+        }
+        for (const resource of workspace.resources) {
+          invalidateSweepLocalChanges(yield* canonical(resource.checkoutRoot));
         }
         const result = yield* workspaceCleanup
           .remove({
@@ -4855,6 +4943,7 @@ const make = Effect.gen(function* () {
                 const whole = yield* Effect.filter(folders, (folder) =>
                   Effect.map(holdsCutDelete(folder), (cut) => !cut),
                 );
+                invalidateSweepLocalChanges(pathKey(root));
                 yield* removeWorktreeRebuildableFolders(root, folders).pipe(
                   // Once it starts deleting, a delete that fails still took the install.
                   Effect.tapError(() =>
@@ -5111,14 +5200,25 @@ const make = Effect.gen(function* () {
         if (
           stoppedAdminDir !== null &&
           (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK)))
-        )
+        ) {
+          invalidateSweepLocalChanges(worktreeKey);
           yield* withWorkspaceLease(
             worktreePath,
             undoStoppedRemoval(worktreePath, stoppedAdminDir),
           );
+        }
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         if (!forceDeletedWorktree) {
-          const changes = yield* localChangesReason(worktreePath, retention);
+          const cachedChanges = lookupSweepLocalChanges(worktreeKey, retention.worktreeKeepWhen);
+          const changes = Option.isSome(cachedChanges)
+            ? cachedChanges.value
+            : yield* localChangesReason(worktreePath, retention).pipe(
+                Effect.tap((reason) =>
+                  Effect.sync(() => {
+                    recordSweepLocalChanges(worktreeKey, retention.worktreeKeepWhen, reason);
+                  }),
+                ),
+              );
           if (changes !== null) {
             yield* keepAndFree(worktreePath, changes, head.commitSha, thread.branch, mergedHead);
             return yield* noteFreedInThread;
@@ -5177,6 +5277,7 @@ const make = Effect.gen(function* () {
               ? yield* readCheckedOutBranch(worktreePath)
               : null;
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            invalidateSweepLocalChanges(worktreeKey);
             const removal = removeLinkedWorktree({
               stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
               operation: "StorageCleanup.cleanupGit",
@@ -6100,6 +6201,7 @@ const make = Effect.gen(function* () {
                     ...resolveWorktreeCleanup(branchSettings, project.id),
                     worktreeKeepWhen: "uncommitted-changes",
                   });
+                  recordSweepLocalChanges(pathKey(real), "uncommitted-changes", changes);
                   if (changes !== null)
                     return {
                       reason: changes,
@@ -6523,6 +6625,7 @@ const make = Effect.gen(function* () {
                     projectId: project.id,
                     defaultHead,
                     remoteHeads,
+                    seededByMergeKey: null,
                     checkedAt: now,
                     expiresAt: now + REMOTE_MAIN_HEADS_CACHE_TTL_MS,
                   });
@@ -6998,6 +7101,10 @@ const make = Effect.gen(function* () {
                     .exists(branch.worktreePath)
                     .pipe(Effect.orElseSucceed(() => false));
                   if (worktreeExists) {
+                    const worktreeRealPath = yield* fs
+                      .realPath(branch.worktreePath)
+                      .pipe(Effect.orElseSucceed(() => path.resolve(branch.worktreePath!)));
+                    invalidateSweepLocalChanges(pathKey(worktreeRealPath));
                     yield* git.removeWorktree({ cwd, path: branch.worktreePath, force: false });
                     changed = true;
                     repoEntries.push({
@@ -8665,6 +8772,7 @@ const make = Effect.gen(function* () {
     sweepFailedRemotes.clear();
     sweepRemoteHeads.clear();
     sweepMergedCommitsByBase.clear();
+    sweepLocalChanges.clear();
     if (trigger === "manual") {
       unmergedBranchPrCache.clear();
       unmergedCommitPrCache.clear();
@@ -9029,6 +9137,7 @@ const make = Effect.gen(function* () {
     function* (merge: MergedBase, now: number) {
       const mergedBranch = merge.headBranch?.trim() || null;
       const mergedCanonicalKey = canonicalMergeRepositoryKey(merge.url);
+      const mergeRepoEventKey = mergeRepositoryEventKey(mergedCanonicalKey, merge.number);
       recordRecentMergeFingerprintGuard({
         common: null,
         realCommon: null,
@@ -9140,9 +9249,10 @@ const make = Effect.gen(function* () {
         }
         for (const [key, entry] of remoteMainHeadsCache) {
           if (
-            entry.projectId === merge.projectId ||
-            entry.canonicalKey === null ||
-            entry.canonicalKey === mergedCanonicalKey
+            (entry.projectId === merge.projectId ||
+              entry.canonicalKey === null ||
+              entry.canonicalKey === mergedCanonicalKey) &&
+            !(mergeRepoEventKey !== null && entry.seededByMergeKey === mergeRepoEventKey)
           ) {
             remoteMainHeadsCache.delete(key);
           }
@@ -9205,9 +9315,10 @@ const make = Effect.gen(function* () {
       }
       for (const [key, entry] of remoteMainHeadsCache) {
         if (
-          matchesCommon(entry.common) ||
-          entry.projectId === merge.projectId ||
-          (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)
+          (matchesCommon(entry.common) ||
+            entry.projectId === merge.projectId ||
+            (mergedCanonicalKey !== null && entry.canonicalKey === mergedCanonicalKey)) &&
+          !(mergeRepoEventKey !== null && entry.seededByMergeKey === mergeRepoEventKey)
         ) {
           remoteMainHeadsCache.delete(key);
         }
@@ -9304,20 +9415,86 @@ const make = Effect.gen(function* () {
       const key = `${common}\0${repository}\0${merge.number}\0${branch}`;
       if (synchronizedMerges.has(key)) return;
       yield* git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: branch });
+      const fetchedAt = yield* Clock.currentTimeMillis;
       const realCommon = yield* fs
         .realPath(common)
         .pipe(Effect.orElseSucceed(() => path.resolve(common)));
+      const mergedCanonicalKey = canonicalMergeRepositoryKey(merge.url);
       recordRecentMergeFingerprintGuard({
         common,
         realCommon,
-        canonicalKey: canonicalMergeRepositoryKey(merge.url),
+        canonicalKey: mergedCanonicalKey,
         projectId: merge.projectId,
-        now: yield* Clock.currentTimeMillis,
+        now: fetchedAt,
       });
       const target = (yield* git.resolveCommit({
         cwd,
         revision: `refs/remotes/${remote}/${branch}`,
       })).commitSha;
+      const normalizedTarget = target.trim().toLowerCase();
+      if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(normalizedTarget)) {
+        // Reuse this fresh fetch in the immediately following post-merge sweep unless the repo
+        // also tracks the other default branch name locally (where ls-remote inspects both).
+        const otherBranch = branch === "main" ? "master" : "main";
+        const remoteHeadRef = `refs/remotes/${remote}/HEAD`;
+        const otherRemoteRef = `refs/remotes/${remote}/${otherBranch}`;
+        const otherLocalRef = `refs/heads/${otherBranch}`;
+        const localProbe = yield* git
+          .execute({
+            operation: "StorageCleanup.synchronizeMergedBase",
+            cwd,
+            args: [
+              "for-each-ref",
+              "--format=%(refname)%00%(symref)",
+              remoteHeadRef,
+              otherRemoteRef,
+              otherLocalRef,
+            ],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.option);
+        if (
+          Option.isSome(localProbe) &&
+          localProbe.value.exitCode === 0 &&
+          !localProbe.value.stdoutTruncated
+        ) {
+          let hasOtherBranch = false;
+          let defaultHead: string | undefined;
+          const remoteHeadPrefix = `refs/remotes/${remote}/`;
+          for (const line of localProbe.value.stdout.split(/\r?\n/)) {
+            if (line.length === 0) continue;
+            const sep = line.indexOf("\0");
+            const refname = sep === -1 ? line : line.slice(0, sep);
+            const symref = sep === -1 ? "" : line.slice(sep + 1);
+            if (refname === otherRemoteRef || refname === otherLocalRef) {
+              hasOtherBranch = true;
+              break;
+            }
+            if (refname === remoteHeadRef && symref.startsWith(remoteHeadPrefix)) {
+              const candidate = symref.slice(remoteHeadPrefix.length).trim();
+              if (candidate.length > 0) defaultHead = candidate;
+            }
+          }
+          if (!hasOtherBranch) {
+            const remoteHeadsKey = `${pathKey(common)}\0${remote}`;
+            remoteMainHeadsCache.delete(remoteHeadsKey);
+            if (remoteMainHeadsCache.size >= MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES) {
+              const oldest = remoteMainHeadsCache.keys().next().value;
+              if (oldest !== undefined) remoteMainHeadsCache.delete(oldest);
+            }
+            remoteMainHeadsCache.set(remoteHeadsKey, {
+              common,
+              canonicalKey: mergedCanonicalKey,
+              projectId: merge.projectId,
+              defaultHead,
+              remoteHeads: new Map([[branch, normalizedTarget]]),
+              seededByMergeKey: mergeRepositoryEventKey(mergedCanonicalKey, merge.number),
+              checkedAt: fetchedAt,
+              expiresAt: fetchedAt + REMOTE_MAIN_HEADS_CACHE_TTL_MS,
+            });
+          }
+        }
+      }
       const result = yield* withWorkspaceLease(
         before.checkout ?? cwd,
         Effect.gen(function* () {

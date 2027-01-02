@@ -767,6 +767,42 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
   );
 
   it.effect(
+    "falls back to relay in 500ms for a silent auto-learned LAN route under routeOrder: saved",
+    () => {
+      const box = Story.Host.define("env-learned-saved-order", {
+        label: "Learned Route Order Box",
+        httpBaseUrl: "https://tunnel-learned-saved.example.test",
+        aliasOrigins: ["http://192.168.1.52:3773"],
+      });
+
+      return Story.make({
+        name: "learned-lan-fast-fallback-under-saved-order",
+        connection: { routeOrder: "saved" },
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [box],
+      })(
+        Story.Relay.linkHost(box, { httpBaseUrl: "https://tunnel-learned-saved.example.test" }),
+        Story.Client.registerRelay(box),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+
+        // Learn a LAN route via discovery, then leave that LAN so it goes silent.
+        Connection.pushDiscovery(box, {
+          directEndpoints: [{ httpBaseUrl: "http://192.168.1.52:3773", kind: "lan" }],
+        }),
+        Story.settle(12),
+        Connection.setEndpoint(box, {
+          origin: "http://192.168.1.52:3773",
+          httpSilent: true,
+        }),
+        Story.Client.restart(),
+        Story.advance("600 millis"),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+        Connection.expectState(box, { prepared: { targetTag: "RelayConnectionTarget" } }),
+      );
+    },
+  );
+
+  it.effect(
     "tracks unsupported protocol recovery, in-place pinning/rename, and credential re-pair rotation",
     () => {
       const box = Story.Host.define("env-reg-1", {

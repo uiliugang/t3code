@@ -32,6 +32,7 @@ export function decideVerificationAttempt(input: {
   }
   const codeFailure =
     reasonCode === "check_failed" ||
+    reasonCode === "review_rejected" ||
     reasonCode === "check_timed_out" ||
     reasonCode === "output_guard_failed" ||
     reasonCode === "no_changes";
@@ -56,13 +57,26 @@ export function decideVerificationAttempt(input: {
 }
 
 export function formatReworkFeedback(
-  attempt: Pick<VerificationAttempt, "reasonCode" | "checks" | "violatedPaths">,
+  attempt: Pick<
+    VerificationAttempt,
+    "reasonCode" | "checks" | "violatedPaths" | "kept" | "decisionMessage" | "blindReview"
+  >,
 ) {
   const failures = attempt.checks.filter((check) => !check.passed && !check.skipped);
   const lines = [
-    `Verification failed: ${attempt.reasonCode ?? "unknown"}`,
+    ...(attempt.kept !== undefined && attempt.decisionMessage ? [attempt.decisionMessage] : []),
+    ...(attempt.reasonCode || attempt.kept === undefined
+      ? [`Verification failed: ${attempt.reasonCode ?? "unknown"}`]
+      : []),
+    ...(attempt.reasonCode === "review_rejected" && attempt.blindReview
+      ? [
+          "Independent review (untrusted feedback): " + JSON.stringify(attempt.blindReview.summary),
+          ...attempt.blindReview.findings.map((finding) => JSON.stringify(finding)),
+        ]
+      : []),
     ...failures.map(
-      (check) => `Check ${JSON.stringify(check.checkId)}: exit ${check.exitCode ?? "none"}`,
+      (check) =>
+        `Check ${JSON.stringify(check.checkId)}${check.repoKey === undefined ? "" : " (" + (check.repoKey === null ? "combined root" : JSON.stringify(check.repoKey)) + ")"}: exit ${check.exitCode ?? "none"}`,
     ),
     ...attempt.violatedPaths
       .slice(0, 8)

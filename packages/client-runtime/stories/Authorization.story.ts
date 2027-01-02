@@ -1249,4 +1249,157 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       );
     },
   );
+
+  it.effect(
+    "retries a timed-out cached relay ticket once when the parallel descriptor confirms the host is alive",
+    () => {
+      const box = Story.Host.define("env-cached-ticket-timeout", {
+        label: "Slow Ticket Box",
+        httpBaseUrl: "https://slow-ticket.example.test",
+        dpopEnabled: true,
+      });
+
+      return Story.make({
+        name: "cached-ticket-timeout-retry-on-alive-host",
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [box],
+      })(
+        Story.Relay.linkHost(box, { httpBaseUrl: "https://slow-ticket.example.test" }),
+        Story.Client.registerRelay(box),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+
+        // First ticket stalls past the 3s cached timeout while /.well-known/t3/environment answers 200.
+        Auth.rememberCounts(box),
+        Story.Host.configure(box, "stall first ws-ticket then succeed on retry", (host) => {
+          let attempts = 0;
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", () => {
+            attempts += 1;
+            if (attempts === 1) {
+              return Effect.never;
+            }
+            return Effect.succeed(
+              Response.json({
+                ticket: "retried-ticket",
+                expiresAt: "2030-01-01T00:00:00.000Z",
+              }),
+            );
+          });
+        }),
+        Auth.startAttempt(box, { as: "slow-ticket", kind: "dpop" }),
+        Story.advance("3100 millis"),
+        Story.settle(),
+        Auth.expectAttempt("slow-ticket", { sharedToken: { count: 1 } }),
+        Auth.expectCounts(box, {
+          descriptorFetchesDelta: 1,
+          wsTicketFetchesDelta: 2,
+          relayConnectsDelta: 0,
+        }),
+
+        // If the timeout-retried ticket returns 502, do not stack a 3rd same-endpoint gateway retry.
+        Auth.setRelay(box, { connectFault: { kind: "offline" } }),
+        Auth.rememberCounts(box),
+        Story.Host.configure(box, "stall first ws-ticket then return 502 on retry", (host) => {
+          let attempts = 0;
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", () => {
+            attempts += 1;
+            if (attempts === 1) {
+              return Effect.never;
+            }
+            return Effect.succeed(new Response("Bad Gateway", { status: 502 }));
+          });
+        }),
+        Auth.startAttempt(box, { as: "timeout-then-502", kind: "dpop" }),
+        Story.advance("3100 millis"),
+        Story.settle(),
+        Auth.expectAttempt("timeout-then-502", {
+          failed: { tag: "ConnectionTransientError" },
+        }),
+        Auth.expectCounts(box, {
+          wsTicketFetchesDelta: 2,
+          relayConnectsDelta: 1,
+        }),
+
+        // A 502 at 2.5s followed by a hanging gateway retry stays bounded by the 10s total budget (not 12.5s).
+        Auth.setRelayDpop(box, { endpointNeedsDiscovery: false }),
+        Auth.rememberCounts(box),
+        Story.Host.configure(box, "delay 502 by 2.5s then hang gateway retry", (host) => {
+          let attempts = 0;
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", () => {
+            attempts += 1;
+            if (attempts === 1) {
+              return Effect.sleep("2500 millis").pipe(
+                Effect.as(new Response("Bad Gateway", { status: 502 })),
+              );
+            }
+            return Effect.never;
+          });
+        }),
+        Auth.startAttempt(box, { as: "gateway-retry-budget", kind: "dpop" }),
+        Story.settle(),
+        Story.advance("2600 millis"),
+        Story.settle(),
+        Auth.expectAttempt("gateway-retry-budget", "pending"),
+        Auth.expectCounts(box, {
+          wsTicketFetchesDelta: 2,
+          relayConnectsDelta: 0,
+        }),
+        Story.advance("7500 millis"),
+        Story.settle(),
+        Auth.expectAttempt("gateway-retry-budget", {
+          failed: { tag: "ConnectionTransientError" },
+        }),
+        Auth.expectCounts(box, {
+          wsTicketFetchesDelta: 2,
+          relayConnectsDelta: 1,
+        }),
+
+        // Legacy bare /websocket-ticket timeout (after /rpc 404) does not re-trigger /rpc retry.
+        Auth.setRelayDpop(box, { endpointNeedsDiscovery: false }),
+        Auth.rememberCounts(box),
+        Story.Host.configure(box, "return 404 on /rpc and stall bare /websocket-ticket", (host) => {
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", () =>
+            Effect.succeed(new Response("Not Found", { status: 404 })),
+          );
+          host.setHttpHandler("/api/auth/websocket-ticket", () => Effect.never);
+        }),
+        Auth.startAttempt(box, { as: "legacy-bare-timeout", kind: "dpop" }),
+        Story.settle(),
+        Story.advance("3100 millis"),
+        Story.settle(),
+        Auth.expectAttempt("legacy-bare-timeout", {
+          failed: { tag: "ConnectionTransientError" },
+        }),
+        Auth.expectCounts(box, {
+          wsTicketFetchesDelta: 1,
+          relayConnectsDelta: 1,
+        }),
+        Story.Host.configure(box, "clear custom bare ticket handler", (host) => {
+          host.setHttpHandler("/api/auth/websocket-ticket", undefined);
+        }),
+        Auth.setRelay(box, { connectFault: null }),
+
+        // Signing out while the first cached ticket stalls stops the timeout retry without a 2nd ticket.
+        Auth.setRelayDpop(box, { endpointNeedsDiscovery: false }),
+        Auth.rememberCounts(box),
+        Story.Host.configure(box, "stall ws-ticket indefinitely", (host) => {
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", () => Effect.never);
+        }),
+        Auth.startAttempt(box, { as: "timeout-after-signout", kind: "dpop" }),
+        Story.settle(),
+        Auth.setCloudState("signed-out"),
+        Story.advance("3100 millis"),
+        Story.settle(),
+        Auth.expectAttempt("timeout-after-signout", {
+          failed: { tag: "ConnectionBlockedError", reason: "authentication" },
+        }),
+        Auth.expectCounts(box, {
+          wsTicketFetchesDelta: 1,
+          relayConnectsDelta: 0,
+        }),
+        Story.Host.configure(box, "clear custom ticket handler", (host) => {
+          host.setHttpHandler("/api/auth/websocket-ticket/rpc", undefined);
+        }),
+      );
+    },
+  );
 });

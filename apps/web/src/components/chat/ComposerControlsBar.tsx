@@ -1,3 +1,4 @@
+import { DevelopmentPresetControl } from "./DevelopmentPresetControl";
 import { useLayoutEffect } from "react";
 import { type StoreApi, useStore } from "zustand";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -44,6 +45,7 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
 export function ComposerControlsBar(props: {
+  activeThread: ChatComposerProps["activeThread"];
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
@@ -75,6 +77,7 @@ export function ComposerControlsBar(props: {
   onAddProvider: (() => void) | undefined;
   providerCatalogPending: boolean;
   isSendBusy: boolean;
+  comparisonEnabled?: boolean;
   multipleModelsEnabled: boolean;
   multipleModelSelections: ChatComposerProps["multipleModelSelections"];
   onMultipleModelSelectionsChange: ChatComposerProps["onMultipleModelSelectionsChange"];
@@ -120,6 +123,7 @@ export function ComposerControlsBar(props: {
     onAddProvider,
     providerCatalogPending,
     isSendBusy,
+    comparisonEnabled,
     multipleModelsEnabled,
     multipleModelSelections,
     onMultipleModelSelectionsChange,
@@ -202,6 +206,7 @@ export function ComposerControlsBar(props: {
       // The trigger grows away from this edge when its model or effort label changes.
       popupAlign={composerControlsCollapsed ? "start" : "end"}
       disabled={providerCatalogPending || isSendBusy}
+      comparisonEnabled={comparisonEnabled === true}
       multipleModelsEnabled={multipleModelsEnabled}
       multipleModelSelections={multipleModelSelections}
       onMultipleModelSelectionsChange={onMultipleModelSelectionsChange}
@@ -267,6 +272,21 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {props.activeThread && !props.readOnlySideChat ? (
+        <DevelopmentPresetControl
+          environmentId={environmentId}
+          projectId={props.activeThread.projectId}
+          draftId={routeKind === "draft" ? draftId : null}
+          selection={selectedModelSelection}
+          runtimeMode={compatibleRuntimeMode}
+          interactionMode={props.activeThread.interactionMode}
+          worktree={!!props.activeThread.worktreePath}
+          disabled={props.isSendBusy}
+          multiple={!!multipleModelSelections?.length}
+          activeThreadShell={props.activeThread ?? null}
+          workspaceCwd={props.workspaceCwd}
+        />
+      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

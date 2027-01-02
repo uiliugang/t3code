@@ -327,6 +327,7 @@ export function resolveActiveReferenceCopyTarget(
           resolve,
         );
       }
+      case "model-comparison":
       case "pull-requests":
       case "subagents":
       case "device":

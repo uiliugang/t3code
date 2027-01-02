@@ -5730,4 +5730,181 @@ if (selected === "*" || !selected) {
         expect(finalSnapshot.sources.some((s) => s.id === "clean-ref-git")).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "batches scheduled daily checks atomically and coalesces staggered siblings from the same repository",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-batch-tick-" });
+        const targetDir = `${directory}/agent/skills`;
+        const alphaDir = `${directory}/upstream/repo-a/alpha`;
+        const betaDir = `${directory}/upstream/repo-a/beta`;
+        const gammaDir = `${directory}/upstream/repo-a/gamma`;
+        const soloDir = `${directory}/upstream/repo-b/solo`;
+        for (const [dir, name] of [
+          [alphaDir, "alpha"],
+          [betaDir, "beta"],
+          [gammaDir, "gamma"],
+          [soloDir, "solo"],
+        ] as const) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+          yield* fs.writeFileString(
+            `${dir}/SKILL.md`,
+            `---\nname: ${name}\ndescription: ${name} skill\n---\nv1\n`,
+          );
+        }
+
+        const baseLayer = Layer.mergeAll(
+          Settings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: false }),
+          SkillProjectionRegistry.layer,
+          SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
+          Layer.succeed(SkillHost.SkillHost, {
+            targets: Effect.succeed([{ id: "fixture", label: "Fixture", directory: targetDir }]),
+            discovered: Effect.succeed([]),
+            busy: Effect.succeed(false),
+            refresh: () => Effect.void,
+          }),
+        ).pipe(Layer.provideMerge(ServerConfig.layerTest(directory, directory)));
+        const realPackagesCtx = yield* Layer.build(
+          SkillPackages.layer.pipe(Layer.provideMerge(baseLayer)),
+        );
+        const realPackages = Context.get(realPackagesCtx, SkillPackages.SkillPackages);
+        const fetchCalls: Array<string> = [];
+        const fetchAllCalls: Array<string> = [];
+        const repoDirs: Record<string, Record<string, string>> = {
+          "org/repo-a": { alpha: alphaDir, beta: betaDir, gamma: gammaDir },
+          "org/repo-b": { solo: soloDir },
+        };
+        const customPackages: SkillPackages.SkillPackages["Service"] = {
+          ...realPackages,
+          fetch: (input) =>
+            Effect.gen(function* () {
+              fetchCalls.push(`${input.locator}:${input.skill}`);
+              const dir = repoDirs[input.locator]?.[input.skill];
+              if (!dir) {
+                return yield* new SkillManagerError({ operation: "fetch", reason: "not-found" });
+              }
+              return yield* realPackages.inspect(dir, `${input.staging}/package`);
+            }),
+          fetchAll: (input) =>
+            Effect.gen(function* () {
+              fetchAllCalls.push(input.locator);
+              const entries = Object.entries(repoDirs[input.locator] ?? {});
+              const rootDir = `${input.staging}/all`;
+              yield* fs.makeDirectory(rootDir, { recursive: true }).pipe(Effect.orDie);
+              const candidates: Array<{
+                readonly name: string;
+                readonly description: string;
+                readonly directory: string;
+              }> = [];
+              for (const [name, sourceDir] of entries) {
+                const dest = `${rootDir}/${name}`;
+                const inspected = yield* realPackages.inspect(sourceDir, dest);
+                candidates.push({
+                  name: inspected.name,
+                  description: inspected.description,
+                  directory: dest,
+                });
+              }
+              return { root: rootDir, candidates };
+            }),
+        };
+        const managerCtx = yield* Layer.build(
+          SkillManager.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeedContext(realPackagesCtx),
+                Layer.succeed(SkillPackages.SkillPackages, customPackages),
+              ),
+            ),
+          ),
+        );
+        const manager = Context.get(managerCtx, SkillManager.SkillManager);
+
+        // Install interleaved across repo-a and repo-b, with staggered checkedAt timestamps:
+        // alpha at t=0, solo at t=0, beta at t+5m (within 15m coalesce lead), gamma at t+60m (outside lead).
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "community",
+          locator: "org/repo-a",
+          skill: "alpha",
+          targetIds: ["fixture"],
+        });
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "community",
+          locator: "org/repo-b",
+          skill: "solo",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+
+        yield* TestClock.adjust("5 minutes");
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "community",
+          locator: "org/repo-a",
+          skill: "beta",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+
+        yield* TestClock.adjust("55 minutes");
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "community",
+          locator: "org/repo-a",
+          skill: "gamma",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+
+        fetchCalls.length = 0;
+        fetchAllCalls.length = 0;
+
+        // Advance to 24h after alpha/solo: beta is 5m shy of 24h (coalesced), gamma is 60m shy (not coalesced).
+        yield* TestClock.adjust("23 hours");
+        yield* manager.tick;
+        yield* manager.drain;
+
+        expect(fetchAllCalls).toEqual(["org/repo-a"]);
+        expect(fetchCalls).toEqual(["org/repo-b:solo"]);
+
+        const snap = yield* manager.snapshot;
+        const alpha = snap.skills.find((s) => s.name === "alpha")!;
+        const beta = snap.skills.find((s) => s.name === "beta")!;
+        const gamma = snap.skills.find((s) => s.name === "gamma")!;
+        expect(alpha.checkedAt).not.toBeNull();
+        expect(beta.checkedAt).toBe(alpha.checkedAt);
+        expect(gamma.checkedAt).not.toBe(alpha.checkedAt);
+
+        // An activate-only update job with a pinned digest does not trigger fetchAll for a sibling.
+        fetchCalls.length = 0;
+        fetchAllCalls.length = 0;
+        yield* fs.writeFileString(
+          `${betaDir}/SKILL.md`,
+          "---\nname: beta\ndescription: beta skill\n---\nv2\n",
+        );
+        yield* manager.mutate({ type: "policy", id: beta.id, policy: "notify" });
+        yield* manager.drain;
+        yield* manager.mutate({ type: "check", id: beta.id });
+        yield* manager.drain;
+        const betaWithAvailable = (yield* manager.snapshot).skills.find((s) => s.id === beta.id)!;
+        expect(betaWithAvailable.availableDigest).not.toBeNull();
+
+        fetchCalls.length = 0;
+        fetchAllCalls.length = 0;
+        yield* manager.mutate({
+          type: "batch",
+          operations: [
+            { type: "check", id: alpha.id },
+            { type: "update", id: beta.id, digest: betaWithAvailable.availableDigest! },
+          ],
+        });
+        yield* manager.drain;
+        expect(fetchAllCalls).toEqual([]);
+        expect(fetchCalls).toEqual(["org/repo-a:alpha"]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

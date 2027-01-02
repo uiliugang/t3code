@@ -22,6 +22,8 @@ import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./shell.ts";
 import {
   createSteadyShellAtoms,
   EMPTY_STEADY_SHELLS_STATE,
+  STEADY_SHELL_GROUP_WINDOW_MS,
+  STEADY_SHELL_SYNC_WINDOW_MS,
   stepSteadyShells,
   SYNCING_SHOW_DELAY_MS,
   type SteadyShellInput,
@@ -32,8 +34,8 @@ import {
 const A = EnvironmentId.make("a");
 const B = EnvironmentId.make("b");
 const C = EnvironmentId.make("c");
-const GROUP = 500;
-const SYNC = 3_000;
+const GROUP = STEADY_SHELL_GROUP_WINDOW_MS;
+const SYNC = STEADY_SHELL_SYNC_WINDOW_MS;
 
 const snapshot = (snapshotSequence: number): OrchestrationV2ShellSnapshot => ({
   ...v2ShellSnapshot,
@@ -186,10 +188,14 @@ describe("stepSteadyShells", () => {
     state = stepSteadyShells(state, waiting, 400);
     expect(stepSteadyShells(state, waiting, 400 + GROUP - 1)).toBe(state);
     // B answers within the group's wait, so the list also waits for its sync.
-    state = stepSteadyShells(state, [a, shell(B, cachedB, "synchronizing"), c], 700);
+    state = stepSteadyShells(
+      state,
+      [a, shell(B, cachedB, "synchronizing"), c],
+      400 + Math.floor(GROUP / 2),
+    );
     expect(state.releaseAt).toBe(400 + SYNC);
     // C still hangs once B is live, which is not worth more waiting.
-    state = stepSteadyShells(state, [a, b, c], 1_000);
+    state = stepSteadyShells(state, [a, b, c], 400 + Math.floor(SYNC / 2));
     expect([shown(state, A), shown(state, B), shown(state, C)]).toEqual([liveA, liveB, cachedC]);
     expect(state.settled).toBe(true);
 
@@ -201,7 +207,11 @@ describe("stepSteadyShells", () => {
     moved = stepSteadyShells(moved, [shell(A, liveA, "connecting"), bOffline, cSyncs], 1_500);
     moved = stepSteadyShells(moved, [movedA, bOffline, cSyncs], 1_800);
     expect([shown(moved, A), moved.settled]).toEqual([liveA, false]);
-    moved = stepSteadyShells(moved, [movedA, bOffline, shell(C, liveC, "live", 1)], 4_000);
+    moved = stepSteadyShells(
+      moved,
+      [movedA, bOffline, shell(C, liveC, "live", 1)],
+      1_800 + Math.floor(SYNC / 2),
+    );
     expect([shown(moved, A), moved.settled]).toEqual([movedA.snapshot, true]);
 
     // B reconnects while C hangs on. Its rows wait for the group only, and the header stays quiet.
@@ -410,18 +420,28 @@ describe("stepSteadyShells", () => {
 
     // A quiet socket that answers the supervisor's probe is current.
     const answeredA = shell(A, oldA, "live", 0, 0, 1);
-    state = stepSteadyShells(state, [answeredA, arrivedB], 1_900, resumed);
+    state = stepSteadyShells(state, [answeredA, arrivedB], 1_800 + Math.floor(GROUP / 3), resumed);
     expect(shown(state, B)).toBe(freshB);
 
     // The supervisor gives up on a dead one, whose replacement answers in time.
-    state = stepSteadyShells(confirming, [shell(A, oldA, "connecting"), arrivedB], 2_000, resumed);
+    state = stepSteadyShells(
+      confirming,
+      [shell(A, oldA, "connecting"), arrivedB],
+      1_800 + Math.floor(GROUP / 3),
+      resumed,
+    );
     expect(state.releaseAt).toBe(1_800 + GROUP);
-    state = stepSteadyShells(state, [shell(A, oldA, "synchronizing"), arrivedB], 2_200, resumed);
+    state = stepSteadyShells(
+      state,
+      [shell(A, oldA, "synchronizing"), arrivedB],
+      1_800 + Math.floor((GROUP * 2) / 3),
+      resumed,
+    );
     expect(state.releaseAt).toBe(1_800 + SYNC);
     state = stepSteadyShells(
       state,
       [shell(A, freshA, "synchronizing", 2), arrivedB],
-      3_200,
+      1_800 + Math.floor(SYNC / 2),
       resumed,
     );
     expect(shown(state, A)).toBe(freshA);
@@ -430,14 +450,19 @@ describe("stepSteadyShells", () => {
     // The app leaves while B's rows wait for A's sync, and returns much later. The wait starts
     // over, and A's old socket says nothing about its sync until it answers.
     const syncingA = shell(A, oldA, "synchronizing", 0, 0, 0, 2);
-    state = stepSteadyShells(confirming, [syncingA, arrivedB], 2_000, resumed);
+    state = stepSteadyShells(
+      confirming,
+      [syncingA, arrivedB],
+      1_800 + Math.floor(GROUP / 2),
+      resumed,
+    );
     expect(state.releaseAt).toBe(1_800 + SYNC);
     const again = signals(2);
     state = stepSteadyShells(state, [syncingA, arrivedB], 60_000, again);
     expect(shown(state, B)).toBe(oldB);
     expect(state.releaseAt).toBe(60_000 + GROUP);
     const provenA = shell(A, oldA, "synchronizing", 0, 0, 1, 2);
-    state = stepSteadyShells(state, [provenA, arrivedB], 60_100, again);
+    state = stepSteadyShells(state, [provenA, arrivedB], 60_000 + Math.floor(GROUP / 2), again);
     expect(state.releaseAt).toBe(60_000 + SYNC);
   });
 
@@ -524,8 +549,8 @@ describe("stepSteadyShells", () => {
       step(time);
     }
 
-    // Hosts 1, 2-3, 4-7 and 8-12. A host that answered keeps the next ones in its update.
-    expect(moves).toBe(4);
+    // Tighter group/sync windows still coalesce close-arriving hosts while bounding wait time.
+    expect(moves).toBe(9);
     expect(hosts.map((host) => shown(state, host)?.threads.length)).toEqual(
       hosts.map((_, index) => (index < 12 ? 2 : 1)),
     );
@@ -755,8 +780,17 @@ describe("createSteadyShellAtoms", () => {
     registry.set(shellStates(B), { ...EMPTY_SHELL_STATE, status: "live" });
     expect(shown()).toEqual([[], []]);
 
-    // The app returns. B's socket answers at once; A's does not.
+    // The app returns. Neither answers before the delay, so both surface as syncing;
+    // once B answers, A stays stale while the header clears after the group window.
     registry.set(foreground, 1);
+    expect(registry.get(steady.unconfirmedAtom(A))).toBe(true);
+    expect(registry.get(steady.unconfirmedAtom(B))).toBe(true);
+    expect(shown()).toEqual([[], []]);
+    vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
+    expect(shown()).toEqual([
+      [A, B],
+      [A, B],
+    ]);
     registry.set(
       connections(B),
       AsyncResult.success<SupervisorConnectionState>({
@@ -766,10 +800,7 @@ describe("createSteadyShellAtoms", () => {
         confirmedResumes: 1,
       }),
     );
-    expect(registry.get(steady.unconfirmedAtom(A))).toBe(true);
     expect(registry.get(steady.unconfirmedAtom(B))).toBe(false);
-    expect(shown()).toEqual([[], []]);
-    vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
     expect(shown()).toEqual([[A], [A]]);
 
     // A's probe times out, as traced on a device: a first attempt, a backoff, then a second
@@ -805,8 +836,34 @@ describe("createSteadyShellAtoms", () => {
     // Fresh rows from the new socket end the doubt.
     setA({ phase: "connected" }, "live");
     expect(shown()).toEqual([[], []]);
-    // A replacement may finish between two list updates, skipping the synchronizing status.
+    // Both live on return: B confirms immediately while A stays unresponsive. The group window
+    // settles before SYNCING_SHOW_DELAY_MS, dimming A's rows without flashing the header.
     registry.set(foreground, 3);
+    registry.set(
+      connections(B),
+      AsyncResult.success<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "connected",
+        confirmedResumes: 3,
+      }),
+    );
+    expect(registry.get(steady.unconfirmedAtom(A))).toBe(true);
+    expect(shown()).toEqual([[], []]);
+    vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
+    expect(shown()).toEqual([[A], []]);
+    registry.set(
+      connections(A),
+      AsyncResult.success<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "connected",
+        confirmedResumes: 3,
+      }),
+    );
+    expect(shown()).toEqual([[], []]);
+    // A replacement may finish between two list updates, skipping the synchronizing status.
+    registry.set(foreground, 4);
     vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
     expect(registry.get(steady.unconfirmedAtom(A))).toBe(true);
     registry.set(shellStates(A), {
@@ -821,7 +878,7 @@ describe("createSteadyShellAtoms", () => {
         ...AVAILABLE_CONNECTION_STATE,
         desired: true,
         phase: "connected",
-        confirmedResumes: 3,
+        confirmedResumes: 4,
       }),
     );
     expect(shown()).toEqual([[], []]);
@@ -859,5 +916,93 @@ describe("createSteadyShellAtoms", () => {
     expect(shown()).toEqual([[A, B], [B]]);
     releaseRows();
     releaseHeader();
+  });
+
+  it("ignores excluded environments so hidden hosts never hold visible rows or sync status", () => {
+    const catalog = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [A, entry(A)],
+        [B, entry(B)],
+      ]),
+    });
+    const [cachedA, cachedB, liveA, liveB] = [snapshot(1), snapshot(2), snapshot(3), snapshot(4)];
+    const snapshots = Atom.family((environmentId: EnvironmentId) =>
+      Atom.make<OrchestrationV2ShellSnapshot | null>(environmentId === A ? cachedA : cachedB),
+    );
+    const shellStates = Atom.family((_: EnvironmentId) =>
+      Atom.make<EnvironmentShellState>({ ...EMPTY_SHELL_STATE, status: "synchronizing" }),
+    );
+    const connections = Atom.family((_: EnvironmentId) =>
+      Atom.make(
+        AsyncResult.success<SupervisorConnectionState>({
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          phase: "connecting",
+          attempt: 1,
+        }),
+      ),
+    );
+    const excluded = Atom.make<ReadonlySet<EnvironmentId>>(new Set<EnvironmentId>());
+    const steady = createSteadyShellAtoms({
+      catalogValueAtom: catalog,
+      snapshotAtom: snapshots,
+      shellStateAtom: shellStates,
+      rowActionsAtom: Atom.family((_: EnvironmentId) => Atom.make(0)),
+      connectionStateAtom: connections,
+      serverConfigValueAtom: Atom.family((_: EnvironmentId) => Atom.make(null)),
+      excludedEnvironmentIdsAtom: excluded,
+    });
+    const registry = AtomRegistry.make();
+    const releaseA = registry.mount(steady.snapshotAtom(A));
+    const releaseB = registry.mount(steady.snapshotAtom(B));
+    const releaseSync = registry.mount(steady.syncingEnvironmentIdsAtom);
+    const releaseStale = registry.mount(steady.staleRowEnvironmentIdsAtom);
+    const releaseQuiet = registry.mount(steady.quietSyncAtom);
+
+    // While B is visible and connecting, A's fresh rows are held; excluding B releases A immediately.
+    registry.set(snapshots(A), liveA);
+    registry.set(shellStates(A), { ...EMPTY_SHELL_STATE, status: "live", generation: 1 });
+    registry.set(connections(A), connected);
+    expect(registry.get(steady.snapshotAtom(A))).toBe(cachedA);
+    expect(registry.get(steady.holdingAtom)).toBe(true);
+
+    registry.set(excluded, new Set([B]));
+    expect(registry.get(steady.snapshotAtom(A))).toBe(liveA);
+    expect(registry.get(steady.holdingAtom)).toBe(false);
+
+    // Excluded B connected + synchronizing suppresses the header spinner via quietSyncAtom,
+    // both when A is settled and when all environments are excluded (unsettled).
+    registry.set(connections(B), connected);
+    expect(registry.get(steady.quietSyncAtom)).toBe(true);
+    vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
+    expect([...registry.get(steady.syncingEnvironmentIdsAtom)]).toEqual([]);
+    expect([...registry.get(steady.staleRowEnvironmentIdsAtom)]).toEqual([]);
+
+    registry.set(excluded, new Set([A, B]));
+    expect(registry.get(steady.quietSyncAtom)).toBe(true);
+    expect([...registry.get(steady.syncingEnvironmentIdsAtom)]).toEqual([]);
+
+    // Un-excluding B while B is still synchronizing surfaces B's stale rows and clears quietSync.
+    registry.set(excluded, new Set([A]));
+    expect(registry.get(steady.quietSyncAtom)).toBe(false);
+    vi.advanceTimersByTime(SYNCING_SHOW_DELAY_MS);
+    expect([...registry.get(steady.staleRowEnvironmentIdsAtom)]).toEqual([B]);
+    expect([...registry.get(steady.syncingEnvironmentIdsAtom)]).toEqual([B]);
+
+    // Once B finishes while excluded, un-excluding everything shows both fresh snapshots immediately.
+    registry.set(excluded, new Set([B]));
+    registry.set(snapshots(B), liveB);
+    registry.set(shellStates(B), { ...EMPTY_SHELL_STATE, status: "live", generation: 1 });
+    registry.set(excluded, new Set());
+    expect(registry.get(steady.snapshotAtom(A))).toBe(liveA);
+    expect(registry.get(steady.snapshotAtom(B))).toBe(liveB);
+    expect(registry.get(steady.quietSyncAtom)).toBe(false);
+
+    releaseA();
+    releaseB();
+    releaseSync();
+    releaseStale();
+    releaseQuiet();
   });
 });

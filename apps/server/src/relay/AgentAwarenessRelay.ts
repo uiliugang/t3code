@@ -61,6 +61,7 @@ import { AGENT_ACTIVITY_PENDING_REMOVALS_SECRET } from "../cloud/config.ts";
 import { readAgentActivityRelay, isOfficialActivityRelay } from "./AgentAwarenessRelayConfig.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { transportErrorCode } from "../httpClientErrors.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -282,6 +283,20 @@ function isTransportFailure(value: unknown): boolean {
   if (value.reason._tag === "TransportError") return true;
   const status = httpResponseStatus(value);
   return status === 502 || status === 504;
+}
+
+// Node also reports ECONNRESET after a POST may have landed. Only this handshake failure rules that out.
+function isTlsHandshakeReset(value: unknown): boolean {
+  if (!HttpClientError.isHttpClientError(value) || value.reason._tag !== "TransportError")
+    return false;
+  const cause = value.reason.cause;
+  return (
+    cause instanceof Error &&
+    "code" in cause &&
+    cause.code === "ECONNRESET" &&
+    cause.message ===
+      "Client network socket disconnected before secure TLS connection was established"
+  );
 }
 
 function causeHasTransportFailure(cause: Cause.Cause<unknown>): boolean {
@@ -884,9 +899,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
     yield* ensureCurrent(relayConfig);
     const isOfficialCompatibilityProbe = officialRelayCompatibility;
-    const wakeRequest = relayConfig.client.server
-      .wakeAgentActivity({ params: { environmentId }, payload: { proof } })
-      .pipe(Effect.timeout("10 seconds"));
+    const wake = relayConfig.client.server.wakeAgentActivity({
+      params: { environmentId },
+      payload: { proof },
+    });
+    const wakeRequest = wake.pipe(
+      Effect.catchIf(
+        (error) => transportFailureAttempts === 0 && isTlsHandshakeReset(error),
+        () => ensureCurrent(relayConfig).pipe(Effect.andThen(wake)),
+      ),
+      Effect.timeout("10 seconds"),
+    );
     const result = yield* (
       isOfficialCompatibilityProbe
         ? wakeRequest.pipe(Effect.provideService(HttpClient.TracerDisabledWhen, () => true))
@@ -939,8 +962,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             "agent activity wake endpoint unavailable; retrying after cooldown",
             logFields,
           );
-      if (officialRelayCompatibility)
+      if (officialRelayCompatibility) {
+        yield* Effect.annotateCurrentSpan({
+          "relay.activity.mode": "legacy",
+          "relay.activity.fallback": "wake_unsupported",
+        });
         yield* publishLegacyActivity(relayConfig, environmentId, threadId);
+      }
       return;
     }
     const response = result.success;
@@ -985,12 +1013,19 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if (input.state === null && activitySource !== undefined) activityDetails.delete(threadId);
       else activityDetails.set(threadId, input.state);
 
+      const relayKind = isOfficialActivityRelay(relayConfig.url, relayConfig.issuer)
+        ? "official"
+        : "custom";
       const nowNanos = yield* Clock.monotonicTimeNanos;
       // One transport failure is shared by every active thread; a short endpoint cooldown keeps each
       // of them from repeating the same DNS/HTTP attempt, and their own retries land the state after.
       // It precedes the compatibility-wake cooldown so a legacy publish cannot hit the network while
       // the relay transport is known to be down.
       if (transportBlockedUntilNanos !== null && nowNanos < transportBlockedUntilNanos) {
+        yield* Effect.annotateCurrentSpan({
+          "relay.activity.kind": relayKind,
+          "relay.activity.mode": "transport_cooldown",
+        });
         yield* Effect.logDebug("agent activity publish deferred; relay transport cooling down", {
           environmentId,
           threadId,
@@ -1007,9 +1042,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         nowNanos < unsupportedWakeBlockedUntilNanos
       ) {
         if (officialRelayCompatibility) {
+          yield* Effect.annotateCurrentSpan({
+            "relay.activity.kind": relayKind,
+            "relay.activity.mode": "legacy",
+          });
           yield* publishLegacyActivity(relayConfig, environmentId, threadId);
           return false;
         }
+        yield* Effect.annotateCurrentSpan({
+          "relay.activity.kind": relayKind,
+          "relay.activity.mode": "unsupported_cooldown",
+        });
         yield* Effect.logDebug("agent activity wake skipped; endpoint in unsupported cooldown", {
           environmentId,
           threadId,
@@ -1017,6 +1060,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         });
         return false;
       }
+
+      yield* Effect.annotateCurrentSpan({
+        "relay.activity.kind": relayKind,
+        "relay.activity.mode": "wake",
+      });
 
       yield* Effect.logInfo("publishing agent activity for thread", {
         environmentId,
@@ -1377,6 +1425,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           }
           yield* Effect.logWarning("agent activity publish failed", {
             threadId,
+            transportCode: Option.isSome(error) ? transportErrorCode(error.value) : undefined,
             cause: Cause.pretty(cause),
           });
           yield* schedulePublishRetry(threadId, transportCooldownMs);

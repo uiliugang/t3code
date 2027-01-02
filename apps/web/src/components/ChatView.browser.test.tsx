@@ -71,6 +71,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import {
   addPreparingComposerImages,
+  getPreparingComposerImages,
   removePreparingComposerImages,
 } from "~/components/chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
@@ -326,6 +327,58 @@ it("reports a first send that stopped because the user left, and keeps the draft
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
   await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+});
+
+it("keeps diagnostic text and preparing images when debugging cannot proceed", async () => {
+  using _environment = installFakeEnvironment([], {
+    capabilities: { runtimeDebug: true },
+    settings: { runtimeDebugEnabled: true },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    uiLanguage: "en",
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-debug-wait");
+  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+  const local = { envMode: "local", startFromOrigin: false } as const;
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(projectRef, draftId, {
+    threadId: ThreadId.make("thread-debug-wait"),
+    ...local,
+  });
+  const launch = vi.fn(() => Effect.never);
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+  await using _app = await openApp(`/draft/${draftId}`);
+  const debug = page.getByRole("button", { name: "Debug", exact: true });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(debug);
+  await userEvent.fill(page.getByLabelText("Target instance (required)"), "local");
+  await userEvent.click(editor);
+  await insertText("diagnostic report");
+  const image = { id: "image", name: "shot.png", file: new File([PNG], "shot.png"), hidden: false };
+  addPreparingComposerImages(draftId, [image]);
+  try {
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(page.getByText(/^Debugging can't send while attached images/))
+      .toBeVisible();
+    expect(getPreparingComposerImages(draftId)).toEqual([image]);
+    await expect.element(editor).toHaveTextContent("diagnostic report");
+  } finally {
+    removePreparingComposerImages(draftId, new Set([image.id]));
+  }
+
+  const workspace = Promise.withResolvers<typeof local>();
+  trackPendingWorkspaceDefault(draftId, projectRef, local, workspace.promise);
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(debug);
+  workspace.resolve(local);
+  await expect.element(page.getByText(/^Draft changed while preparing this message/)).toBeVisible();
+  expect(launch).not.toHaveBeenCalled();
+  expect(dispatchedCommands()).toEqual([]);
+  await expect.element(editor).toHaveTextContent("diagnostic report");
 });
 
 it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
@@ -1571,12 +1624,28 @@ function verifiedTask(id: string): WorkItem {
   };
 }
 
-it("keeps legacy and delivery tasks out of host command approval", async () => {
-  const item = verifiedTask("delivery");
+const githubDelivery = {
+  issue: {
+    provider: "github",
+    repository: "acme/app",
+    id: "1",
+    url: "https://github.com/acme/app/issues/1",
+  },
+  scope: { revision: 1, confirmedRevision: null, requiredPullRequests: [], changedServices: [] },
+  evidence: { pullRequests: [], releases: [], planIds: [], anomaly: null },
+} satisfies WorkItem["delivery"];
+
+it("keeps legacy hosts hidden and shows project admission failures on delivery tasks", async () => {
+  const item = { ...verifiedTask("delivery"), delivery: githubDelivery };
   using _legacy = installFakeEnvironment([]);
   const view = (task: WorkItem) => (
     <RegistryContext.Provider value={appAtomRegistry}>
-      <VerifiedRuns item={task} environmentId={ENVIRONMENT_ID} />
+      <VerifiedRuns
+        item={task}
+        environmentId={ENVIRONMENT_ID}
+        trackId={undefined}
+        selectTrack={vi.fn()}
+      />
     </RegistryContext.Provider>
   );
   await using screen = await render(view(item));
@@ -1585,10 +1654,20 @@ it("keeps legacy and delivery tasks out of host command approval", async () => {
   );
   await expect.element(screen.getByText("Verified Runs")).not.toBeInTheDocument();
   using _current = installFakeEnvironment([], { capabilities: { verifiedRuns: true } });
-  await screen.rerender(view({ ...item, delivery: {} as WorkItem["delivery"] }));
-  await expect.element(screen.getByText(/available only for local tasks/)).toBeVisible();
+  using _inspect = answerRpc(WS_METHODS.verificationInspectProject, () =>
+    Effect.succeed({
+      eligible: false,
+      repository: null,
+      reason: "Verification requires a single repository.",
+    }),
+  );
+  await screen.rerender(view(item));
+  await screen.getByRole("button", { name: "Configure verified run" }).click();
   await expect
-    .element(screen.getByRole("button", { name: "Configure verified run" }))
+    .element(screen.getByText("Verification requires a single repository."))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Start verified run" }))
     .not.toBeInTheDocument();
 });
 
@@ -1650,7 +1729,12 @@ it("starts exactly the approved host target and commands in an isolated worktree
   });
   await using screen = await render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <VerifiedRuns environmentId={ENVIRONMENT_ID} item={item} />
+      <VerifiedRuns
+        environmentId={ENVIRONMENT_ID}
+        item={item}
+        trackId={undefined}
+        selectTrack={vi.fn()}
+      />
     </RegistryContext.Provider>,
   );
   await screen.getByRole("button", { name: "Configure verified run" }).click();
@@ -1691,6 +1775,7 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
   const at = "2026-01-01T00:00:00Z";
   const item: WorkItem = {
     ...verifiedTask("drift"),
+    delivery: githubDelivery,
     status: "in_review",
     verification: {
       runId,
@@ -1777,6 +1862,9 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
     </RegistryContext.Provider>,
   );
   await expect.element(screen.getByText("Attempt 1")).toBeVisible();
+  await expect.element(screen.getByText("Delivery progress")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Request changes" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Assign agents" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Accept and complete" })).toBeDisabled();
   expect(logs).toEqual([]);
   await screen.getByRole("button", { name: "Show log" }).click();
@@ -2204,7 +2292,7 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
     workspace,
   };
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  const readFileInputs: ProjectReadFileInput[] = [];
+  const openedFile = Promise.withResolvers<ProjectReadFileInput>();
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -2233,7 +2321,7 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
     return Stream.concat(Stream.succeed(event), Stream.never);
   });
   using _readFile = answerRpc(WS_METHODS.projectsReadFile, (input: ProjectReadFileInput) => {
-    readFileInputs.push(input);
+    if (input.relativePath.endsWith("index.vue")) openedFile.resolve(input);
     return Effect.succeed({
       path: `${input.cwd}/${input.relativePath}`,
       relativePath: input.relativePath,
@@ -2292,14 +2380,10 @@ it("keeps diff enabled and reads repo-prefixed side-panel files on neutral multi
         "kept",
       ),
   );
-  await vi.waitFor(() =>
-    expect(readFileInputs).toContainEqual(
-      expect.objectContaining({
-        cwd: frontendRoot,
-        relativePath: "src/views/monitor/cabinet/index.vue",
-      }),
-    ),
-  );
+  expect(await openedFile.promise).toMatchObject({
+    cwd: frontendRoot,
+    relativePath: "src/views/monitor/cabinet/index.vue",
+  });
   await expect.element(page.getByRole("combobox", { name: "Repository" })).toHaveValue(frontendId);
 });
 

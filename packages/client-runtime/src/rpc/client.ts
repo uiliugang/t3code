@@ -89,6 +89,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.peerLinksSubscribeThread
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion
+  | typeof WS_METHODS.runtimeDebugGet
+  | typeof ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets
   | typeof ORCHESTRATION_V2_WS_METHODS.searchThreadStream
   | typeof WS_METHODS.subscribeAuthAccess
   | typeof WS_METHODS.subscribeServerConfig
@@ -111,7 +113,6 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.botRouterSubscribeRefreshes
   | typeof WS_METHODS.subscribeVcsStatus
   | typeof WS_METHODS.subscribeVcsBranch
-  | typeof WS_METHODS.subscribeParallelEdits
   | typeof WS_METHODS.subscribeWorktreeSetup
   | typeof WS_METHODS.subscribeProjectClones
   | typeof WS_METHODS.subscribeProjectImports
@@ -659,6 +660,37 @@ const sessionCapabilities = (session: RpcSession) =>
         }),
     ),
   );
+
+export const subscribeVerificationRun = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.verificationSubscribeRun>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.verificationSubscribeRun,
+    () => Effect.succeed(input),
+    (session, _input, stream) =>
+      Stream.unwrap(
+        sessionCapabilities(session).pipe(
+          Effect.map((capabilities) =>
+            capabilities.verifiedRuns === true ? stream : Stream.empty,
+          ),
+        ),
+      ),
+  ).pipe(
+    // Each replacement session begins with the host's current getRun snapshot.
+    Stream.changesWith((next, previous) => next.run.version <= previous.run.version),
+  );
+
+export const readVerification = Effect.fn("EnvironmentRpc.readVerification")(function* <
+  TTag extends
+    | typeof WS_METHODS.verificationGetRun
+    | typeof WS_METHODS.verificationListAttempts
+    | typeof WS_METHODS.verificationGetAttemptLog,
+>(tag: TTag, input: EnvironmentRpcInput<TTag>) {
+  const session = yield* currentSession();
+  // A mounted query can outlive a server downgrade. Wait for unmount or a capable session.
+  if ((yield* sessionCapabilities(session)).verifiedRuns !== true) return yield* Effect.never;
+  return yield* requestInSession(session, tag, input);
+});
 
 const toolStreamFor =
   (capability: "meituanTools" | "sourceControlToolMaintenance") =>

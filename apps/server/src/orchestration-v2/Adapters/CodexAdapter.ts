@@ -35,6 +35,7 @@ import {
   getCodexTurnAccumulator,
   accumulateCodexTurnTokenUsage,
   completeCodexTurnTokenUsage,
+  readCodexTurnTokenUsage,
   recordCodexTurnOutputItemStarted,
   recordCodexTurnOutputItemCompleted,
   closeCodexTurnGenerationStep,
@@ -2855,6 +2856,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     adapterOptions.workspaceSkillNamesByCwd ?? new Map<string, ReadonlySet<string>>();
   // Per-thread effective skill names so concurrent threads sharing one cwd never cross-contaminate.
   const threadSkillCache = new Map<ProviderThreadId, CodexThreadSkillCacheEntry>();
+  // Codex answers thread/archive for an archived thread with "no rollout found". A session can be
+  // reopened while this adapter instance stays alive, so remember archived native threads across
+  // sessions, bounded to keep memory flat.
+  const MAX_ARCHIVED_THREADS = 8_192;
+  const archivedThreads = new Set<string>();
+  const markArchivedThread = (nativeThreadId: string) => {
+    archivedThreads.delete(nativeThreadId);
+    archivedThreads.add(nativeThreadId);
+    if (archivedThreads.size > MAX_ARCHIVED_THREADS) {
+      const oldest = archivedThreads.values().next().value;
+      if (oldest !== undefined) archivedThreads.delete(oldest);
+    }
+  };
   const recordThreadSkillBaseline = (input: {
     readonly providerThreadId: ProviderThreadId;
     readonly appThreadId: ThreadId | null;
@@ -3555,8 +3569,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             loadedHasT3Mcp.set(nativeThreadId, hasT3Mcp);
           }
         };
-        // Codex answers thread/archive for an archived thread with "no rollout found".
-        const archivedThreads = new Set<string>();
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
         const sessionApprovals = new Map<
           string,
@@ -7066,6 +7078,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 status: "running",
                 startedAt: context.startedAt,
                 completedAt: null,
+                ...(context.input.meterTurnUsage && !context.subagent
+                  ? { turnTokenUsage: readCodexTurnTokenUsage(usageState, payload.turnId, false) }
+                  : {}),
                 tokenUsage: codexProviderTurnTokenUsage(
                   payload.tokenUsage,
                   DateTime.formatIso(now),
@@ -10372,9 +10387,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const goal = continuesRestartGoal ? goalsByNativeThread.get(threadId) : undefined;
               const activeGoal = goal?.status === "active" ? goal : undefined;
               if (activeGoal?.objective === restartObjective) {
-                if (offered || turnInput.onPromptOffer === undefined) break;
+                if (offered) break;
+                const offer =
+                  continuation === undefined
+                    ? turnInput.onPromptOffer
+                    : turnInput.onRetryOffer?.(turnInput.providerTurnOrdinal);
+                if (offer === undefined) break;
                 offered = true;
-                yield* turnInput.onPromptOffer;
+                yield* offer;
                 continue;
               }
               restartObjective = activeGoal?.objective;
@@ -11264,6 +11284,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           resumeTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
           supportsRestartSteerReceipts: () => supportsRestartSteerReceipts,
           reportsSteerAcceptance: true,
+          offersPromptBeforeSend: true,
           startTurn: (turnInput) => {
             const continuation =
               turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true;
@@ -11511,12 +11532,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           cause._tag === "CodexAppServerRequestError" &&
                           /\bno rollout found\b/i.test(cause.errorMessage)
                         ) {
-                          archivedThreads.add(nativeThreadId);
+                          markArchivedThread(nativeThreadId);
                         }
                       }),
                     ),
                   );
-                  archivedThreads.add(nativeThreadId);
+                  markArchivedThread(nativeThreadId);
                 }
                 pinnedMcpServers.delete(nativeThreadId);
                 nonNativeRouteThreads.delete(nativeThreadId);

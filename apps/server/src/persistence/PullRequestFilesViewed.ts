@@ -45,6 +45,15 @@ export interface PullRequestFilesViewedPage {
 export class PullRequestFilesViewedRepository extends Context.Service<
   PullRequestFilesViewedRepository,
   {
+    readonly reviewProgress: (
+      input: PullRequestFilesViewedScope,
+    ) => Effect.Effect<
+      { readonly sha: string | null; readonly revision: number },
+      PersistenceSqlError
+    >;
+    readonly markReviewed: (
+      input: PullRequestFilesViewedScope & { readonly sha: string; readonly revision: number },
+    ) => Effect.Effect<boolean, PersistenceSqlError>;
     readonly list: (
       input: PullRequestFilesViewedScope,
     ) => Effect.Effect<PullRequestFilesViewedPage, PullRequestFilesViewedRepositoryError>;
@@ -84,6 +93,45 @@ const make = Effect.gen(function* () {
   });
 
   return PullRequestFilesViewedRepository.of({
+    reviewProgress: Effect.fn("PullRequestFilesViewedRepository.reviewProgress")(function* (input) {
+      const [row] = yield* sql<{ sha: string; revision: number }>`
+        SELECT sha, revision FROM pull_request_review_progress
+        WHERE provider = ${input.provider} AND host = ${input.host}
+          AND repository = ${input.repository} AND number = ${input.number}
+          AND account_id = ${input.viewer}
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError(
+          (cause) => new PersistenceSqlError({ operation: "readReviewProgress", cause }),
+        ),
+      );
+      return row ?? { sha: null, revision: 0 };
+    }),
+
+    markReviewed: Effect.fn("PullRequestFilesViewedRepository.markReviewed")(function* (input) {
+      // Compare and swap even for a deliberate rewind. A delayed review must not undo a later mark.
+      const rows = yield* (
+        input.revision === 0
+          ? sql`
+          INSERT INTO pull_request_review_progress
+            (provider, host, repository, number, account_id, sha, revision)
+          VALUES (${input.provider}, ${input.host}, ${input.repository}, ${input.number},
+            ${input.viewer}, ${input.sha}, 1)
+          ON CONFLICT DO NOTHING RETURNING revision
+        `
+          : sql`
+          UPDATE pull_request_review_progress SET sha = ${input.sha}, revision = revision + 1
+          WHERE provider = ${input.provider} AND host = ${input.host}
+            AND repository = ${input.repository} AND number = ${input.number}
+            AND account_id = ${input.viewer} AND revision = ${input.revision}
+          RETURNING revision
+        `
+      ).pipe(
+        Effect.mapError((cause) => new PersistenceSqlError({ operation: "markReviewed", cause })),
+      );
+      return rows.length === 1;
+    }),
+
     list: Effect.fn("PullRequestFilesViewedRepository.list")(function (input) {
       return listRows(input).pipe(
         NodeSqliteClient.readOnly,

@@ -1,21 +1,25 @@
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 
-import type { ServerEventLoopStall } from "@t3tools/contracts";
+import type { HostPowerSnapshot, ServerEventLoopStall } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeAsyncRotatingFileSink } from "@t3tools/shared/logging";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../config.ts";
 import * as Metrics from "./Metrics.ts";
 
@@ -83,12 +87,34 @@ export interface EventLoopReadings {
   readonly heapUsedBytes: number;
   /** Wall time the readings cover. */
   readonly elapsedMs: number;
+  /** Positive gap between wall-clock and monotonic elapsed time (indicates OS suspend or jump). */
+  readonly wallClockSkewMs?: number;
+  /** Epoch millis when the worst lag interval in this window started and ended, when known. */
+  readonly stallStartedAtMs?: number;
+  readonly stallEndedAtMs?: number;
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
   /** Platform that produced the readings; `process.resourceUsage().majorPageFault` is 0 on Windows. */
   readonly platform: NodeJS.Platform;
 }
+
+export type EventLoopSleepAttribution =
+  | "host_power_suspend"
+  | "wall_clock_skew"
+  | "low_cpu_darwin_heuristic";
+
+export type EventLoopPauseClassification =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "sleep";
+      readonly delayMaxMs: number;
+      readonly attribution: EventLoopSleepAttribution;
+    }
+  | {
+      readonly kind: "stall";
+      readonly delayMaxMs: number;
+    };
 
 /**
  * Largest lateness of a fixed timer, with the pending gap included at each take. Node's
@@ -98,18 +124,27 @@ export interface EventLoopReadings {
 export const makeLagTracker = (timerMs: number, startedAt: number) => {
   let previousAt = startedAt;
   let maxLagMs = 0;
+  let maxLagEndedAt: number | undefined;
   const tick = (now: number) => {
-    maxLagMs = Math.max(maxLagMs, now - previousAt - timerMs);
+    const lagMs = now - previousAt - timerMs;
+    if (lagMs > maxLagMs) {
+      maxLagMs = lagMs;
+      maxLagEndedAt = now;
+    }
     previousAt = now;
+  };
+  const takeDetail = (now: number) => {
+    tick(now);
+    const lagMs = maxLagMs;
+    const endedAt = maxLagEndedAt;
+    maxLagMs = 0;
+    maxLagEndedAt = undefined;
+    return { lagMs, endedAt };
   };
   return {
     tick,
-    take: (now: number) => {
-      tick(now);
-      const lagMs = maxLagMs;
-      maxLagMs = 0;
-      return lagMs;
-    },
+    takeDetail,
+    take: (now: number) => takeDetail(now).lagMs,
   };
 };
 
@@ -123,15 +158,27 @@ const makeNodeSampler = Effect.gen(function* () {
   let elu = NodePerfHooks.performance.eventLoopUtilization();
   let usage = process.resourceUsage();
   let sampledAt = NodePerfHooks.performance.now();
+  let sampledWallAt = yield* Clock.currentTimeMillis;
 
-  return Effect.sync(() => {
+  return Effect.gen(function* () {
     const nextElu = NodePerfHooks.performance.eventLoopUtilization();
     const nextUsage = process.resourceUsage();
     const nextSampledAt = NodePerfHooks.performance.now();
+    const nextWallAt = yield* Clock.currentTimeMillis;
     const memory = process.memoryUsage();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
+    const lagDetail = lag.takeDetail(nextSampledAt);
+    const delayMaxMs = Math.round(lagDetail.lagMs);
+    const monoElapsedMs = nextSampledAt - sampledAt;
+    const wallElapsedMs = nextWallAt - sampledWallAt;
+    const wallClockSkewMs = Math.max(0, Math.round(wallElapsedMs - monoElapsedMs));
+    const stallEndedAtMs =
+      lagDetail.endedAt !== undefined && delayMaxMs > 0
+        ? Math.round(nextWallAt - Math.max(0, nextSampledAt - lagDetail.endedAt))
+        : undefined;
+    const stallStartedAtMs = stallEndedAtMs !== undefined ? stallEndedAtMs - delayMaxMs : undefined;
     const readings: EventLoopReadings = {
-      delayMaxMs: Math.round(lag.take(nextSampledAt)),
+      delayMaxMs,
       activeMs: loop.active,
       utilization: loop.utilization,
       usage: {
@@ -144,7 +191,10 @@ const makeNodeSampler = Effect.gen(function* () {
       },
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
-      elapsedMs: nextSampledAt - sampledAt,
+      elapsedMs: monoElapsedMs,
+      wallClockSkewMs,
+      ...(stallStartedAtMs !== undefined ? { stallStartedAtMs } : {}),
+      ...(stallEndedAtMs !== undefined ? { stallEndedAtMs } : {}),
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
@@ -153,6 +203,7 @@ const makeNodeSampler = Effect.gen(function* () {
     elu = nextElu;
     usage = nextUsage;
     sampledAt = nextSampledAt;
+    sampledWallAt = nextWallAt;
     return readings;
   });
 });
@@ -173,21 +224,39 @@ const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): b
   return cpuMs / delayMs < 0.08 && pageFaultsPointToSleep;
 };
 
-const stallMs = (readings: EventLoopReadings) => {
+export const classifyEventLoopPause = (
+  readings: EventLoopReadings,
+  sawHostSuspend = false,
+): EventLoopPauseClassification => {
   const { delayMaxMs, activeMs } = readings;
+  if (delayMaxMs <= STALL_THRESHOLD_MS) return { kind: "none" };
+  if (sawHostSuspend) {
+    return { kind: "sleep", delayMaxMs, attribution: "host_power_suspend" };
+  }
+  const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
+  if ((readings.wallClockSkewMs ?? 0) >= STALL_THRESHOLD_MS && cpuMs / delayMaxMs < 0.25) {
+    return { kind: "sleep", delayMaxMs, attribution: "wall_clock_skew" };
+  }
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
-  if (delayMaxMs <= STALL_THRESHOLD_MS || activeMs < delayMaxMs) return undefined;
-  if (isSuspectedSystemSleep(readings, delayMaxMs)) return undefined;
-  return delayMaxMs;
+  if (activeMs < delayMaxMs) return { kind: "none" };
+  if (isSuspectedSystemSleep(readings, delayMaxMs)) {
+    return { kind: "sleep", delayMaxMs, attribution: "low_cpu_darwin_heuristic" };
+  }
+  return { kind: "stall", delayMaxMs };
 };
 
 // Untraced: it runs inside every 30-second tick, which already has the monitor's own span.
-const recordGauges = Effect.fnUntraced(function* (readings: EventLoopReadings) {
+const recordGauges = Effect.fnUntraced(function* (
+  readings: EventLoopReadings,
+  recordDelayMax: boolean,
+) {
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
   yield* Metric.update(Metrics.serverResidentBytes, readings.rssBytes);
   yield* Metric.update(Metrics.serverHeapUsedBytes, readings.heapUsedBytes);
   yield* Metric.update(Metrics.serverEventLoopUtilization, readings.utilization);
-  yield* Metric.update(Metrics.serverEventLoopDelayMax, readings.delayMaxMs);
+  if (recordDelayMax) {
+    yield* Metric.update(Metrics.serverEventLoopDelayMax, readings.delayMaxMs);
+  }
   if (readings.elapsedMs > 0) {
     yield* Metric.update(Metrics.serverCpuUtilization, cpuMs / readings.elapsedMs);
   }
@@ -200,7 +269,48 @@ export interface StallLogOptions {
   readonly maxBytes: number;
 }
 
-const layerWith = (
+interface HostSuspendInterval {
+  readonly startMs: number;
+  readonly endMs: number | null;
+}
+
+const SUSPEND_INTERVAL_RETENTION_MS = NOTICEABLE_STALL_MAX_AGE_MS;
+
+function recordHostPowerTransition(
+  intervals: ReadonlyArray<HostSuspendInterval>,
+  snapshot: HostPowerSnapshot,
+): ReadonlyArray<HostSuspendInterval> {
+  const atMs = DateTime.toEpochMillis(snapshot.updatedAt);
+  const activeSuspend = snapshot.suspended && !snapshot.stale;
+  const pruned = intervals.filter(
+    (interval) => interval.endMs === null || atMs - interval.endMs <= SUSPEND_INTERVAL_RETENTION_MS,
+  );
+  const last = pruned.at(-1);
+  if (activeSuspend) {
+    if (last !== undefined && last.endMs === null) return pruned;
+    return [...pruned, { startMs: atMs, endMs: null }];
+  }
+  if (last === undefined || last.endMs !== null) return pruned;
+  return [...pruned.slice(0, -1), { startMs: last.startMs, endMs: Math.max(last.startMs, atMs) }];
+}
+
+function overlapsHostSuspend(
+  intervals: ReadonlyArray<HostSuspendInterval>,
+  rangeStartMs: number,
+  rangeEndMs: number,
+): boolean {
+  return intervals.some((interval) => {
+    if (interval.endMs === null) {
+      return interval.startMs <= rangeEndMs;
+    }
+    if (interval.startMs === interval.endMs) {
+      return interval.startMs >= rangeStartMs && interval.startMs <= rangeEndMs;
+    }
+    return interval.startMs < rangeEndMs && interval.endMs > rangeStartMs;
+  });
+}
+
+export const layerWith = (
   makeSampler: Effect.Effect<Effect.Effect<EventLoopReadings>, never, Scope.Scope>,
   stallLog: StallLogOptions,
 ) =>
@@ -208,10 +318,24 @@ const layerWith = (
     EventLoopMonitor,
     Effect.gen(function* () {
       const sample = yield* makeSampler;
+      const hostPower = yield* Effect.serviceOption(HostPowerMonitor.HostPowerMonitor);
       // Clients sample on connect as well as the timer, and the sampler resets shared state.
       const sampling = yield* Semaphore.make(1);
       const warmedUp = yield* Ref.make(false);
       const latestMemoryPressure = yield* Ref.make(false);
+      const suspendIntervalsRef = yield* Ref.make<ReadonlyArray<HostSuspendInterval>>([]);
+      const lastSampleWallMsRef = yield* Ref.make(yield* Clock.currentTimeMillis);
+      const observePowerSnapshot = (snapshot: HostPowerSnapshot) =>
+        Ref.update(suspendIntervalsRef, (intervals) =>
+          recordHostPowerTransition(intervals, snapshot),
+        );
+      if (Option.isSome(hostPower)) {
+        yield* observePowerSnapshot(yield* hostPower.value.snapshot);
+        yield* hostPower.value.streamChanges.pipe(
+          Stream.runForEach(observePowerSnapshot),
+          Effect.forkScoped,
+        );
+      }
       const latestNoticeableStall = yield* Ref.make<
         { readonly stall: ServerEventLoopStall; readonly detectedAtMs: number } | undefined
       >(undefined);
@@ -226,9 +350,27 @@ const layerWith = (
           }).pipe(Effect.as(undefined)),
         ),
       );
+      const didHostSuspendOverlap = Effect.fnUntraced(function* (
+        readings: EventLoopReadings,
+        windowStartMs: number,
+        windowEndMs: number,
+      ) {
+        if (Option.isSome(hostPower)) {
+          yield* observePowerSnapshot(yield* hostPower.value.snapshot);
+        }
+        const intervals = yield* Ref.get(suspendIntervalsRef);
+        if (intervals.length === 0) return false;
+        const rangeStartMs = readings.stallStartedAtMs ?? windowStartMs;
+        const rangeEndMs = readings.stallEndedAtMs ?? windowEndMs;
+        return overlapsHostSuspend(intervals, rangeStartMs, rangeEndMs);
+      });
       const tick = Effect.gen(function* () {
         const readings = yield* sample;
-        yield* recordGauges(readings);
+        const windowEndMs = yield* Clock.currentTimeMillis;
+        const windowStartMs = yield* Ref.getAndSet(lastSampleWallMsRef, windowEndMs);
+        const sawHostSuspend = yield* didHostSuspendOverlap(readings, windowStartMs, windowEndMs);
+        const pause = classifyEventLoopPause(readings, sawHostSuspend);
+        yield* recordGauges(readings, pause.kind !== "sleep");
         yield* Ref.set(
           latestMemoryPressure,
           isServerMemoryUnderPressure({
@@ -237,8 +379,24 @@ const layerWith = (
             totalMemoryBytes: NodeOS.totalmem(),
           }),
         );
-        const delayMaxMs = stallMs(readings);
-        if (delayMaxMs === undefined) return;
+        if (pause.kind === "none") return;
+        const formatOptionalIso = (epochMs: number | undefined) =>
+          epochMs === undefined ? undefined : DateTime.formatIso(DateTime.makeUnsafe(epochMs));
+        const stallStartedAt = formatOptionalIso(readings.stallStartedAtMs);
+        const stallEndedAt = formatOptionalIso(readings.stallEndedAtMs);
+        if (pause.kind === "sleep") {
+          yield* Effect.logDebug("event loop paused across host sleep/resume", {
+            delayMaxMs: pause.delayMaxMs,
+            attribution: pause.attribution,
+            ...(readings.wallClockSkewMs !== undefined
+              ? { wallClockSkewMs: readings.wallClockSkewMs }
+              : {}),
+            ...(stallStartedAt !== undefined ? { stallStartedAt } : {}),
+            ...(stallEndedAt !== undefined ? { stallEndedAt } : {}),
+          });
+          return;
+        }
+        const { delayMaxMs } = pause;
         const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
@@ -264,6 +422,11 @@ const layerWith = (
           minorPageFaults: usage.minorPageFault,
           involuntaryContextSwitches: usage.involuntaryContextSwitches,
           rssMb: Math.round(rssBytes / 1024 / 1024),
+          ...(readings.wallClockSkewMs !== undefined
+            ? { wallClockSkewMs: readings.wallClockSkewMs }
+            : {}),
+          ...(stallStartedAt !== undefined ? { stallStartedAt } : {}),
+          ...(stallEndedAt !== undefined ? { stallEndedAt } : {}),
         };
         yield* Effect.logWarning(`event loop stalled for ${delayMaxMs} ms`).pipe(
           Effect.withSpan("server.eventLoop.stall", { root: true, level: "Warn", attributes }),
@@ -282,7 +445,14 @@ const layerWith = (
       const wait = Effect.sleep(SAMPLE_INTERVAL);
       // The first sample includes migrations and bootstrap; skip expected startup stalls.
       yield* wait.pipe(
-        Effect.andThen(sampling.withPermits(1)(sample)),
+        Effect.andThen(
+          sampling.withPermits(1)(
+            sample.pipe(
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.flatMap((now) => Ref.set(lastSampleWallMsRef, now)),
+            ),
+          ),
+        ),
         Effect.andThen(Ref.set(warmedUp, true)),
         Effect.andThen(wait.pipe(Effect.andThen(tick), Effect.forever)),
         Effect.forkScoped,

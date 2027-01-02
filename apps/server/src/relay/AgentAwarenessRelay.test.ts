@@ -188,6 +188,14 @@ describe("startup agent activity", () => {
   });
 });
 
+const tlsHandshakeReset = () =>
+  Object.assign(
+    new Error("Client network socket disconnected before secure TLS connection was established"),
+    {
+      code: "ECONNRESET",
+    },
+  );
+
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
     readonly respond?: (attempt: number, url: string) => Response | Promise<Response>;
@@ -197,7 +205,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
-    readonly failTransport?: () => boolean;
+    readonly transportError?: (attempt: number) => Error | undefined;
     readonly onAttempt?: (attempt: number) => Effect.Effect<void>;
     readonly hangAttempt?: (attempt: number) => boolean;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
@@ -280,11 +288,12 @@ const makeTestRelay = Effect.fnUntraced(function* (
       if (options.hangAttempt?.(httpAttempts.count)) {
         return yield* Effect.never;
       }
-      if (options.failTransport?.()) {
+      const cause = options.transportError?.(httpAttempts.count);
+      if (cause !== undefined) {
         return yield* new HttpClientError.HttpClientError({
           reason: new HttpClientError.TransportError({
             request,
-            description: "getaddrinfo EAI_AGAIN",
+            cause,
           }),
         });
       }
@@ -935,6 +944,52 @@ describe("AgentAwarenessRelay", () => {
       }),
   );
 
+  it.effect("recovers a pre-TLS disconnect without scheduling a duplicate wake", () =>
+    Effect.gen(function* () {
+      const { relay, publications, httpAttempts } = yield* makeTestRelay({
+        transportError: (attempt) => (attempt === 1 ? tlsHandshakeReset() : undefined),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+      yield* TestClock.adjust("1 minute");
+      yield* relay.drain;
+      assert.equal(httpAttempts.count, 2);
+    }),
+  );
+
+  it.effect("retries a pre-TLS disconnect only once across consecutive cooldown probes", () =>
+    Effect.gen(function* () {
+      const { relay, httpAttempts } = yield* makeTestRelay({ transportError: tlsHandshakeReset });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(httpAttempts.count, 2);
+      yield* TestClock.adjust("3 seconds");
+      yield* relay.drain;
+      assert.equal(httpAttempts.count, 3);
+    }),
+  );
+
+  it.effect("does not retry a TLS handshake after the relay credential is removed", () =>
+    Effect.gen(function* () {
+      const { relay, secrets, httpAttempts } = yield* makeTestRelay({
+        onAttempt: (): Effect.Effect<void> =>
+          secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET).pipe(Effect.orDie),
+        transportError: tlsHandshakeReset,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(httpAttempts.count, 1);
+    }),
+  );
+
+  it.effect("does not immediately replay a wake after an ambiguous socket reset", () =>
+    Effect.gen(function* () {
+      const { relay, httpAttempts } = yield* makeTestRelay({
+        transportError: () => Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(httpAttempts.count, 1);
+    }),
+  );
+
   it.effect(
     "cools the endpoint down after a transport failure instead of retrying every thread",
     () =>
@@ -942,7 +997,7 @@ describe("AgentAwarenessRelay", () => {
         let offline = true;
         const { relay, publications, httpAttempts } = yield* makeTestRelay({
           readShell: (threadId) => Effect.succeed(shell({ id: threadId })),
-          failTransport: () => offline,
+          transportError: () => (offline ? new Error("getaddrinfo EAI_AGAIN") : undefined),
         });
         yield* relay.publishThread(THREAD_ID);
         assert.equal(httpAttempts.count, 1);

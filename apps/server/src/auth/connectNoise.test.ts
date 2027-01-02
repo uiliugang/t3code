@@ -58,11 +58,16 @@ it.live(
           proofKeyThumbprint: device.thumbprint,
         });
       const grant = yield* issue();
-      const rpcSession = yield* Deferred.make<EnvironmentAuth.AuthenticatedSession>();
+      const rpcSession = yield* Deferred.make<{
+        readonly session: EnvironmentAuth.AuthenticatedSession;
+        readonly wsAckWindow: number;
+      }>();
       const services = yield* Layer.build(
         HttpRouter.serve(
-          routeLayer((_request, session) =>
-            Deferred.succeed(rpcSession, session).pipe(Effect.as(HttpServerResponse.empty())),
+          routeLayer((_request, session, _socket, _media, wsAckWindow) =>
+            Deferred.succeed(rpcSession, { session, wsAckWindow }).pipe(
+              Effect.as(HttpServerResponse.empty()),
+            ),
           ),
           { disableListenLog: true },
         ).pipe(
@@ -167,9 +172,16 @@ it.live(
         connectDeviceVerificationCode(device.thumbprint),
       );
       assert.isTrue(yield* environmentAuth.approveConnectDevice(pending!.id, "desktop-bootstrap"));
-      const connected = yield* request(rePair.credential, rpcOptions);
-      assert.equal(connected.status, "connected");
-      const session = yield* Deferred.await(rpcSession);
+      const connected = yield* request(rePair.credential, {
+        ...rpcOptions,
+        wsAckWindow: 4,
+        deflate: true,
+      });
+      if (connected.status !== "connected") assert.fail("Expected connected Noise reply");
+      assert.equal(connected.wsAckWindow, 4);
+      assert.equal(connected.deflate, true);
+      const { session, wsAckWindow } = yield* Deferred.await(rpcSession);
+      assert.equal(wsAckWindow, 4);
       assert.equal(session.subject, NOISE_SESSION_SUBJECT);
       assert.equal(session.proofKeyThumbprint, device.thumbprint);
     }).pipe(

@@ -190,8 +190,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadStop: Schema.optionalKey(Schema.Boolean),
   /** Settling closes every terminal; older servers require per-action stopOnSettle. */
   threadTerminalCleanup: Schema.optionalKey(Schema.Boolean),
-  parallelEditWarnings: Schema.optionalKey(Schema.Boolean),
   verifiedRuns: Schema.optionalKey(Schema.Boolean),
+  verificationParallelTracks: Schema.optionalKey(Schema.Boolean),
   meituanRelease: Schema.optionalKey(Schema.Boolean),
   meituanIntegration: Schema.optionalKey(Schema.Boolean),
   meituanOidcAuth: Schema.optionalKey(Schema.Boolean),
@@ -258,6 +258,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** The desktop app switches update tracks when a server update request names one. */
   desktopAppChannelSwitch: Schema.optionalKey(Schema.Boolean),
   /** Subscribe to command output only when advertised; older servers never send it. */
+  runtimeDebug: Schema.optionalKey(Schema.Boolean),
+  taskBudgets: Schema.optionalKey(Schema.Boolean),
   commandOutputStreaming: Schema.optionalKey(Schema.Boolean),
   /** Hosts headless Chromium tabs streamed over /api/preview-stream for clients without a local runtime. */
   serverBrowser: Schema.optionalKey(Schema.Boolean),

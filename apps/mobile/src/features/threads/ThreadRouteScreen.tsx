@@ -2,8 +2,10 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { terminalEnvironment } from "../../state/terminal";
 import * as Dialog from "../../components/ui/Dialog";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { verificationTaskLink } from "@t3tools/client-runtime/work-item";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { threadCommandErrorMessage } from "../../state/thread-composer-error";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -96,7 +98,12 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
+import {
+  useQuietThreadStructure,
+  useSelectedThreadDetailError,
+  useSelectedThreadDetailHistory,
+  useSelectedThreadDetailStatus,
+} from "../../state/use-thread-detail";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
 import {
@@ -557,8 +564,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThread === null
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
-  const selectedThreadDetailState = useSelectedThreadDetailState();
-  const detailError = selectedThreadDetailState.error;
+  const detailStatus = useSelectedThreadDetailStatus();
+  const detailError = useSelectedThreadDetailError();
   const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
     routeConnectionState === "connected" ? Option.none<string>() : detailError,
   );
@@ -604,7 +611,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         environmentActive:
           routeEnvironmentRuntime !== null && routeEnvironmentPresentation?.entry.enabled === true,
         connectionState: routeConnectionState,
-        detailStatus: selectedThreadDetailState.status,
+        detailStatus,
       });
   // A failed attempt holds for a moment before it replaces the loading screen, so a cached thread's
   // local read or a quick reconnect never flashes the waiting screen.
@@ -655,7 +662,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         isLoadingConnections: !connectionsReady,
         environmentRegistered: routeEnvironmentRuntime !== null,
         connectionState: routeConnectionState,
-        detailStatus: selectedThreadDetailState.status,
+        detailStatus,
         detailHasError,
         thread: routeThreadShown ? selectedThread : null,
       })
@@ -671,7 +678,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     // ThreadRouteContent draws its own inspector header so it can show the sync status.
     return (
       <InspectorHeaderShownContext value={props.inspectorPresentation !== undefined}>
-        <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />
+        <ThreadRouteContent {...props} detailStatus={detailStatus} detailError={detailError} />
       </InspectorHeaderShownContext>
     );
   }
@@ -683,7 +690,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     connectionState: routeConnectionState,
     shellStatus: routeEnvironmentShellState.status,
     shellHasError: routeEnvironmentShellState.hasError,
-    detailStatus: selectedThreadDetailState.status,
+    detailStatus,
     detailHasError,
   });
 
@@ -709,7 +716,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     routeName === "Thread" &&
     !props.inspectorPresentation &&
     threadRouteOpensDraft({
-      detailStatus: selectedThreadDetailState.status,
+      detailStatus,
       threadWasShown: shownThreadKey === routeThreadKey,
     })
   ) {
@@ -766,7 +773,8 @@ function ThreadRouteHeader(
 
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
-    readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
+    readonly detailStatus: ReturnType<typeof useSelectedThreadDetailStatus>;
+    readonly detailError: ReturnType<typeof useSelectedThreadDetailError>;
   },
 ) {
   const t = useUiTranslation();
@@ -797,8 +805,9 @@ function ThreadRouteContent(
     selectedThread?.environmentId ?? null,
     AuthTerminalOperateScope,
   );
-  const selectedThreadDetailState = props.selectedThreadDetailState;
-  const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const selectedThreadDetail = useQuietThreadStructure(selectedThreadDetailRef)?.projection ?? null;
+  const selectedThreadHistory = useSelectedThreadDetailHistory();
+  const { detailStatus, detailError } = props;
   const { selectedThreadCwd, selectedThreadWorktreePath } = useSelectedThreadWorktree();
   const startSideChat = useStartSideChat();
   const missingWorkspace = useMissingWorkspace(selectedThread);
@@ -853,7 +862,7 @@ function ThreadRouteContent(
       (row) => row.item.deferredWork?.deferredTurn === true,
     ) === true;
   const historyControls = (() => {
-    const history = selectedThreadDetailState.history;
+    const history = selectedThreadHistory;
     if (!selectedThread) {
       return undefined;
     }
@@ -1249,7 +1258,10 @@ function ThreadRouteContent(
         if (isBackgroundWorkRefusal(error)) {
           setActivity({ thread: routeThreadIdentity, kind: "background" });
         }
-        Dialog.alert(gt`Could not resume thread`, errorDisplayMessage(error, m) ?? gt`Try again.`);
+        Dialog.alert(
+          gt`Could not resume thread`,
+          threadCommandErrorMessage(error, m) ?? gt`Try again.`,
+        );
       }
       return;
     }
@@ -1582,7 +1594,7 @@ function ThreadRouteContent(
     if (
       selectedThreadCreation.outcome?.kind === "delivered" &&
       selectedThreadDetail === null &&
-      Option.isSome(selectedThreadDetailState.error)
+      Option.isSome(detailError)
     ) {
       return null;
     }
@@ -1605,8 +1617,8 @@ function ThreadRouteContent(
       ? THREAD_CONTENT_READY
       : projectThreadContentPresentation({
           hasDetail: selectedThreadDetail !== null,
-          detailError: Option.getOrNull(selectedThreadDetailState.error),
-          detailDeleted: selectedThreadDetailState.status === "deleted",
+          detailError: Option.getOrNull(detailError),
+          detailDeleted: detailStatus === "deleted",
           connectionState: routeConnectionState,
           resolve: m,
         });
@@ -1629,7 +1641,7 @@ function ThreadRouteContent(
   const environmentUnconfirmed = useAtomValue(
     environmentId === null ? NO_ENVIRONMENT_ATOM : unconfirmedEnvironmentAtom(environmentId),
   );
-  const syncError = Option.isSome(selectedThreadDetailState.error);
+  const syncError = Option.isSome(detailError);
   // A thread this client is creating has nothing older to sync, and cached messages only sync on
   // a connected host. One that reads live can still be behind while its socket has not answered
   // since the app came back.
@@ -1638,9 +1650,7 @@ function ThreadRouteContent(
     connectionStatusLabel === null &&
     (routeConnectionState === "connected" || contentPresentation.kind !== "ready" || syncError)
       ? threadSyncStatusLabel(
-          environmentUnconfirmed && selectedThreadDetailState.status === "live"
-            ? "synchronizing"
-            : selectedThreadDetailState.status,
+          environmentUnconfirmed && detailStatus === "live" ? "synchronizing" : detailStatus,
           contentPresentation.kind,
           syncError,
           m,
@@ -1705,6 +1715,24 @@ function ThreadRouteContent(
           ? gt({ context: "agent status" })`Failed`
           : undefined;
   const activityItems: AppBarMenuItem[] = [];
+  const task = verificationTaskLink(
+    selectedThread,
+    routeEnvironmentRuntime?.serverConfig?.environment.capabilities,
+  );
+  if (task && !props.inspectorPresentation) {
+    activityItems.push({
+      id: "verification-task",
+      title: gt`Task details`,
+      icon: "checklist",
+      onPress: () =>
+        navigation.dispatch(
+          StackActions.push("Requirements", {
+            environmentId: task.detailEnvironmentId,
+            itemId: task.workItemId,
+          }),
+        ),
+    });
+  }
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",

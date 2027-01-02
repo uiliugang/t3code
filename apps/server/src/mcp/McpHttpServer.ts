@@ -477,6 +477,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       request.headers[MCP_OMIT_IMAGE_STRUCTURED_CONTENT_HEADER]?.trim() === "1";
     return {
       ...limited,
+      budgetAdmission:
+        limited.client?.linked === true && limited.client.access !== "read-only"
+          ? request.headers[McpInvocationContext.BUDGET_ADMISSION_HEADER]
+          : undefined,
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]

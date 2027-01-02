@@ -5,6 +5,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
+import { RELAY_ALLOW_FAKE_IP_ENV, RELAY_FAKE_IP_BLOCKED_CODE } from "./RelayHttpTransport.ts";
 import {
   filterRelayResponse,
   relayRequestError,
@@ -38,6 +39,28 @@ it("reports a transport failure category without exposing request or cause detai
   expect(error.message).toContain("TransportError");
   expect(error.message).toContain("network connection");
   expect(error.message).not.toContain("relay.example.test");
+  expect(error.message).not.toContain("private");
+  expect(shouldRetryRelayRequest(error)).toBe(true);
+});
+
+it("surfaces actionable guidance when official relay DNS resolves to a TUN Fake-IP", () => {
+  const error = relayRequestError(
+    new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.post("https://relay.t3.codes/v1/relay?token=secret-value"),
+        description: "private transport details",
+        cause: Object.assign(new Error("198.18.0.12 blocked"), {
+          code: RELAY_FAKE_IP_BLOCKED_CODE,
+        }),
+      }),
+    }),
+  );
+
+  expect(error).toMatchObject({ _tag: "RelayRequestError", rejection: "unavailable" });
+  expect(error.message).toContain("Fake-IP");
+  expect(error.message).toContain("relay.t3.codes");
+  expect(error.message).toContain(`${RELAY_ALLOW_FAKE_IP_ENV}=true`);
+  expect(error.message).not.toContain("secret-value");
   expect(error.message).not.toContain("private");
   expect(shouldRetryRelayRequest(error)).toBe(true);
 });

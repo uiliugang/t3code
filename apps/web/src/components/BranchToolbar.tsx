@@ -142,6 +142,7 @@ interface BranchToolbarProps {
   onActiveThreadBranchOverrideChange?: (branch: string | null) => void;
   startFromOrigin: boolean;
   onStartFromOriginChange: (startFromOrigin: boolean) => void;
+  pendingEnvironmentId?: EnvironmentId | undefined;
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
@@ -838,6 +839,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   onActiveThreadBranchOverrideChange,
   startFromOrigin,
   onStartFromOriginChange,
+  pendingEnvironmentId,
   autoEnvironmentLabel,
   onAutoEnvironment,
   envLocked,
@@ -955,8 +957,11 @@ export const BranchToolbar = memo(function BranchToolbar({
   const hasMultipleEnvironments = (availableEnvironments?.length ?? 0) > 1 || addTargets.length > 0;
   const showEnvironmentPicker =
     !machineLocked && hasMultipleEnvironments && onEnvironmentChange !== undefined;
+  // Only the machine pickers follow the pending choice. Git and workspace actions still
+  // belong to the current project until the destination has been validated.
+  const selectedEnvironmentId = pendingEnvironmentId ?? environmentId;
   const activeEnvironmentOption =
-    availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
+    availableEnvironments?.find((env) => env.environmentId === selectedEnvironmentId) ?? null;
   // Started threads get no handler but still show which machine they run on,
   // matching the strip visibility ChatView computes from the same inputs.
   const showEnvironmentIndicator = shouldShowEnvironmentIndicator({
@@ -984,7 +989,7 @@ export const BranchToolbar = memo(function BranchToolbar({
     onAutoEnvironment,
     envLocked,
     envModeLocked,
-    environmentId,
+    environmentId: selectedEnvironmentId,
     availableEnvironments,
     showEnvironmentPicker,
     showEnvironmentIndicator,
@@ -1072,7 +1077,7 @@ export const BranchToolbar = memo(function BranchToolbar({
                   autoEnvironmentLabel={autoEnvironmentLabel}
                   onAutoEnvironment={onAutoEnvironment}
                   envLocked={machineLocked}
-                  environmentId={environmentId}
+                  environmentId={selectedEnvironmentId}
                   availableEnvironments={availableEnvironments}
                   {...(showEnvironmentPicker ? { onEnvironmentChange } : {})}
                   {...(addTargets.length > 0 ? { onAddToMachine: () => onAddToMachine(null) } : {})}

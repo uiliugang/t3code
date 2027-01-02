@@ -1312,7 +1312,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const activeScopeBar = showActiveScopeBar ? (
     <View className="min-h-10 flex-row items-center gap-2 border-b border-border-subtle bg-screen px-4 py-1.5">
       <SymbolView
-        name="slider.horizontal.3"
+        name="line.3.horizontal.decrease"
         size={13}
         tintColorClassName="accent-foreground-muted"
         type="monochrome"

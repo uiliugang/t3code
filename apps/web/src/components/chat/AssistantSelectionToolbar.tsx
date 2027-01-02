@@ -1,3 +1,4 @@
+import { useBookmarkShelf } from "./MessageBookmarks";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -60,6 +61,7 @@ export function AssistantSelectionToolbar({
   onAskInSideChat?: (citation: AssistantCitation) => boolean;
   onOpenLink?: (url: string, event: ResolveLinkTargetInput["event"]) => void;
 }) {
+  const shelf = useBookmarkShelf();
   const [selection, setSelection] = useState<{
     citation: AssistantCitation | null;
     linkUrl: string | null;
@@ -298,12 +300,38 @@ export function AssistantSelectionToolbar({
   const canCite = Boolean(onCite && selection.citation && selection.sourceAnchor);
   const canAskInSideChat = Boolean(onAskInSideChat && selection.citation);
   const canOpenInBrowser = Boolean(selection.linkUrl);
-  if (!canCite && !canAskInSideChat && !canOpenInBrowser) return null;
+  if (!shelf && !canCite && !canAskInSideChat && !canOpenInBrowser) return null;
   return createPortal(
     <AssistantSelectionMenu
       ref={toolbarRef}
       citeButtonRef={citeButtonRef}
       tooLong={tooLong}
+      onBookmark={
+        shelf && selection.citation
+          ? () => {
+              const source = selection.citation;
+              if (!source) return;
+              const root = selection.sourceAnchor?.source;
+              const node = selection.sourceAnchor?.range.commonAncestorContainer;
+              const block = (
+                node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement
+              )?.closest("pre,p");
+              const kind = block?.tagName === "PRE" ? "code" : "paragraph";
+              const index =
+                root && block
+                  ? Array.from(root.querySelectorAll(kind === "code" ? "pre" : "p")).findIndex(
+                      (item) => item === block,
+                    ) + 1
+                  : 0;
+              void shelf.prepare(
+                { threadId: source.threadId, messageId: source.messageId },
+                source.text,
+                index ? { kind, index } : undefined,
+              );
+              dismiss();
+            }
+          : undefined
+      }
       onCite={canCite ? cite : undefined}
       onAskInSideChat={canAskInSideChat ? askInSideChat : undefined}
       onOpenInBrowser={canOpenInBrowser ? openInBrowser : undefined}

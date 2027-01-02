@@ -1,3 +1,5 @@
+import * as Materializer from "../verification/VerificationWorkspaceMaterializer.ts";
+import { registerTrackCleanups } from "../verification/parallelTrackResources.ts";
 import {
   type ChatAttachment,
   ChatImageAttachment,
@@ -33,6 +35,7 @@ import {
   type WorkItemDraft,
   type WorkItemDraftInput,
   VerificationAttempt,
+  type VerificationError,
   type VerificationRunId,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
@@ -43,12 +46,16 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { routineSpan } from "@t3tools/shared/observability";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { verificationTaskFolderPaths } from "../verification/verificationTaskFolder.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -73,6 +80,8 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Checkpoints from "../orchestration-v2/CheckpointService.ts";
 import * as VerificationStore from "../verification/VerificationStore.ts";
+import { executionRuns } from "../verification/repoTrack.ts";
+import { improvesMetric } from "../verification/optimization.ts";
 import { computeCandidateBundleSha, computeRepoIdentitiesHash } from "../verification/hash.ts";
 import { isVerificationError } from "../verification/VerificationCommandApprovals.ts";
 import {
@@ -84,6 +93,7 @@ import {
 import { workItemExecutionScope, WORK_ITEM_UNRELATED_WORK } from "./executionScope.ts";
 import { workItemCodeEvidence } from "./codeEvidence.ts";
 import {
+  canManageAcceptedRelease,
   decideDelivery,
   isDeliverySynced,
   isReleaseSkipped,
@@ -101,6 +111,10 @@ import { deriveDeliveryAttention } from "../assistant/botDeliveryDerivation.ts";
 export class WorkItemService extends Context.Service<
   WorkItemService,
   {
+    readonly withDeliveryCompletionLock: KeyedLock.KeyedLock<WorkItemId>["withLock"];
+    readonly startMcmPlan: (
+      input: Extract<WorkItemCommandInput, { type: "start" }>,
+    ) => Effect.Effect<WorkItemMutationResult, WorkItemError>;
     readonly beginVerification: (
       input: VerificationStore.NewRun,
     ) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
@@ -109,6 +123,8 @@ export class WorkItemService extends Context.Service<
       runId: VerificationRunId;
       expectedRunVersion: number;
       attempt: VerificationAttempt;
+      lastAttempt?: VerificationAttempt;
+      authorizeParallel?: Effect.Effect<void, VerificationError>;
       status: "passed" | "failed";
     }) => Effect.Effect<VerificationStore.StoredRun, WorkItemError>;
     readonly requestVerificationStop: (input: {
@@ -320,6 +336,11 @@ const summarizeDelivery = (item: Pick<WorkItem, "executions">, delivery: WorkIte
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const verificationStore = yield* VerificationStore.VerificationStore;
+  const taskFolders = yield* TaskFolderStore.TaskFolderStore;
+  const verificationPath = yield* Path.Path;
+  const verificationCleanup = yield* Effect.serviceOption(
+    Materializer.VerificationWorkspaceMaterializer,
+  );
   const checkpoints = yield* Checkpoints.CheckpointServiceV2;
   const vcsProcess = yield* VcsProcess.VcsProcess;
   const verificationStops = yield* PubSub.unbounded<VerificationRunId>();
@@ -334,6 +355,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const documents = yield* DocumentText.DocumentText;
   const scope = yield* Effect.scope;
+  const deliveryCompletionLocks = yield* KeyedLock.make<WorkItemId>();
   const writes = yield* Semaphore.make(1);
   const effects = yield* Semaphore.make(1);
   const changed = yield* PubSub.sliding<void>(1);
@@ -432,6 +454,7 @@ const make = Effect.gen(function* () {
         updatedAt: item.updatedAt,
         ...(item.verification ? { verification: item.verification } : {}),
         ...(item.submission?.verificationEvidence ? { hasVerificationEvidence: true } : {}),
+        ...(item.deliveryAcceptanceRequired ? { deliveryAcceptanceRequired: true } : {}),
         executionCount: item.executions.length,
         activeExecutionCount: item.executions.filter(executionIsActive).length,
         ...(item.images?.length ? { imageCount: item.images.length } : {}),
@@ -439,6 +462,9 @@ const make = Effect.gen(function* () {
           ? {}
           : {
               issue: item.delivery.issue,
+              ...(item.status === "done" && item.delivery.issue.provider === "meituan"
+                ? { canManageAcceptedRelease: canManageAcceptedRelease(item) }
+                : {}),
               ...(item.sources.length === 0 &&
               item.executions.length === 0 &&
               item.delivery.scope.requiredPullRequests.length === 0 &&
@@ -1427,63 +1453,75 @@ const make = Effect.gen(function* () {
 
   const beginVerification: WorkItemService["Service"]["beginVerification"] = Effect.fn(
     "WorkItemService.beginVerification",
-  )(function* (input) {
-    const item = yield* readItem(input.workItemId);
-    if (yield* verificationStore.getRunByRequestKey(input.requestKey))
-      return yield* verificationStore.createRun(input);
-    if (item.projectId !== input.projectId || item.specRevision !== input.specRevision)
-      return yield* verificationConflict();
-    if (item.archived || item.status === "done" || item.delivery !== undefined)
-      return yield* new WorkItemError({
-        code: "invalid_state",
-        message: "Verification requires an open task without an external delivery.",
-      });
-    if (
-      item.executions.some(executionIsActive) ||
-      (yield* verificationStore.getActiveRunForWorkItem(item.id))
-    )
-      return yield* new WorkItemError({
-        code: "invalid_state",
-        message: "Another execution or verification is active.",
-      });
-    const evidence = item.submission?.verificationEvidence;
-    if (input.mode === "verify_only") {
+  )(
+    function* (input) {
+      const item = yield* readItem(input.workItemId);
+      if (yield* verificationStore.getRunByRequestKey(input.requestKey))
+        return yield* verificationStore.createRun(input);
+      if (item.projectId !== input.projectId || item.specRevision !== input.specRevision)
+        return yield* verificationConflict();
+      if (item.archived || item.status === "done")
+        return yield* new WorkItemError({
+          code: "invalid_state",
+          message: "Verification requires an open task.",
+        });
       if (
-        item.status !== "in_review" ||
-        item.submission?.specRevision !== item.specRevision ||
-        !evidence ||
-        evidence.runId !== input.parentRunId
+        item.executions.some(executionIsActive) ||
+        (yield* verificationStore.getActiveRunForWorkItem(item.id))
       )
         return yield* new WorkItemError({
           code: "invalid_state",
-          message: "Reverify the current verified submission.",
+          message: "Another execution or verification is active.",
         });
-    } else {
-      if (item.status === "in_review" && evidence)
-        return yield* new WorkItemError({
-          code: "invalid_state",
-          message: "Request changes on the verified submission first.",
-        });
-      yield* save(
-        {
-          ...item,
-          status: "in_progress",
-          submission: null,
-          version: item.version + 1,
-          updatedAt: yield* nowIso,
-        },
-        "verification.started",
-      );
-    }
-    const run = yield* verificationStore.createRun(input);
-    if (input.mode === "verify_only" && run.specHash !== evidence?.specHash)
-      return yield* verificationConflict();
-    return run;
-  }, verificationTransaction);
+      const evidence = item.submission?.verificationEvidence;
+      if (input.mode === "verify_only") {
+        if (
+          item.status !== "in_review" ||
+          item.submission?.specRevision !== item.specRevision ||
+          !evidence ||
+          evidence.runId !== input.parentRunId
+        )
+          return yield* new WorkItemError({
+            code: "invalid_state",
+            message: "Reverify the current verified submission.",
+          });
+      } else {
+        if (item.status === "in_review" && evidence)
+          return yield* new WorkItemError({
+            code: "invalid_state",
+            message: "Request changes on the verified submission first.",
+          });
+        yield* save(
+          {
+            ...item,
+            status: "in_progress",
+            submission: null,
+            version: item.version + 1,
+            updatedAt: yield* nowIso,
+          },
+          "verification.started",
+        );
+      }
+      const run = yield* verificationStore.createRun(input);
+      if (input.mode === "verify_only" && run.specHash !== evidence?.specHash)
+        return yield* verificationConflict();
+      return run;
+    },
+    verificationTransaction,
+    (operation, input) => deliveryCompletionLocks.withLock(input.workItemId, operation),
+  );
 
   const finishVerification: WorkItemService["Service"]["finishVerification"] = Effect.fn(
     "WorkItemService.finishVerification",
-  )(function* ({ workItemId, runId, expectedRunVersion, attempt, status }) {
+  )(function* ({
+    workItemId,
+    runId,
+    expectedRunVersion,
+    attempt,
+    lastAttempt,
+    status,
+    authorizeParallel,
+  }) {
     const item = yield* readItem(workItemId);
     const run = yield* verificationStore.getRun(runId);
     if (
@@ -1499,7 +1537,11 @@ const make = Effect.gen(function* () {
       return yield* verificationConflict();
     if (run.status === status) {
       const recorded = yield* verificationStore.getAttempt(attempt.id);
-      if (recorded && run.version === expectedRunVersion + 1 && sameAttempt(recorded, attempt))
+      if (
+        recorded &&
+        run.version === expectedRunVersion + 1 &&
+        sameAttempt(recorded, { ...attempt, blindReview: attempt.blindReview ?? null })
+      )
         return run;
       return yield* verificationConflict();
     }
@@ -1511,7 +1553,6 @@ const make = Effect.gen(function* () {
       ["passed", "failed", "cancelled"].includes(run.status) ||
       item.archived ||
       item.status === "done" ||
-      item.delivery ||
       (run.mode === "verify_only" &&
         item.submission?.verificationEvidence?.runId !== run.parentRunId)
     )
@@ -1520,9 +1561,107 @@ const make = Effect.gen(function* () {
     const manifest = attempt.manifest;
     const passed = status === "passed";
     const failedRecheck = !passed && run.mode === "verify_only";
+    if (
+      lastAttempt &&
+      (run.mode !== "optimize" ||
+        !passed ||
+        lastAttempt.runId !== run.id ||
+        lastAttempt.sequence !== run.attemptCount + 1 ||
+        lastAttempt.kept !== false ||
+        lastAttempt.phase !== "decided" ||
+        run.bestAttemptId !== attempt.id ||
+        run.bestBundleSha !== manifest?.candidateBundleSha ||
+        run.bestMetricValue !== attempt.metricValue)
+    )
+      return yield* verificationConflict();
+    const candidate = run.parallelStrategy
+      ? (yield* verificationStore.listTracks(runId)).find(
+          (track) =>
+            track.status === "passed" &&
+            track.latestAttemptId === attempt.id &&
+            track.threadId === attempt.threadId,
+        )
+      : undefined;
+    const recordedCandidate = candidate
+      ? yield* verificationStore.getAttempt(attempt.id)
+      : undefined;
+    if (
+      run.parallelStrategy &&
+      (!candidate?.hostBindings ||
+        !recordedCandidate ||
+        run.status !== "finalizing" ||
+        !sameAttempt(recordedCandidate, attempt))
+    )
+      return yield* verificationConflict();
+    if (run.parallelStrategy && passed) {
+      if (!authorizeParallel) return yield* verificationConflict();
+      const authorization = yield* Effect.result(authorizeParallel);
+      if (
+        authorization._tag === "Failure" &&
+        authorization.failure.reasonCode !== "approval_revoked"
+      )
+        return yield* authorization.failure;
+      if (run.latestReasonCode === "approval_revoked" || authorization._tag === "Failure") {
+        yield* registerTrackCleanups(
+          run,
+          yield* verificationStore.listTracks(runId),
+          new Set(),
+        ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        return yield* verificationStore.transitionRun({
+          runId,
+          expectedVersion: expectedRunVersion,
+          expectedStatus: "finalizing",
+          patch: { status: "failed", endedAt: now, latestReasonCode: "approval_revoked" },
+        });
+      }
+    }
+    let reverifiedTrackId: string | undefined;
+    if (passed && run.mode === "verify_only" && run.parentRunId) {
+      const parent = yield* verificationStore.getRun(run.parentRunId);
+      if (parent?.parallelStrategy === "all_complete") {
+        const tracks = yield* verificationStore.listTracks(parent.id);
+        const selected = tracks.find(
+          (track) => track.threadId === run.threadId && track.status === "passed",
+        );
+        if (!selected?.latestAttemptId) return yield* verificationConflict();
+        reverifiedTrackId = selected.trackId;
+        yield* registerTrackCleanups(parent, tracks, new Set([selected.latestAttemptId])).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+        );
+      } else {
+        reverifiedTrackId = item.submission?.verificationEvidence?.trackId;
+      }
+    }
     if (passed) {
+      if (run.frozenSpec.blindReview?.enabled) {
+        const reviewed = yield* verificationStore.getAttempt(attempt.id);
+        if (
+          run.status !== "finalizing" ||
+          reviewed?.phase !== "reviewing" ||
+          !reviewed.reviewThreadId ||
+          reviewed.blindReview?.reviewThreadId !== reviewed.reviewThreadId ||
+          reviewed.blindReview.verdict !== "pass" ||
+          reviewed.blindReview.findings.some((f) => f.severity === "blocking") ||
+          !sameAttempt(reviewed, {
+            ...attempt,
+            phase: "reviewing",
+            decision: null,
+            passed: null,
+            finishedAt: null,
+          })
+        )
+          return yield* verificationConflict();
+      } else if (attempt.blindReview) return yield* verificationConflict();
       if (
         !manifest ||
+        (run.frozenSpec.optimization &&
+          (!improvesMetric(
+            run.frozenSpec.optimization,
+            attempt.metricValue,
+            run.baselineMetricValue,
+          ) ||
+            manifest.baselineBundleSha !== run.baselineBundleSha ||
+            (run.mode === "optimize" && !attempt.kept))) ||
         !run.hostBindings ||
         attempt.decision !== "accept_for_review" ||
         attempt.reasonCode !== null ||
@@ -1551,9 +1690,16 @@ const make = Effect.gen(function* () {
             verificationEvidence: {
               runId,
               attemptId: attempt.id,
+              ...(reverifiedTrackId ? { trackId: reverifiedTrackId } : {}),
+              ...(candidate
+                ? run.parallelStrategy === "all_complete"
+                  ? { requiresTrackSelection: true }
+                  : { trackId: candidate.trackId }
+                : {}),
               specHash: run.specHash,
               manifest,
               verifiedAt: now,
+              ...(attempt.blindReview ? { blindReview: attempt.blindReview } : {}),
             },
           },
         },
@@ -1570,6 +1716,7 @@ const make = Effect.gen(function* () {
         patch: { staleReason: "workspace_changed" },
       });
     }
+    if (lastAttempt) yield* verificationStore.upsertAttempt(lastAttempt);
     yield* verificationStore.upsertAttempt(attempt);
     return yield* verificationStore.transitionRun({
       runId,
@@ -1578,7 +1725,23 @@ const make = Effect.gen(function* () {
       patch: {
         status,
         endedAt: now,
-        attemptCount: attempt.sequence,
+        attemptCount: run.parallelStrategy
+          ? run.attemptCount
+          : (lastAttempt?.sequence ?? attempt.sequence),
+        ...(passed && run.frozenSpec.optimization && attempt.metricValue != null && manifest
+          ? {
+              bestAttemptId: attempt.id,
+              bestMetricValue: attempt.metricValue,
+              bestBundleSha: manifest.candidateBundleSha,
+            }
+          : {}),
+        ...(candidate
+          ? {
+              threadId: candidate.threadId,
+              hostBindings: candidate.hostBindings,
+              executorRunId: attempt.executorRunId,
+            }
+          : {}),
         latestReasonCode: attempt.reasonCode,
         staleReason: failedRecheck ? "workspace_changed" : null,
         verifiedAttemptId: passed ? attempt.id : null,
@@ -1635,6 +1798,26 @@ const make = Effect.gen(function* () {
         });
     }, verificationTransaction);
 
+  const taskFolderUnchanged = Effect.fn("WorkItemService.taskFolderUnchanged")(
+    function* (projectId: ProjectId, bindings: VerificationStore.StoredRun["hostBindings"]) {
+      const first = bindings?.[0];
+      if (!first || !bindings) return false;
+      const folder = yield* taskFolders.findContaining(first.cwd);
+      if (!folder) return true;
+      if (folder.projectId !== projectId) return false;
+      const paths = yield* verificationTaskFolderPaths(folder).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, verificationPath),
+      );
+      return (
+        paths !== null &&
+        paths.length === bindings.length &&
+        bindings.every((binding) => paths.includes(binding.cwd))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const verifyForAcceptance = Effect.fn("WorkItemService.verifyForAcceptance")(function* (
     input: Extract<WorkItemCommandInput, { type: "review" }>,
   ) {
@@ -1669,29 +1852,72 @@ const make = Effect.gen(function* () {
         message: "Verification is outdated. Run verification only before accepting.",
       });
     }
-    const unchanged =
+    const select = run.parallelStrategy === "all_complete";
+    if (select !== !!input.trackId) return yield* verificationConflict();
+    const selected = select
+      ? (yield* verificationStore.listTracks(run.id)).find(
+          (track) => track.trackId === input.trackId && track.status === "passed",
+        )
+      : undefined;
+    const candidate = selected?.latestAttemptId
+      ? yield* verificationStore.getAttempt(selected.latestAttemptId)
+      : undefined;
+    if (
+      select &&
+      (!selected?.hostBindings ||
+        !candidate?.manifest ||
+        !candidate.passed ||
+        candidate.reasonCode !== null ||
+        candidate.violatedPaths.length > 0 ||
+        candidate.checks.length !== run.frozenSpec.checks.length ||
+        !run.frozenSpec.checks.every((spec) =>
+          candidate.checks.some(
+            (check) => check.checkId === spec.id && check.passed && !check.skipped,
+          ),
+        ) ||
+        computeRepoIdentitiesHash(candidate.manifest.repoSnapshots) !== run.repoIdentitiesHash ||
+        candidate.runId !== run.id ||
+        candidate.threadId !== selected.threadId ||
+        candidate.decision !== "accept_for_review" ||
+        candidate.manifest.baselineBundleSha !== run.baselineBundleSha ||
+        computeRepoIdentitiesHash(selected.hostBindings) !== run.repoIdentitiesHash)
+    )
+      return yield* verificationConflict();
+    const manifest = candidate?.manifest ?? evidence.manifest;
+    const bindings = selected?.hostBindings ?? run.hostBindings;
+    const checked =
       !run.staleReason &&
-      run.hostBindings &&
-      computeCandidateBundleSha(evidence.manifest.repoSnapshots) === run.verifiedBundleSha &&
+      bindings &&
+      computeCandidateBundleSha(manifest.repoSnapshots) === manifest.candidateBundleSha &&
+      (yield* Effect.forEach(executionRuns({ ...run, hostBindings: bindings }), (part) =>
+        taskFolderUnchanged(part.projectId, part.hostBindings),
+      )).every(Boolean) &&
       (yield* checkpoints
         .verifyVerificationManifest({
-          repositories: run.hostBindings,
-          manifest: evidence.manifest,
+          repositories: bindings,
+          manifest,
         })
-        .pipe(Effect.provideService(VcsProcess.VcsProcess, vcsProcess))).unchanged;
-    if (!unchanged) {
+        .pipe(Effect.provideService(VcsProcess.VcsProcess, vcsProcess)));
+    if (!checked || !checked.unchanged) {
       if (!run.staleReason)
         yield* markVerificationWorkspaceDrifted({ workItemId: item.id, runId: run.id });
       return yield* new WorkItemError({
         code: "invalid_state",
-        message: "Workspace changed. Run verification only before accepting.",
+        message:
+          checked && checked.driftedRepoKeys.length
+            ? `Workspace changed (${checked.driftedRepoKeys.join(", ").slice(0, 500)}). Run verification only before accepting.`
+            : "Workspace changed. Run verification only before accepting.",
       });
     }
     return {
       runId: run.id,
       version: run.version,
       specRevision: run.specRevision,
-      bundleSha: run.verifiedBundleSha,
+      originalBundleSha: run.verifiedBundleSha,
+      bundleSha: manifest.candidateBundleSha,
+      selected,
+      candidate,
+      manifest,
     };
   }, Effect.mapError(persistenceError));
 
@@ -1699,6 +1925,7 @@ const make = Effect.gen(function* () {
     input: WorkItemCommandInput,
     callerThreadId?: ThreadId,
     callerLimits?: typeof SavedCallerLimits.Type,
+    source?: "mcm",
   ) {
     const proof =
       input.type === "review" && input.decision === "accept" && callerThreadId === undefined
@@ -1818,11 +2045,52 @@ const make = Effect.gen(function* () {
                   current.version !== proof.version ||
                   current.status !== "passed" ||
                   current.staleReason ||
-                  current.verifiedBundleSha !== proof.bundleSha ||
+                  current.verifiedBundleSha !== proof.originalBundleSha ||
                   item.specRevision !== proof.specRevision ||
                   item.submission?.verificationEvidence?.runId !== proof.runId
                 )
                   return yield* verificationConflict();
+                const { selected, candidate, manifest } = proof;
+                if (selected && candidate && item.submission?.verificationEvidence) {
+                  const tracks = yield* verificationStore.listTracks(current.id);
+                  if (
+                    !tracks.some(
+                      (track) =>
+                        track.trackId === selected.trackId &&
+                        track.status === "passed" &&
+                        track.latestAttemptId === candidate.id,
+                    )
+                  )
+                    return yield* verificationConflict();
+                  yield* verificationStore.transitionRun({
+                    runId: current.id,
+                    expectedStatus: "passed",
+                    expectedVersion: current.version,
+                    patch: {
+                      verifiedAttemptId: candidate.id,
+                      verifiedBundleSha: proof.bundleSha,
+                      threadId: selected.threadId,
+                      executorRunId: candidate.executorRunId,
+                      hostBindings: selected.hostBindings,
+                    },
+                  });
+                  yield* registerTrackCleanups(current, tracks, new Set([candidate.id])).pipe(
+                    Effect.provideService(SqlClient.SqlClient, sql),
+                  );
+                  item = {
+                    ...item,
+                    submission: {
+                      ...item.submission,
+                      verificationEvidence: {
+                        ...item.submission.verificationEvidence,
+                        requiresTrackSelection: false,
+                        trackId: selected.trackId,
+                        attemptId: candidate.id,
+                        manifest,
+                      },
+                    },
+                  };
+                }
               }
               yield* requireProject(item.projectId);
               if (
@@ -1920,6 +2188,12 @@ const make = Effect.gen(function* () {
                     now,
                     executions: frozenExecutions,
                     verificationActive: !!activeRun,
+                    authorizedAcceptedRelease:
+                      (input.type === "skip_release" ||
+                        (source === "mcm" &&
+                          input.type === "start" &&
+                          input.deliveryRevision !== undefined)) &&
+                      canManageAcceptedRelease(item),
                     verifiedBundleSha: proof?.bundleSha,
                   }),
                 catch: persistenceError,
@@ -2067,6 +2341,8 @@ const make = Effect.gen(function* () {
       ? effects.withPermits(1)(operation)
       : operation;
     if (interruptedRunId) yield* PubSub.publish(verificationStops, interruptedRunId);
+    if (mutated && proof?.selected && Option.isSome(verificationCleanup))
+      yield* verificationCleanup.value.reclaimPendingCleanups(proof.runId).pipe(Effect.ignore);
     if (mutated) {
       yield* syncThreadIssues(previousItem, result.item, callerThreadId).pipe(
         Effect.mapError(persistenceError),
@@ -2180,7 +2456,7 @@ const make = Effect.gen(function* () {
       .withPermits(1)(
         sql.withTransaction(
           Effect.gen(function* () {
-            const current = yield* readItem(id);
+            const current = yield* get(id);
             if (
               current.version !== expectedVersion ||
               current.delivery?.scope.revision !== delivery.scope.revision
@@ -2433,6 +2709,10 @@ const make = Effect.gen(function* () {
             }),
       ),
     ),
+    withDeliveryCompletionLock: deliveryCompletionLocks.withLock,
+    startMcmPlan: Effect.fn("WorkItemService.startMcmPlan")((input) =>
+      mutate(input, undefined, undefined, "mcm"),
+    ),
     beginVerification,
     finishVerification,
     requestVerificationStop,
@@ -2456,5 +2736,5 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(WorkItemService, make).pipe(
-  Layer.provide(VerificationStore.layer),
+  Layer.provide(Layer.merge(VerificationStore.layer, TaskFolderStore.layer)),
 );

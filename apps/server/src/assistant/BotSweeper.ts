@@ -170,7 +170,8 @@ function isSupervisedTopLevelThread(
   if (settings.botThreadId === null) return false;
   // Supervision lanes are monitored by the watchdog as their own target kind.
   if (isBotLaneThreadId(shell.id)) return false;
-  if (isManagedExecutionThread(shell)) return false;
+  // A task delegated from a linked environment is supervised and continued by its parent.
+  if (isManagedExecutionThread(shell) || shell.delegatedFrom != null) return false;
   if (!isTopLevelActiveThread(shell, settings.botThreadId)) return false;
   if (isSettledThreadShell(shell)) return false;
   if (settings.botExcludedThreadIds.includes(shell.id)) return false;

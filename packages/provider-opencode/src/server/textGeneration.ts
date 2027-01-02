@@ -28,6 +28,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateBranchName",
   "generateThreadTitle",
   "generateReviewGuide",
+  "generateCodeProvenanceSummary",
   "generatePredictedMessage",
   "generateTranscriptionPostProcessing",
 ]);

@@ -1817,6 +1817,7 @@ export const ServerTraceDiagnosticsLogEvent = Schema.Struct({
 export type ServerTraceDiagnosticsLogEvent = typeof ServerTraceDiagnosticsLogEvent.Type;
 
 export const ServerTraceDiagnosticsResult = Schema.Struct({
+  incidentCenterAvailable: Schema.optionalKey(Schema.Boolean),
   traceFilePath: TrimmedNonEmptyString,
   scannedFilePaths: Schema.Array(TrimmedNonEmptyString),
   readAt: Schema.DateTimeUtc,

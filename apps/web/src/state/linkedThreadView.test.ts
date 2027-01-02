@@ -255,6 +255,37 @@ describe("useConnectLinkedEnvironment", () => {
     },
   );
 
+  it("keeps the task backlink on the read-only page until its own host connects", async () => {
+    const surface = linkedThreadSurface({
+      viaEnvironmentId: ref.environmentId,
+      environmentId: remoteRef.environmentId,
+      threadId: remoteRef.threadId,
+      label: "Remote",
+      title: null,
+    });
+    const setRemote = (phase: string) =>
+      appAtomRegistry.set(
+        pairing.presentationsAtom,
+        new Map([
+          [ref.environmentId, { connection: { phase: "connected" } }],
+          [remoteRef.environmentId, { connection: { phase } }],
+        ]),
+      );
+    setRemote("connecting");
+    const { subscribed, spy } = watchPresentationsSubscription();
+    using _spy = spy;
+    pairing.navigate.mockClear();
+    pairing.finish.mockResolvedValueOnce({ _tag: "Success" });
+    const result = useConnectLinkedEnvironment(null, surface).connect({ stayOnPage: true });
+    await subscribed.promise;
+    expect(pairing.finish).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedEnvironmentId: remoteRef.environmentId }),
+    );
+    setRemote("connected");
+    expect((await result).type).toBe("connected");
+    expect(pairing.navigate).not.toHaveBeenCalled();
+  });
+
   it("does not report connected when the linked tab closes before the socket connects", async () => {
     const surface = linkedThreadSurface({
       viaEnvironmentId: ref.environmentId,

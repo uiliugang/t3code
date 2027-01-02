@@ -1,3 +1,7 @@
+import { useTraceCode } from "~/codeProvenance";
+import { selectedDiffSource } from "~/reviewCommentContext";
+import { toastManager } from "~/components/ui/toast";
+import { SelectiveUndoBoundary, UndoChange } from "./diffs/SelectiveUndo";
 import { useCodeTheme } from "~/hooks/useCodeTheme";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -95,7 +99,6 @@ import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvi
 import { DiffStatLabel } from "./chat/DiffStatLabel";
 import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/AnnotatableCodeView";
 import { DiffFileTree } from "./diffs/DiffFileTree";
-import { ParallelEditFiles, useParallelEditFiles } from "./diffs/ParallelEdits";
 import { FileExplorerPane } from "./files/FileExplorerPane";
 import { qualifyWorkspaceFilePath } from "./files/filePath";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -208,6 +211,7 @@ function DiffFileHeaderSuffix({
       <span data-diff-copy-path className="inline-flex">
         <DiffFilePathCopyButton filePath={filePath} workspaceRoot={workspaceRoot} />
       </span>
+      <UndoChange path={filePath} />
       {hasStat && (error || truncated) ? (
         <DiffFileStatus error={error} retry={() => onRetry(filePath)} />
       ) : null}
@@ -246,6 +250,7 @@ interface DiffPanelProps {
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
    */
   threadRef: ScopedThreadRef | null;
+  panelOwner?: ScopedThreadRef;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   /** Routes file opens into the host panel with the peer thread's workspace isolated. */
@@ -256,6 +261,7 @@ interface DiffPanelProps {
 export default function DiffPanel({
   mode = "inline",
   threadRef,
+  panelOwner,
   composerDraftTarget,
   workspaceMutationId,
   onOpenFile,
@@ -351,6 +357,7 @@ export default function DiffPanel({
     activeThread?.environmentId ?? null,
     serverConfig?.availableEditors ?? [],
   );
+  const traceCode = useTraceCode(threadRef, panelOwner);
   const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents);
   const atomRegistry = useContext(RegistryContext);
   const gitStatusScopeKey =
@@ -432,9 +439,6 @@ export default function DiffPanel({
   const gitRepository =
     savedGitRepository ?? (threadFolderIsRepo ? null : (gitRepositories[0] ?? null));
   const gitCwd = gitRepositoryResolving ? null : (gitRepository?.cwd ?? activeCwd);
-  const parallel = useParallelEditFiles(
-    visible && canReadFiles && serverConfig?.settings.parallelEditWarnings ? threadRef : null,
-  );
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
   const turnDiffSummaries = useThreadCheckpointSummaries(threadRef);
   const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
@@ -799,6 +803,30 @@ export default function DiffPanel({
     (!toolCallSelection &&
       selectedTurn !== undefined &&
       selectedPatch?.endsWith(CHECKPOINT_DIFF_TRUNCATED_MARKER) === true);
+  const undoTarget =
+    visible &&
+    selectedTurn &&
+    threadRef &&
+    serverThread &&
+    serverConfig?.settings.selectiveUndoEnabled &&
+    canReadFiles &&
+    !toolCallSelection &&
+    !isGitSelection
+      ? {
+          environmentId: threadRef.environmentId,
+          title: serverThread.title,
+          scope: {
+            threadId: threadRef.threadId,
+            runId: selectedTurn.runId,
+            turnCount: selectedTurn.checkpointTurnCount,
+            repositoryPath: selectedSection?.repositoryPath ?? null,
+            repositoryTarget,
+          },
+          sections: shownSections,
+          truncated: isSelectedPatchTruncated,
+          refresh: gitStatusQuery.refresh,
+        }
+      : null;
   const selectedPatchQuery = toolCallSelection
     ? toolCallDetail
     : selectedTurn
@@ -1917,14 +1945,7 @@ export default function DiffPanel({
 
   return (
     <DiffPanelShell mode={mode} header={headerRow}>
-      {threadRef && parallel.snapshot ? (
-        <ParallelEditFiles
-          thread={threadRef}
-          snapshot={parallel.snapshot}
-          selected={parallel.selected}
-        />
-      ) : null}
-      {parallel.selected ? null : !activeThread ? (
+      {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           {t("Select a thread to inspect turn diffs.")}
         </div>
@@ -2042,131 +2063,200 @@ export default function DiffPanel({
             ) : (lazySource || renderablePatch?.kind === "files") && !workerPoolReady ? (
               <DiffPanelLoadingState label={selectedPatchLoadingLabel} />
             ) : lazySource || renderablePatch?.kind === "files" ? (
-              <div
-                className={cn(
-                  "flex min-h-0 flex-1 overflow-hidden",
-                  fileTreeLayout === "vertical" && "flex-col",
-                )}
-                data-file-tree-layout={fileTreeLayout}
+              <SelectiveUndoBoundary
+                target={
+                  undoTarget
+                    ? {
+                        ...undoTarget,
+                        paths: shownFileEntries.map(({ fileDiff }) =>
+                          resolveFileDiffPath(fileDiff),
+                        ),
+                      }
+                    : null
+                }
               >
                 <div
-                  className="min-h-0 min-w-0 flex-1"
-                  aria-keyshortcuts="Space Shift+Space"
-                  onWheelCapture={codeViewReveal.cancel}
-                  onTouchStartCapture={codeViewReveal.cancel}
-                  onPointerDownCapture={codeViewReveal.cancel}
-                  onKeyDownCapture={codeViewReveal.cancel}
-                  onClickCapture={(event) => {
-                    const action = getDiffHeaderClickAction(event.nativeEvent);
-                    if (action?.type === "open") openDiffFile(action.filePath);
-                  }}
-                  onContextMenuCapture={(event) => {
-                    const filePath = getDiffHeaderTitle(event.nativeEvent);
-                    if (!filePath) return;
-                    event.preventDefault();
-                    showDiffFileContextMenu(filePath, { x: event.clientX, y: event.clientY });
-                  }}
-                >
-                  {shownFileEntries.length === 0 && renderableFileEntries.length > 0 ? (
-                    <div className="flex h-full flex-col items-center justify-center gap-2 px-3 text-center text-xs text-muted-foreground">
-                      <p>{t("All files are hidden by filters.")}</p>
-                      <Button size="xs" variant="link" onClick={fileFilters.clear}>
-                        {t("Show all files")}
-                      </Button>
-                    </div>
-                  ) : (
-                    <AnnotatableCodeView
-                      key={collapseScopeKey ?? reviewSectionId}
-                      environmentId={activeThread?.environmentId}
-                      projectId={activeThread?.projectId}
-                      viewerRef={attachCodeView}
-                      onScroll={codeViewScroll.onScroll}
-                      codeViewKey={`${codeViewMountKey}:${previewFilePath}`}
-                      className="h-full min-h-0 overflow-auto"
-                      files={codeViewFiles}
-                      pendingFiles={pendingFiles}
-                      imagePreviewPath={imagePreviewPath}
-                      renderImagePreview={renderImagePreview}
-                      sectionId={reviewSectionId}
-                      sectionTitle={reviewSectionTitle}
-                      composerDraftTarget={composerDraftTarget}
-                      renderHeaderFilenameSuffix={(fileDiff) => {
-                        const path = resolveFileDiffPath(fileDiff);
-                        const state = fileStates.get(path);
-                        return (
-                          <DiffFileHeaderSuffix
-                            fileDiff={fileDiff}
-                            filePath={path}
-                            workspaceRoot={activeCwd}
-                            hasStat={fileStats.has(path)}
-                            error={state?.error ?? false}
-                            truncated={state?.truncated ?? false}
-                            onRetry={retry}
-                          />
-                        );
-                      }}
-                      {...(lazySource
-                        ? {
-                            unsafeCSSExtra:
-                              "[data-additions-count], [data-deletions-count] { display: none; }",
-                            renderHeaderMetadata: (fileDiff: FileDiffMetadata) => {
-                              const stat = fileStats.get(resolveFileDiffPath(fileDiff));
-                              return stat ? (
-                                <DiffStatLabel
-                                  additions={stat.additions}
-                                  deletions={stat.deletions}
-                                />
-                              ) : null;
-                            },
-                          }
-                        : {})}
-                      options={{
-                        diffStyle: diffLayout === "split" ? "split" : "unified",
-                        lineDiffType: "none",
-                        overflow: wordWrap ? "wrap" : "scroll",
-                        theme: codeTheme,
-                        preferredHighlighter: PREFERRED_HIGHLIGHTER,
-                        themeType: resolvedTheme as DiffThemeType,
-                        stickyHeaders: true,
-                        onPostRender: flushCodeView,
-                        ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
-                      }}
-                    />
+                  className={cn(
+                    "flex min-h-0 flex-1 overflow-hidden",
+                    fileTreeLayout === "vertical" && "flex-col",
                   )}
-                </div>
-                {fileTreeOpen ? (
-                  <FileExplorerPane
-                    resizable
-                    orientation={fileTreeLayout}
-                    storageKey={
-                      fileTreeLayout === "vertical"
-                        ? "t3code:diff-file-tree-height"
-                        : "t3code:diff-file-tree-width"
-                    }
-                    defaultWidthFraction={0.3}
-                    defaultHeightFraction={0.3}
-                    resizeLabel={gt`Resize Changes files`}
+                  data-file-tree-layout={fileTreeLayout}
+                >
+                  <div
+                    className="min-h-0 min-w-0 flex-1"
+                    aria-keyshortcuts="Space Shift+Space"
+                    onWheelCapture={codeViewReveal.cancel}
+                    onTouchStartCapture={codeViewReveal.cancel}
+                    onPointerDownCapture={codeViewReveal.cancel}
+                    onKeyDownCapture={codeViewReveal.cancel}
+                    onClickCapture={(event) => {
+                      const action = getDiffHeaderClickAction(event.nativeEvent);
+                      if (action?.type === "open") openDiffFile(action.filePath);
+                    }}
+                    onContextMenuCapture={(event) => {
+                      const filePath = getDiffHeaderTitle(event.nativeEvent);
+                      if (!filePath) return;
+                      event.preventDefault();
+                      showDiffFileContextMenu(filePath, { x: event.clientX, y: event.clientY });
+                    }}
                   >
-                    <DiffFileTree
-                      parallelEdits={parallel.snapshot?.edits.filter((item) => item.cwd === gitCwd)}
-                      layout={fileTreeLayout}
-                      onToggleLayout={() =>
-                        void updateClientSettings({
-                          fileTreeLayout: fileTreeLayout === "vertical" ? "horizontal" : "vertical",
-                        })
+                    {shownFileEntries.length === 0 && renderableFileEntries.length > 0 ? (
+                      <div className="flex h-full flex-col items-center justify-center gap-2 px-3 text-center text-xs text-muted-foreground">
+                        <p>{t("All files are hidden by filters.")}</p>
+                        <Button size="xs" variant="link" onClick={fileFilters.clear}>
+                          {t("Show all files")}
+                        </Button>
+                      </div>
+                    ) : (
+                      <AnnotatableCodeView
+                        onTrace={
+                          traceCode && threadRef && !toolCallSelection
+                            ? (file, range) => {
+                                const selection = selectedDiffSource(file, range);
+                                const path =
+                                  selection?.side === "old"
+                                    ? (file.prevName ?? file.name)
+                                    : file.name;
+                                const resolved = repositoryFileTarget(path);
+                                const cwd = resolved?.cwd ?? (isGitSelection ? gitCwd : activeCwd);
+                                const version = selectedTurn
+                                  ? {
+                                      kind: "turn" as const,
+                                      threadId: threadRef.threadId,
+                                      runId: selectedTurn.runId,
+                                    }
+                                  : selectedGitSource?.kind === "commit" &&
+                                      selectedGitSource.headRef
+                                    ? { kind: "commit" as const, sha: selectedGitSource.headRef }
+                                    : selectedGitSource?.kind === "branch-range" &&
+                                        selectedGitSource.mergeBase &&
+                                        selectedGitSource.mergeBase !== "HEAD"
+                                      ? {
+                                          kind: "branch-range" as const,
+                                          mergeBase: selectedGitSource.mergeBase,
+                                        }
+                                      : selectedGitSource?.kind === "working-tree"
+                                        ? { kind: "working-tree" as const }
+                                        : null;
+                                if (
+                                  !selection ||
+                                  !version ||
+                                  !cwd ||
+                                  isSelectedPatchTruncated ||
+                                  (!isGitSelection && repositorySections.length && !resolved?.cwd)
+                                ) {
+                                  toastManager.add({
+                                    type: "warning",
+                                    title: gt`Select up to 100 consecutive lines on one side of a complete diff.`,
+                                  });
+                                  return;
+                                }
+                                void traceCode(
+                                  {
+                                    ...selection,
+                                    cwd,
+                                    path: resolved?.path ?? path,
+                                    version,
+                                    repositoryTarget,
+                                  },
+                                  gitRepository?.repositoryPath,
+                                );
+                              }
+                            : undefined
+                        }
+                        key={collapseScopeKey ?? reviewSectionId}
+                        environmentId={activeThread?.environmentId}
+                        projectId={activeThread?.projectId}
+                        viewerRef={attachCodeView}
+                        onScroll={codeViewScroll.onScroll}
+                        codeViewKey={`${codeViewMountKey}:${previewFilePath}`}
+                        className="h-full min-h-0 overflow-auto"
+                        files={codeViewFiles}
+                        pendingFiles={pendingFiles}
+                        imagePreviewPath={imagePreviewPath}
+                        renderImagePreview={renderImagePreview}
+                        sectionId={reviewSectionId}
+                        undoHunks={!!undoTarget && !isSelectedPatchTruncated}
+                        sectionTitle={reviewSectionTitle}
+                        composerDraftTarget={composerDraftTarget}
+                        renderHeaderFilenameSuffix={(fileDiff) => {
+                          const path = resolveFileDiffPath(fileDiff);
+                          const state = fileStates.get(path);
+                          return (
+                            <DiffFileHeaderSuffix
+                              fileDiff={fileDiff}
+                              filePath={path}
+                              workspaceRoot={activeCwd}
+                              hasStat={fileStats.has(path)}
+                              error={state?.error ?? false}
+                              truncated={state?.truncated ?? false}
+                              onRetry={retry}
+                            />
+                          );
+                        }}
+                        {...(lazySource
+                          ? {
+                              unsafeCSSExtra:
+                                "[data-additions-count], [data-deletions-count] { display: none; }",
+                              renderHeaderMetadata: (fileDiff: FileDiffMetadata) => {
+                                const stat = fileStats.get(resolveFileDiffPath(fileDiff));
+                                return stat ? (
+                                  <DiffStatLabel
+                                    additions={stat.additions}
+                                    deletions={stat.deletions}
+                                  />
+                                ) : null;
+                              },
+                            }
+                          : {})}
+                        options={{
+                          diffStyle: diffLayout === "split" ? "split" : "unified",
+                          lineDiffType: "none",
+                          overflow: wordWrap ? "wrap" : "scroll",
+                          theme: codeTheme,
+                          preferredHighlighter: PREFERRED_HIGHLIGHTER,
+                          themeType: resolvedTheme as DiffThemeType,
+                          stickyHeaders: true,
+                          onPostRender: flushCodeView,
+                          ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
+                        }}
+                      />
+                    )}
+                  </div>
+                  {fileTreeOpen ? (
+                    <FileExplorerPane
+                      resizable
+                      orientation={fileTreeLayout}
+                      storageKey={
+                        fileTreeLayout === "vertical"
+                          ? "t3code:diff-file-tree-height"
+                          : "t3code:diff-file-tree-width"
                       }
-                      ariaLabel={gt`${{ section: reviewSectionTitle }} files`}
-                      entries={fileTreeEntries}
-                      // Per thread, not per scope, so changing scope keeps folders collapsed.
-                      expansionKey={panelThreadRef ? scopedThreadKey(panelThreadRef) : undefined}
-                      selectedPath={previewFilePath}
-                      revealRequestId={selectedFileRevealRequestId}
-                      onSelectFile={revealDiffFile}
-                      onFileContextMenu={showDiffFileContextMenu}
-                    />
-                  </FileExplorerPane>
-                ) : null}
-              </div>
+                      defaultWidthFraction={0.3}
+                      defaultHeightFraction={0.3}
+                      resizeLabel={gt`Resize Changes files`}
+                    >
+                      <DiffFileTree
+                        layout={fileTreeLayout}
+                        onToggleLayout={() =>
+                          void updateClientSettings({
+                            fileTreeLayout:
+                              fileTreeLayout === "vertical" ? "horizontal" : "vertical",
+                          })
+                        }
+                        ariaLabel={gt`${{ section: reviewSectionTitle }} files`}
+                        entries={fileTreeEntries}
+                        // Per thread, not per scope, so changing scope keeps folders collapsed.
+                        expansionKey={panelThreadRef ? scopedThreadKey(panelThreadRef) : undefined}
+                        selectedPath={previewFilePath}
+                        revealRequestId={selectedFileRevealRequestId}
+                        onSelectFile={revealDiffFile}
+                        onFileContextMenu={showDiffFileContextMenu}
+                      />
+                    </FileExplorerPane>
+                  ) : null}
+                </div>
+              </SelectiveUndoBoundary>
             ) : (
               <div className="min-h-0 flex-1 overflow-auto p-2">
                 <div className="space-y-2">

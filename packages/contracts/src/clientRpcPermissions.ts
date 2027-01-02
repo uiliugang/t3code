@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
+  AuthFilesystemWriteScope,
   AuthFilesystemReadScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
@@ -11,6 +12,7 @@ import {
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   type AuthEnvironmentScope,
   mcpClientScopes,
 } from "./auth.ts";
@@ -21,10 +23,14 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
-  [WS_METHODS.subscribeParallelEdits]: AuthOrchestrationReadScope,
-  [WS_METHODS.setParallelEditIgnored]: AuthOrchestrationReadScope,
-  [WS_METHODS.resolveParallelEdit]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets]: AuthOrchestrationReadScope,
+  [ORCHESTRATION_V2_WS_METHODS.changeTaskBudget]: AuthOrchestrationOperateScope,
+  [WS_METHODS.messageBookmarks]: AuthOrchestrationReadScope,
+  [WS_METHODS.reviewCodeProvenanceSummary]: AuthOrchestrationOperateScope,
+  [WS_METHODS.reviewCodeProvenance]: AuthFilesystemReadScope,
+  [WS_METHODS.reviewSelectiveUndo]: AuthFilesystemWriteScope,
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
+  [WS_METHODS.serverChangeIncidents]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsReadWorkspaceChunk]: AuthFilesystemReadScope,
   [WS_METHODS.attachmentsBeginUpload]: AuthOrchestrationOperateScope,
@@ -75,6 +81,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.mcpGatewaySignInComplete]: AuthProvidersManageScope,
   [WS_METHODS.mcpGatewaySignOut]: AuthProvidersManageScope,
   [WS_METHODS.providerMcpSignInComplete]: AuthProvidersManageScope,
+  [WS_METHODS.previewTests]: AuthPreviewOperateScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
   [WS_METHODS.previewRemoteBrowsing]: AuthPreviewOperateScope,
   [WS_METHODS.previewListBackends]: AuthOrchestrationReadScope,
@@ -102,6 +109,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.pullRequestsReplyToThread]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsSetThreadResolution]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsSetReaction]: AuthSourceControlWriteScope,
+  [WS_METHODS.pullRequestsMarkReviewed]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsSetFilesViewed]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsRequestReviewers]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsAssignDefaultReviewers]: AuthSourceControlWriteScope,
@@ -119,6 +127,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.issueTrackersConnect]: AuthSettingsWriteScope,
   [WS_METHODS.issueTrackersBindProject]: AuthSettingsWriteScope,
   // Writing a guide runs a model on this environment's providers, which reading one does not.
+  [WS_METHODS.runtimeDebugGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.runtimeDebugAct]: AuthOrchestrationOperateScope,
+  [WS_METHODS.modelComparisonCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.modelComparisonAct]: AuthOrchestrationOperateScope,
   [WS_METHODS.pullRequestsGenerateReviewGuide]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadPredictMessage]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsCreateFromThread]: AuthOrchestrationOperateScope,
@@ -236,11 +248,84 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
-    method === WS_METHODS.subscribeParallelEdits ||
-    method === WS_METHODS.setParallelEditIgnored ||
-    method === WS_METHODS.resolveParallelEdit
+    method === WS_METHODS.messageBookmarks &&
+    typeof input === "object" &&
+    input !== null &&
+    "type" in input &&
+    input.type === "setProjectAccess"
+  )
+    return [AuthOrchestrationReadScope, AuthAccessWriteScope];
+  if (method === WS_METHODS.previewTests) {
+    const action =
+      typeof input === "object" && input !== null && "action" in input ? input.action : null;
+    const kind =
+      typeof action === "object" && action !== null && "kind" in action ? String(action.kind) : "";
+    if (kind === "list") return [AuthOrchestrationReadScope];
+    if (kind === "rule") return [AuthPreviewOperateScope, AuthSettingsWriteScope];
+    if (
+      kind === "save" ||
+      kind === "remove" ||
+      kind === "record" ||
+      kind === "run" ||
+      kind === "cancel"
+    )
+      return [AuthPreviewOperateScope];
+    return [AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.reviewCodeProvenanceSummary)
+    return [AuthFilesystemReadScope, AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+  if (method === WS_METHODS.runtimeDebugGet)
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthTerminalReadScope];
+  if (method === WS_METHODS.runtimeDebugAct) {
+    const request = typeof input === "object" && input && "request" in input ? input.request : null;
+    const type = typeof request === "object" && request && "type" in request ? request.type : null;
+    return [
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+      AuthTerminalReadScope,
+      AuthOrchestrationOperateScope,
+      ...(["write", "cleanup", "confirm", "confirmExpansion"].includes(String(type))
+        ? [AuthFilesystemWriteScope]
+        : []),
+      ...(type === "run" ? [AuthTerminalOperateScope] : []),
+      ...(type === "preview" ? [AuthPreviewOperateScope] : []),
+    ];
+  }
+  if (
+    (method === WS_METHODS.verificationGetRun || method === WS_METHODS.verificationSubscribeRun) &&
+    typeof input === "object" &&
+    input !== null &&
+    "checkAcceptedTrees" in input &&
+    input.checkAcceptedTrees
   )
     return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  if (method === WS_METHODS.reviewSelectiveUndo)
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope, AuthFilesystemWriteScope];
+  if (
+    method === WS_METHODS.modelComparisonGet &&
+    typeof input === "object" &&
+    input !== null &&
+    "evidence" in input &&
+    input.evidence
+  ) {
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  }
+  if (
+    method === WS_METHODS.modelComparisonAct &&
+    typeof input === "object" &&
+    input !== null &&
+    "type" in input
+  ) {
+    return [
+      AuthOrchestrationOperateScope,
+      AuthOrchestrationReadScope,
+      AuthFilesystemReadScope,
+      ...(input.type === "verify" ? [AuthTerminalOperateScope] : []),
+    ];
+  }
+  if (method === WS_METHODS.modelComparisonCreate) {
+    return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  }
   if (
     method === WS_METHODS.verificationStart ||
     method === WS_METHODS.verificationReverify ||

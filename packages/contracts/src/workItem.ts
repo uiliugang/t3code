@@ -132,6 +132,7 @@ export const WorkItem = Schema.Struct({
   submission: Schema.NullOr(WorkItemSubmission),
   acceptedAt: Schema.NullOr(IsoDateTime),
   reviewFeedback: Schema.optional(Text),
+  deliveryAcceptanceRequired: Schema.optionalKey(Schema.Boolean),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   delivery: Schema.optional(WorkItemDelivery),
@@ -169,7 +170,9 @@ export const WorkItemSummary = Schema.Struct({
   deliverySummary: Schema.optional(DeliverySummary),
   verification: Schema.optionalKey(WorkItemVerificationSummary),
   hasVerificationEvidence: Schema.optionalKey(Schema.Boolean),
+  deliveryAcceptanceRequired: WorkItem.fields.deliveryAcceptanceRequired,
   canDeferDelivery: Schema.optionalKey(Schema.Boolean),
+  canManageAcceptedRelease: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkItemSummary = typeof WorkItemSummary.Type;
 export const WorkItemListResult = Schema.Struct({
@@ -259,6 +262,7 @@ export const WorkItemCommandInput = Schema.Union([
     ...Existing,
     expectedVersion: Revision,
     decision: Schema.Literals(["accept", "changes"]),
+    trackId: Schema.optionalKey(TrimmedNonEmptyString),
     note: Text,
   }),
   Schema.Struct({ type: Schema.Literal("reopen"), ...Existing, expectedVersion: Revision }),

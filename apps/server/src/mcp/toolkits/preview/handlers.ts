@@ -1,3 +1,5 @@
+import { loadCaller } from "../../threadAccess.ts";
+import * as BrowserTests from "../../../preview/BrowserTests.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Record from "effect/Record";
@@ -260,6 +262,27 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 });
 
 const handlers = {
+  preview_test: McpToolAccess.actsAsCaller(({ id, version, requestId }) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      const { caller } = yield* loadCaller();
+      if (!caller || caller.deletedAt || !requestId.trim())
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "A project thread and request ID are required.",
+        });
+      const tests = yield* BrowserTests.BrowserTests;
+      const { runId, status, reason, completed, build } = yield* tests
+        .agent(caller.projectId, id, version, scope.thread.threadId, requestId)
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({ code: "capability_denied", message: error.message }),
+          ),
+        );
+      return { runId, status, reason, completed, build };
+    }),
+  ),
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
   ),

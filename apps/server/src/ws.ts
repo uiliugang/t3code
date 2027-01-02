@@ -1,3 +1,4 @@
+import * as BrowserTests from "./preview/BrowserTests.ts";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as MeituanOidcLogin from "./meituan/MeituanOidcLoginService.ts";
@@ -76,6 +77,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
@@ -165,6 +167,7 @@ import {
   PersistChatAttachmentsError,
   RpcClientId,
   AuthAccessWriteScope,
+  BrowserTestError,
   AuthSettingsWriteScope,
   DeviceOperationError,
   EnvironmentAuthorizationError,
@@ -182,6 +185,9 @@ import {
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
+import * as MessageBookmarks from "./MessageBookmarks.ts";
+import * as RuntimeDebug from "./debugging/RuntimeDebug.ts";
+import * as SelectiveUndo from "./checkpointing/SelectiveUndo.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
@@ -241,6 +247,7 @@ import {
   isThreadReplayRawPayloadSafe,
   threadReplayEncodedBytes,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
+  THREAD_RESUME_MAX_SCAN_EVENTS,
   withLiveTextDeltas,
 } from "./orchestration-v2/ThreadStream.ts";
 import {
@@ -259,6 +266,7 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as TaskBudgets from "./orchestration-v2/TaskBudgets.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as PersonalPrompts from "./orchestration-v2/PersonalPrompts.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -354,7 +362,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { makeNoiseHttpBridge, serveLocalBotDiagnostics } from "./auth/noiseHttp.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
-import type * as Socket from "effect/socket/Socket";
+import * as Socket from "effect/socket/Socket";
 import { serveNoiseMedia } from "./auth/noiseMedia.ts";
 import * as ConnectNoise from "./auth/connectNoise.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -366,6 +374,7 @@ import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import { AgentAwarenessRelay } from "./relay/AgentAwarenessRelay.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import * as IncidentCenter from "./diagnostics/IncidentCenter.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotMemoryEvolutionService from "./assistant/BotMemoryEvolutionService.ts";
@@ -379,6 +388,7 @@ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
+import * as ModelComparisonService from "./comparison/ModelComparisonService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
@@ -397,7 +407,6 @@ import * as SourceControlToolMaintenance from "./sourceControl/SourceControlTool
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as ParallelEdits from "./vcs/ParallelEdits.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
@@ -411,6 +420,7 @@ import {
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
+import { AllowNoiseFrameCompression } from "@t3tools/shared/noiseRpcSocket";
 import {
   parseSocketAckWindow,
   SOCKET_ACK_WINDOW_QUERY_PARAM,
@@ -1727,7 +1737,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           afterSequence,
           throughSequence,
-          limit: THREAD_RESUME_MAX_REPLAY_EVENTS + 1,
+          limit: THREAD_RESUME_MAX_SCAN_EVENTS + 1,
           // Downgrades can leave unknown rows; skip them and resume live from highWater so later events survive.
           skipUnknownEventTypes: true,
         })
@@ -1762,7 +1772,22 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
 
-    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* (
+      fallbackReason:
+        | "no_cursor"
+        | "invalid_event_log"
+        | "cursor_ahead"
+        | "pruned"
+        | "event_count_exceeded"
+        | "raw_bytes_exceeded"
+        | "recreated"
+        | "pruned_during_read"
+        | "encoded_bytes_exceeded",
+    ) {
+      yield* Effect.annotateCurrentSpan({
+        "thread.resume.mode": "snapshot",
+        "thread.resume.fallback_reason": fallbackReason,
+      });
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1814,7 +1839,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           eventLogId: input.eventLogId,
         })
       ) {
-        return yield* snapshotThenLive();
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "invalid_event_log",
+        });
+        return yield* snapshotThenLive("invalid_event_log");
       }
       const highWater = yield* applicationEvents
         .latestAgentSequence(input.threadId)
@@ -1829,18 +1858,26 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         ),
       );
       // An idle thread's cursor sits at its own high-water: nothing was missed, so replay nothing.
-      if (
-        input.afterSequence > highWater ||
-        (input.afterSequence < highWater && input.afterSequence < prunedThrough)
-      ) {
-        return yield* snapshotThenLive();
+      if (input.afterSequence > highWater) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "cursor_ahead",
+        });
+        return yield* snapshotThenLive("cursor_ahead");
+      }
+      if (input.afterSequence < highWater && input.afterSequence < prunedThrough) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "pruned",
+        });
+        return yield* snapshotThenLive("pruned");
       }
       const stats = yield* applicationEvents
         .getAgentReplayStats({
           threadId: input.threadId,
           afterSequence: input.afterSequence,
           throughSequence: highWater,
-          maxEvents: THREAD_RESUME_MAX_REPLAY_EVENTS,
+          maxEvents: THREAD_RESUME_MAX_SCAN_EVENTS,
         })
         .pipe(
           Effect.mapError(
@@ -1848,11 +1885,19 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
       // Bound stored and projected payload bytes separately; neither bounds process memory.
-      if (
-        stats.eventCount > THREAD_RESUME_MAX_REPLAY_EVENTS ||
-        !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)
-      ) {
-        return yield* snapshotThenLive();
+      if (stats.eventCount > THREAD_RESUME_MAX_SCAN_EVENTS) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "event_count_exceeded",
+        });
+        return yield* snapshotThenLive("event_count_exceeded");
+      }
+      if (!isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)) {
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "raw_bytes_exceeded",
+        });
+        return yield* snapshotThenLive("raw_bytes_exceeded");
       }
       if (stats.hasCreateEvent) {
         const shell = yield* threadManagement
@@ -1863,7 +1908,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ),
           );
         // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
-        if (shell !== null) return yield* snapshotThenLive();
+        if (shell !== null) {
+          yield* Effect.annotateCurrentSpan({
+            "thread.resume.mode": "snapshot",
+            "thread.resume.fallback_reason": "recreated",
+          });
+          return yield* snapshotThenLive("recreated");
+        }
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       // Pruning publishes its boundary before deleting, so a pass during the read shows up here.
@@ -1876,26 +1927,48 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ),
           ))
       ) {
-        return yield* snapshotThenLive();
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": "pruned_during_read",
+        });
+        return yield* snapshotThenLive("pruned_during_read");
       }
       // A deleted thread reads as gone: its replay starts at the deletion.
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
       const replay = coalesceLiveUpdatedEvents(
         deletion === -1 ? replayed : replayed.slice(deletion),
       );
+      const replayEncodedBytes = threadReplayEncodedBytes(replay);
       const plan = decideThreadResume({
         afterSequence: input.afterSequence,
         highWater,
         replayEventCount: replay.length,
-        replayEncodedBytes: threadReplayEncodedBytes(replay),
+        replayEncodedBytes,
       });
       if (plan.mode === "snapshot") {
-        return yield* snapshotThenLive();
+        const reason =
+          replay.length > THREAD_RESUME_MAX_REPLAY_EVENTS
+            ? "event_count_exceeded"
+            : "encoded_bytes_exceeded";
+        yield* Effect.annotateCurrentSpan({
+          "thread.resume.mode": "snapshot",
+          "thread.resume.fallback_reason": reason,
+        });
+        return yield* snapshotThenLive(reason);
       }
+      yield* Effect.annotateCurrentSpan({
+        "thread.resume.mode": "replay",
+        "thread.replay.events": replay.length,
+        "thread.replay.bytes": replayEncodedBytes,
+      });
       return initialThenLive(replay, highWater);
     }
 
-    return yield* snapshotThenLive();
+    yield* Effect.annotateCurrentSpan({
+      "thread.resume.mode": "snapshot",
+      "thread.resume.fallback_reason": "no_cursor",
+    });
+    return yield* snapshotThenLive("no_cursor");
   },
 );
 
@@ -3922,6 +3995,7 @@ const layerWsRpc = (
         const previewLifetime = yield* Effect.abortSignal.pipe(
           Effect.provideService(Scope.Scope, socketScope ?? (yield* Effect.scope)),
         );
+        const browserTests = yield* BrowserTests.BrowserTests;
         const currentSessionId = currentSession.sessionId;
         const attachmentUploads = yield* AttachmentTransfer.makeUploads(
           socketScope ?? (yield* Effect.scope),
@@ -3934,6 +4008,7 @@ const layerWsRpc = (
         const projectService = yield* ProjectService.ProjectService;
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const taskBudgets = yield* TaskBudgets.TaskBudgets;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
         const personalPrompts = yield* PersonalPrompts.PersonalPrompts;
         const threadPrediction = yield* ThreadPrediction.ThreadPrediction;
@@ -3969,6 +4044,7 @@ const layerWsRpc = (
         const issues = yield* IssueService.IssueService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
+        const comparisons = yield* ModelComparisonService.ModelComparisonService;
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
         const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
         const deviceService = yield* DeviceService.DeviceService;
@@ -4000,6 +4076,9 @@ const layerWsRpc = (
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
+        const messageBookmarks = yield* MessageBookmarks.MessageBookmarks;
+        const runtimeDebug = yield* RuntimeDebug.RuntimeDebug;
+        const selectiveUndo = yield* SelectiveUndo.SelectiveUndo;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
@@ -4011,7 +4090,6 @@ const layerWsRpc = (
         const review = yield* ReviewService.ReviewService;
         const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
         const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
-        const parallelEdits = yield* ParallelEdits.ParallelEdits;
         const previewManager = yield* PreviewManager.PreviewManager;
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -4086,6 +4164,7 @@ const layerWsRpc = (
         const botWatchdog = yield* BotWatchdogService.BotWatchdogService;
         const botLane = yield* BotLaneStateStore.BotLaneStateStore;
         const botSupervision = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const incidents = yield* IncidentCenter.IncidentCenter;
         const triage = yield* TriageService.TriageService;
         const awareness = yield* AgentAwarenessRelay;
         const hostResources = yield* HostResources.HostResources;
@@ -4316,6 +4395,9 @@ const layerWsRpc = (
                 Effect.map((resolved) => threadManagement.searchThreadStream(resolved)),
               ),
             ).pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
+          [ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets]: (input) =>
+            taskBudgets.subscribe(input.threadId),
+          [ORCHESTRATION_V2_WS_METHODS.changeTaskBudget]: (input) => taskBudgets.change(input),
           [ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts]: (input) =>
             personalPrompts.access(currentSession, input),
           [ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt]: (input) =>
@@ -5006,11 +5088,23 @@ const layerWsRpc = (
             ),
           [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
+          [WS_METHODS.serverGetIncidents]: (input) => incidents.read(currentSession, input),
+          [WS_METHODS.serverChangeIncidents]: (input) => incidents.change(currentSession, input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
               maxFiles: config.traceMaxFiles,
-            }),
+            }).pipe(
+              Effect.flatMap((diagnostics) =>
+                incidents
+                  .available(currentSession)
+                  .pipe(
+                    Effect.map((available) =>
+                      available ? { ...diagnostics, incidentCenterAvailable: true } : diagnostics,
+                    ),
+                  ),
+              ),
+            ),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
@@ -5075,6 +5169,9 @@ const layerWsRpc = (
             withPullRequestViewer(input, pullRequests.checks(input)),
           [WS_METHODS.pullRequestsActivity]: (input) =>
             withPullRequestViewer(input, openedPullRequestRead(pullRequests.activity(input))),
+          [WS_METHODS.modelComparisonCreate]: (input) => comparisons.create(input),
+          [WS_METHODS.modelComparisonGet]: (input) => comparisons.get(input),
+          [WS_METHODS.modelComparisonAct]: (input) => comparisons.act(input),
           [WS_METHODS.pullRequestsReviewGuide]: (input) =>
             withPullRequestViewer(input, reviewGuides.get(input)),
           [WS_METHODS.pullRequestsGenerateReviewGuide]: (input) =>
@@ -5083,6 +5180,12 @@ const layerWsRpc = (
             withPullRequestViewer(input, pullRequests.threadComments(input)),
           [WS_METHODS.pullRequestsDiffFileContents]: (input) =>
             withPullRequestViewer(input, pullRequests.diffFileContents(input)),
+          [WS_METHODS.pullRequestsReviewProgress]: (input) =>
+            withPullRequestViewer(input, pullRequests.reviewProgress(input)),
+          [WS_METHODS.pullRequestsCompare]: (input) =>
+            withPullRequestViewer(input, pullRequests.compare(input)),
+          [WS_METHODS.pullRequestsMarkReviewed]: (input) =>
+            withPullRequestViewer(input, pullRequests.markReviewed(input)),
           [WS_METHODS.pullRequestsFilesViewed]: (input) =>
             withPullRequestViewer(input, pullRequests.filesViewed(input)),
           [WS_METHODS.pullRequestsChangeBreakdown]: (input) =>
@@ -5374,11 +5477,6 @@ const layerWsRpc = (
             agentSessionImporter.importRecentAgentThreads(input),
           [WS_METHODS.assetsPersistChatAttachments]: (input) =>
             persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),
-          [WS_METHODS.subscribeParallelEdits]: (input) =>
-            parallelEdits.watch(input, currentSession),
-          [WS_METHODS.setParallelEditIgnored]: (input) =>
-            parallelEdits.ignore(input, currentSession),
-          [WS_METHODS.resolveParallelEdit]: (input) => parallelEdits.resolve(input),
           [WS_METHODS.subscribeVcsBranch]: (input) =>
             vcsStatusBroadcaster.streamBranchStatus(input),
           [WS_METHODS.vcsRefreshBranch]: (input) =>
@@ -5570,6 +5668,32 @@ const layerWsRpc = (
             workspaceAccess
               .validate(input, false)
               .pipe(Effect.andThen(review.getBranchCommits(input))),
+          [WS_METHODS.messageBookmarks]: (input) =>
+            messageBookmarks.execute(currentSessionId, input),
+          [WS_METHODS.runtimeDebugGet]: ({ threadId }) => runtimeDebug.subscribe(threadId),
+          [WS_METHODS.runtimeDebugAct]: (input) => runtimeDebug.act(currentSessionId, input),
+          [WS_METHODS.reviewSelectiveUndo]: (input) =>
+            selectiveUndo.execute(currentSessionId, input),
+          [WS_METHODS.reviewCodeProvenanceSummary]: (input) =>
+            workspaceAccess
+              .validate(input.selection, false)
+              .pipe(
+                Effect.andThen(review.summarizeCode(input)),
+                Effect.provideService(TextGenerators.TextGenerators, textGenerators),
+                Effect.provideService(ServerSettings.ServerSettingsService, serverSettings),
+              ),
+          [WS_METHODS.reviewCodeProvenance]: (input) =>
+            workspaceAccess
+              .validate(input, false)
+              .pipe(
+                Effect.andThen(
+                  review.codeProvenance(
+                    input,
+                    currentSession.scopes.includes(AuthOrchestrationReadScope),
+                    currentSessionId,
+                  ),
+                ),
+              ),
           [WS_METHODS.reviewGetDiffFileContents]: (input) =>
             workspaceAccess
               .validate(input, false)
@@ -5587,6 +5711,34 @@ const layerWsRpc = (
                 Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
               ),
               input,
+            ),
+          [WS_METHODS.previewTests]: (input) =>
+            browserTests.command(
+              input,
+              currentSession,
+              Effect.fn("preview.tests.record")(function* (action) {
+                const thread = yield* threadManagement
+                  .getThreadShell(action.threadId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (
+                  !thread ||
+                  thread.deletedAt ||
+                  thread.projectId !== input.projectId ||
+                  !serverBrowser.recordTest
+                )
+                  return yield* new BrowserTestError({
+                    message: "Select a live browser tab in this project.",
+                  });
+                return yield* serverBrowser.recordTest(action.threadId, action.tabId).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new BrowserTestError({
+                        cause: cause._tag,
+                        message: "Cannot attach to this tab. Choose a server or desktop browser.",
+                      }),
+                  ),
+                );
+              }),
             ),
           [WS_METHODS.previewOpen]: Effect.fn("preview.open")(function* (input) {
             const entry = input.url && URL.parse(input.url);
@@ -5976,6 +6128,26 @@ export const WS_RPC_SERVER_OPTIONS = {
   disableFatalDefects: true,
 } as const;
 
+// A malformed Noise record fails the reader with SocketReadError, which the RPC protocol treats
+// as a defect; report it as a close so the upgraded route finishes and releases its session.
+export function closeOnSocketReadError(socket: Socket.Socket): Socket.Socket {
+  return Socket.make({
+    reader: Effect.map(socket.reader, (reader) => ({
+      ...reader,
+      pull: reader.pull.pipe(
+        Effect.catchReason("SocketError", "SocketReadError", () =>
+          Effect.fail(
+            new Socket.SocketError({
+              reason: new Socket.SocketCloseError({ code: 1002 }),
+            }),
+          ),
+        ),
+      ),
+    })),
+    writer: socket.writer,
+  });
+}
+
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
@@ -5991,6 +6163,8 @@ export const layer = Layer.unwrap(
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
+    const comparisons = yield* ModelComparisonService.ModelComparisonService;
+    const runtimeDebug = yield* RuntimeDebug.RuntimeDebug;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerModelCatalogOption = yield* Effect.serviceOption(
@@ -6007,9 +6181,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sshEnvironments = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
     const sql = yield* SqlClient.SqlClient;
-    const parallelEdits = yield* ParallelEdits.ParallelEdits;
     const sharedRpcDependencies = Layer.mergeAll(
-      Layer.succeed(ParallelEdits.ParallelEdits, parallelEdits),
       Layer.succeed(ThreadPrediction.ThreadPrediction, threadPrediction),
       // Handler-context reporters see only request defects, not server-wide defects.
       DefectReporter.layer,
@@ -6030,6 +6202,8 @@ export const layer = Layer.unwrap(
       Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues),
       Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
       OtlpEndpointCheck.layer,
+      Layer.succeed(ModelComparisonService.ModelComparisonService, comparisons),
+      Layer.succeed(RuntimeDebug.RuntimeDebug, runtimeDebug),
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
       ...(Option.isSome(peerModelCatalogOption)
@@ -6080,19 +6254,75 @@ export const layer = Layer.unwrap(
           ),
         ),
       );
+    // Only non-credential read/sync responses deflate over Noise; serverNoiseHttp keeps its own diff-only policy.
+    const NOISE_COMPRESSIBLE_RPC_METHODS: ReadonlySet<string> = new Set([
+      WS_METHODS.subscribeServerConfig,
+      ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+      ORCHESTRATION_V2_WS_METHODS.subscribeThread,
+      ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage,
+      ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+      ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
+      WS_METHODS.pullRequestsList,
+      WS_METHODS.workItemsSubscribe,
+    ]);
+
+    function withNoiseResponseCompression(
+      protocol: RpcServer.Protocol["Service"],
+    ): RpcServer.Protocol["Service"] {
+      const compressibleRequests = new Set<string>();
+      return {
+        ...protocol,
+        run: (write) =>
+          protocol.run((clientId, message) => {
+            if (message._tag === "Request") {
+              const id = message.id;
+              if (typeof id === "string" || typeof id === "number") {
+                const key = String(id);
+                const isNotification =
+                  "isNotification" in message && message.isNotification === true;
+                if (!isNotification && NOISE_COMPRESSIBLE_RPC_METHODS.has(message.tag)) {
+                  compressibleRequests.add(key);
+                } else {
+                  compressibleRequests.delete(key);
+                }
+              }
+            } else if (message._tag === "Interrupt") {
+              compressibleRequests.delete(String(message.requestId));
+            }
+            return write(clientId, message);
+          }),
+        send: (clientId, response, transferables) => {
+          const requestId =
+            response._tag === "Chunk" || response._tag === "Exit"
+              ? String(response.requestId)
+              : null;
+          const allowCompress = requestId !== null && compressibleRequests.has(requestId);
+          if (response._tag === "Exit" && requestId !== null) {
+            compressibleRequests.delete(requestId);
+          }
+          const send = protocol.send(clientId, response, transferables);
+          return allowCompress
+            ? Effect.provideService(send, AllowNoiseFrameCompression, true)
+            : send;
+        },
+      };
+    }
+
     // Connection residency spans hours; auth, session lifecycle, and per-RPC handlers own their spans.
     const serveNoiseRpc = Effect.fnUntraced(function* (
       request: HttpServerRequest.HttpServerRequest,
       session: EnvironmentAuth.AuthenticatedSession,
       noiseSocket: Socket.Socket,
+      wsAckWindow = 1,
     ) {
       const sessions = yield* SessionStore.SessionStore;
       const connectionScope = yield* Effect.scope;
+      const ackWindow = parseSocketAckWindow(String(wsAckWindow));
       const connection: WsConnectionContext = {
         session,
         settingsClient: { secretReferences: true },
         directFileAttachments: undefined,
-        wsAckWindow: 1,
+        wsAckWindow: ackWindow,
         middleware: Layer.merge(
           RpcAuthorization.layer(session.scopes, { noiseSession: true }),
           RpcInstrumentation.makeRpcInstrumentationLayer({
@@ -6104,7 +6334,10 @@ export const layer = Layer.unwrap(
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startServerRpc(connection, connectionScope).pipe(
-          Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, {})),
+          Effect.provideService(
+            RpcServer.Protocol,
+            withOutputWindow(withNoiseResponseCompression(protocol), { ackWindow }),
+          ),
           Effect.forkScoped,
         );
         return httpEffect;
@@ -6115,7 +6348,7 @@ export const layer = Layer.unwrap(
           Object.create(request, {
             headers: { value: {} },
             upgrade: {
-              value: Effect.succeed(withSocketHeartbeat(noiseSocket)),
+              value: Effect.succeed(withSocketHeartbeat(closeOnSocketReadError(noiseSocket))),
             },
           }),
         ),
@@ -6144,10 +6377,10 @@ export const layer = Layer.unwrap(
     return Layer.merge(
       websocket,
       ConnectNoise.routeLayer(
-        (request, session, socket, media) =>
+        (request, session, socket, media, wsAckWindow) =>
           media
             ? serveNoiseMedia(request, session, socket, router)
-            : serveNoiseRpc(request, session, socket).pipe(Effect.orDie),
+            : serveNoiseRpc(request, session, socket, wsAckWindow).pipe(Effect.orDie),
         (request, guest, socket) =>
           serveNoiseMedia(request, guest, socket, router).pipe(
             Effect.provideService(NoiseGuestCall, true),
@@ -6159,6 +6392,5 @@ export const layer = Layer.unwrap(
   }),
 ).pipe(
   Layer.provide(NpmRelease.layer),
-  Layer.provide(ParallelEdits.layer),
   Layer.provide(SpotlightExclusion.layer.pipe(Layer.provide(ProcessRunner.layer))),
 );

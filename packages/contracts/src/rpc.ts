@@ -1,8 +1,17 @@
 import {
-  ParallelEditPreference,
-  ParallelEditRequest,
-  ParallelEditSnapshot,
-} from "./parallelEdits.ts";
+  MessageBookmarkInput,
+  MessageBookmarkResult,
+  MessageBookmarkError,
+} from "./messageBookmarks.ts";
+import { BrowserTestCommand, BrowserTestError, BrowserTestResult } from "./browserTest.ts";
+import { IncidentQuery, IncidentAction, IncidentSnapshot, IncidentError } from "./incidents.ts";
+import {
+  RuntimeDebugAction,
+  RuntimeDebugError,
+  RuntimeDebugQuery,
+  RuntimeDebugSession,
+} from "./runtimeDebug.ts";
+import { SelectiveUndoError, SelectiveUndoInput, SelectiveUndoResult } from "./selectiveUndo.ts";
 import * as Verification from "./verification.ts";
 import {
   PersonalPromptError,
@@ -393,6 +402,9 @@ import {
 import {
   ReviewBranchCommitsInput,
   ReviewBranchCommitsResult,
+  CodeProvenanceSummaryInput,
+  CodeProvenanceInput,
+  CodeProvenanceResult,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffPreviewError,
@@ -400,6 +412,7 @@ import {
   ReviewDiffPreviewResult,
 } from "./review.ts";
 import { KeybindingsConfigError } from "./keybindings.ts";
+import { TaskBudgetChange, TaskBudgetSnapshot, TaskBudgetError } from "./taskBudget.ts";
 import { OrchestrationSearchThreadsError } from "./threadSearch.ts";
 import {
   ProviderMcpSignInCompleteInput,
@@ -453,6 +466,13 @@ import {
   GuestShareCreateResult,
   GuestShareListResult,
 } from "./guestShare.ts";
+import {
+  ComparisonAction,
+  ComparisonCreate,
+  ComparisonQuery,
+  ModelComparison,
+  ModelComparisonError,
+} from "./modelComparison.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -465,6 +485,11 @@ import {
   PullRequestChecks,
   PullRequestDiffFileContentsInput,
   PullRequestDiffFileContentsResult,
+  PullRequestReviewProgress,
+  PullRequestCompareInput,
+  PullRequestComparison,
+  PullRequestMarkReviewedInput,
+  PullRequestReviewSaveResult,
   PullRequestFilesViewedResult,
   PullRequestInvalidateInput,
   PullRequestRefreshSignal,
@@ -892,6 +917,12 @@ export const WS_METHODS = {
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
+  messageBookmarks: "messageBookmarks.execute",
+  runtimeDebugGet: "runtimeDebug.get",
+  runtimeDebugAct: "runtimeDebug.act",
+  reviewSelectiveUndo: "review.selectiveUndo",
+  reviewCodeProvenanceSummary: "review.codeProvenanceSummary",
+  reviewCodeProvenance: "review.codeProvenance",
   reviewGetDiffFileContents: "review.getDiffFileContents",
 
   terminalOpen: "terminal.open",
@@ -902,6 +933,7 @@ export const WS_METHODS = {
   terminalClear: "terminal.clear",
   terminalClose: "terminal.close",
 
+  previewTests: "preview.tests",
   previewOpen: "preview.open",
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
@@ -1020,6 +1052,8 @@ export const WS_METHODS = {
   serverSetAcpRegistryProvider: "server.setAcpRegistryProvider",
   serverDisableAcpRegistryProvider: "server.disableAcpRegistryProvider",
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
+  serverGetIncidents: "server.getIncidents",
+  serverChangeIncidents: "server.changeIncidents",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverNoiseHttp: "server.noiseHttp",
@@ -1115,11 +1149,17 @@ export const WS_METHODS = {
   pullRequestsPreview: "pullRequests.preview",
   pullRequestsChecks: "pullRequests.checks",
   pullRequestsActivity: "pullRequests.activity",
+  modelComparisonCreate: "modelComparison.create",
+  modelComparisonGet: "modelComparison.get",
+  modelComparisonAct: "modelComparison.act",
   pullRequestsReviewGuide: "pullRequests.reviewGuide",
   pullRequestsGenerateReviewGuide: "pullRequests.generateReviewGuide",
   threadPredictMessage: "thread.predictMessage",
   pullRequestsThreadComments: "pullRequests.threadComments",
   pullRequestsDiffFileContents: "pullRequests.diffFileContents",
+  pullRequestsReviewProgress: "pullRequests.reviewProgress",
+  pullRequestsCompare: "pullRequests.compare",
+  pullRequestsMarkReviewed: "pullRequests.markReviewed",
   pullRequestsFilesViewed: "pullRequests.filesViewed",
   pullRequestsChangeBreakdown: "pullRequests.changeBreakdown",
   pullRequestsSetFilesViewed: "pullRequests.setFilesViewed",
@@ -1203,9 +1243,6 @@ export const WS_METHODS = {
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
-  subscribeParallelEdits: "subscribeParallelEdits",
-  setParallelEditIgnored: "review.setParallelEditIgnored",
-  resolveParallelEdit: "review.resolveParallelEdit",
   vcsRefreshBranch: "vcs.refreshBranch",
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
   worktreeSetupCancel: "worktreeSetup.cancel",
@@ -1979,6 +2016,17 @@ const WsServerLogoutAcpRegistryRpc = Rpc.make(WS_METHODS.serverLogoutAcpRegistry
   error: Schema.Union([AcpRegistryOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsServerGetIncidentsRpc = Rpc.make(WS_METHODS.serverGetIncidents, {
+  payload: IncidentQuery,
+  success: Schema.NullOr(IncidentSnapshot),
+  error: Schema.Union([IncidentError, EnvironmentAuthorizationError]),
+});
+const WsServerChangeIncidentsRpc = Rpc.make(WS_METHODS.serverChangeIncidents, {
+  payload: IncidentAction,
+  success: Schema.Void,
+  error: Schema.Union([IncidentError, EnvironmentAuthorizationError]),
+});
+
 const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
   payload: Schema.Struct({}),
   success: ServerTraceDiagnosticsResult,
@@ -2271,6 +2319,24 @@ const WsPullRequestsActivityRpc = Rpc.make(WS_METHODS.pullRequestsActivity, {
   error: PullRequestRpcError,
 });
 
+const WsModelComparisonCreateRpc = Rpc.make(WS_METHODS.modelComparisonCreate, {
+  payload: ComparisonCreate,
+  success: ModelComparison,
+  error: Schema.Union([ModelComparisonError, EnvironmentAuthorizationError]),
+});
+
+const WsModelComparisonGetRpc = Rpc.make(WS_METHODS.modelComparisonGet, {
+  payload: ComparisonQuery,
+  success: Schema.NullOr(ModelComparison),
+  error: Schema.Union([ModelComparisonError, EnvironmentAuthorizationError]),
+});
+
+const WsModelComparisonActRpc = Rpc.make(WS_METHODS.modelComparisonAct, {
+  payload: ComparisonAction,
+  success: Schema.Void,
+  error: Schema.Union([ModelComparisonError, EnvironmentAuthorizationError]),
+});
+
 const WsPullRequestsReviewGuideRpc = Rpc.make(WS_METHODS.pullRequestsReviewGuide, {
   payload: PullRequestRef,
   success: PullRequestReviewGuideResult,
@@ -2298,6 +2364,24 @@ const WsPullRequestsThreadCommentsRpc = Rpc.make(WS_METHODS.pullRequestsThreadCo
 const WsPullRequestsDiffFileContentsRpc = Rpc.make(WS_METHODS.pullRequestsDiffFileContents, {
   payload: PullRequestDiffFileContentsInput,
   success: PullRequestDiffFileContentsResult,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsReviewProgressRpc = Rpc.make(WS_METHODS.pullRequestsReviewProgress, {
+  payload: PullRequestRef,
+  success: PullRequestReviewProgress,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsCompareRpc = Rpc.make(WS_METHODS.pullRequestsCompare, {
+  payload: PullRequestCompareInput,
+  success: PullRequestComparison,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsMarkReviewedRpc = Rpc.make(WS_METHODS.pullRequestsMarkReviewed, {
+  payload: PullRequestMarkReviewedInput,
+  success: PullRequestReviewSaveResult,
   error: PullRequestRpcError,
 });
 
@@ -2352,7 +2436,7 @@ const WsPullRequestsUpdateCommentRpc = Rpc.make(WS_METHODS.pullRequestsUpdateCom
 
 const WsPullRequestsSubmitReviewRpc = Rpc.make(WS_METHODS.pullRequestsSubmitReview, {
   payload: PullRequestSubmitReviewInput,
-  success: Schema.Void,
+  success: Schema.UndefinedOr(PullRequestReviewSaveResult),
   error: PullRequestRpcError,
 });
 
@@ -3117,25 +3201,6 @@ const WsMcpGatewaySignOutRpc = Rpc.make(WS_METHODS.mcpGatewaySignOut, {
   error: Schema.Union([ProviderMcpSignInError, EnvironmentAuthorizationError]),
 });
 
-const WsSubscribeParallelEditsRpc = Rpc.make(WS_METHODS.subscribeParallelEdits, {
-  payload: ParallelEditRequest,
-  success: ParallelEditSnapshot,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-const WsSetParallelEditIgnoredRpc = Rpc.make(WS_METHODS.setParallelEditIgnored, {
-  payload: ParallelEditPreference,
-  success: Schema.Void,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsResolveParallelEditRpc = Rpc.make(WS_METHODS.resolveParallelEdit, {
-  payload: Schema.Struct({ threadId: ThreadId, id: Schema.String }),
-  success: Schema.NullOr(ThreadId),
-  error: EnvironmentAuthorizationError,
-});
-
 const WsSubscribeVcsBranchRpc = Rpc.make(WS_METHODS.subscribeVcsBranch, {
   payload: VcsStatusInput,
   success: VcsBranchStatus,
@@ -3289,6 +3354,41 @@ const WsReviewGetDiffPreviewRpc = Rpc.make(WS_METHODS.reviewGetDiffPreview, {
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsMessageBookmarksRpc = Rpc.make(WS_METHODS.messageBookmarks, {
+  payload: MessageBookmarkInput,
+  success: MessageBookmarkResult,
+  error: Schema.Union([MessageBookmarkError, EnvironmentAuthorizationError]),
+});
+
+const WsRuntimeDebugGet = Rpc.make(WS_METHODS.runtimeDebugGet, {
+  payload: RuntimeDebugQuery,
+  stream: true,
+  success: Schema.NullOr(RuntimeDebugSession),
+  error: Schema.Union([RuntimeDebugError, EnvironmentAuthorizationError]),
+});
+const WsRuntimeDebugAct = Rpc.make(WS_METHODS.runtimeDebugAct, {
+  payload: RuntimeDebugAction,
+  success: Schema.Void,
+  error: Schema.Union([RuntimeDebugError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewSelectiveUndoRpc = Rpc.make(WS_METHODS.reviewSelectiveUndo, {
+  payload: SelectiveUndoInput,
+  success: SelectiveUndoResult,
+  error: Schema.Union([SelectiveUndoError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewCodeProvenanceSummaryRpc = Rpc.make(WS_METHODS.reviewCodeProvenanceSummary, {
+  payload: CodeProvenanceSummaryInput,
+  success: Schema.String,
+  error: Schema.Union([ReviewDiffPreviewError, TextGeneratorError, EnvironmentAuthorizationError]),
+});
+const WsReviewCodeProvenanceRpc = Rpc.make(WS_METHODS.reviewCodeProvenance, {
+  payload: CodeProvenanceInput,
+  success: CodeProvenanceResult,
+  error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
+});
+
 const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileContents, {
   payload: ReviewDiffFileContentsInput,
   success: ReviewDiffFileContentsResult,
@@ -3333,6 +3433,12 @@ const WsTerminalClearRpc = Rpc.make(WS_METHODS.terminalClear, {
 const WsTerminalCloseRpc = Rpc.make(WS_METHODS.terminalClose, {
   payload: TerminalCloseInput,
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
+});
+
+const WsPreviewTestsRpc = Rpc.make(WS_METHODS.previewTests, {
+  payload: BrowserTestCommand,
+  success: BrowserTestResult,
+  error: Schema.Union([BrowserTestError, EnvironmentAuthorizationError]),
 });
 
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
@@ -3532,6 +3638,18 @@ const WsOrchestrationV2SearchThreadStreamRpc = Rpc.make(
     stream: true,
   },
 );
+
+const SubscribeTaskBudgetsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.subscribeTaskBudgets, {
+  payload: Schema.Struct({ threadId: Schema.optionalKey(TaskBudgetSnapshot.fields.threadId) }),
+  success: Schema.Array(TaskBudgetSnapshot),
+  error: Schema.Union([TaskBudgetError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+const ChangeTaskBudgetRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.changeTaskBudget, {
+  payload: TaskBudgetChange,
+  success: TaskBudgetSnapshot,
+  error: Schema.Union([TaskBudgetError, EnvironmentAuthorizationError]),
+});
 
 const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThreads, {
   payload: OrchestrationV2SearchThreadsInput,
@@ -4134,6 +4252,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSetAcpRegistryProviderRpc,
   WsServerDisableAcpRegistryProviderRpc,
   WsServerLogoutAcpRegistryRpc,
+  WsServerGetIncidentsRpc,
+  WsServerChangeIncidentsRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerNoiseHttpRpc,
@@ -4223,11 +4343,17 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsPreviewRpc,
   WsPullRequestsChecksRpc,
   WsPullRequestsActivityRpc,
+  WsModelComparisonCreateRpc,
+  WsModelComparisonGetRpc,
+  WsModelComparisonActRpc,
   WsPullRequestsReviewGuideRpc,
   WsPullRequestsGenerateReviewGuideRpc,
   WsThreadPredictMessageRpc,
   WsPullRequestsThreadCommentsRpc,
   WsPullRequestsDiffFileContentsRpc,
+  WsPullRequestsReviewProgressRpc,
+  WsPullRequestsCompareRpc,
+  WsPullRequestsMarkReviewedRpc,
   WsPullRequestsFilesViewedRpc,
   WsPullRequestsChangeBreakdownRpc,
   WsPullRequestsSetFilesViewedRpc,
@@ -4342,9 +4468,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignOutRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeVcsBranchRpc,
-  WsSubscribeParallelEditsRpc,
-  WsSetParallelEditIgnoredRpc,
-  WsResolveParallelEditRpc,
   WsVcsRefreshBranchRpc,
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
@@ -4368,6 +4491,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceCheckoutRpc,
   WsReviewGetBranchCommitsRpc,
   WsReviewGetDiffPreviewRpc,
+  WsMessageBookmarksRpc,
+  WsRuntimeDebugGet,
+  WsRuntimeDebugAct,
+  WsReviewSelectiveUndoRpc,
+  WsReviewCodeProvenanceSummaryRpc,
+  WsReviewCodeProvenanceRpc,
   WsReviewGetDiffFileContentsRpc,
   WsTerminalOpenRpc,
   WsTerminalAttachRpc,
@@ -4377,6 +4506,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
+  WsPreviewTestsRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
@@ -4416,6 +4546,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
+  SubscribeTaskBudgetsRpc,
+  ChangeTaskBudgetRpc,
   WsOrchestrationV2SearchThreadsRpc,
   ReadPersonalPromptsRpc,
   WritePersonalPromptRpc,

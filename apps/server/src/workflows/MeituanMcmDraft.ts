@@ -12,6 +12,10 @@ import * as Schema from "effect/Schema";
 import { pullRequestUrlsMatch } from "../sourceControl/threadPullRequests.ts";
 import { McmReleaseService } from "../work-items/McmReleaseService.ts";
 import { WorkItemService } from "../work-items/WorkItemService.ts";
+import {
+  canManageAcceptedRelease,
+  deliveryNeedsAcceptance,
+} from "../work-items/deliveryDecision.ts";
 import { executionIsActive } from "../work-items/decide.ts";
 import { WorkflowInputError } from "./Workflows.ts";
 import { subjectReference } from "./WorkflowForge.ts";
@@ -53,7 +57,8 @@ export const makeMcmDraft = Effect.gen(function* () {
     if (
       !item ||
       item.archived ||
-      item.status === "done" ||
+      (item.status === "done" && !canManageAcceptedRelease(item)) ||
+      deliveryNeedsAcceptance(item) ||
       !delivery ||
       delivery.issue.url !== issueUrl ||
       delivery.issue.provider !== "meituan" ||

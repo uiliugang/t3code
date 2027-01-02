@@ -1,3 +1,4 @@
+import type { TerminalExcerptEdit } from "../terminal/commandBlocks";
 import { createStore } from "zustand";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import { readComposerImageBytes } from "./composerAttachmentFiles";
@@ -344,7 +345,13 @@ const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidErro
 import { toastManager } from "../ui/toast";
 import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import {
+  assistantCitationLabel,
+  expandAssistantCitationsForProvider,
+} from "@t3tools/shared/assistantCitations";
+import { useProvenance } from "~/codeProvenance";
+import { ProvenanceDock } from "../CodeProvenance";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
@@ -490,6 +497,7 @@ export interface ChatComposerHandle {
     clipboardData: DataTransfer,
     options: { bypassAutoAttachment: boolean },
   ) => boolean;
+  insertBookmarkedPassage?: (citation: AssistantCitation) => boolean;
   citeAssistantText: (
     citation: AssistantCitation,
     sourceAnchor?: AssistantCitationSourceAnchor,
@@ -517,6 +525,7 @@ export interface ChatComposerHandle {
     prompt?: string;
     detectTrigger?: boolean;
   }) => void;
+  editTerminalExcerpt: (edit: TerminalExcerptEdit) => boolean;
   addTerminalContext: (selection: TerminalContextSelection) => void;
   getSendContext: () => {
     answeringPendingUserInput: boolean;
@@ -1624,12 +1633,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   }, [backgroundThread, view]);
 
+  const sourceCount = useProvenance((state) =>
+    typeof composerDraftTarget === "string"
+      ? 0
+      : (state.quotes[scopedThreadKey(composerDraftTarget)]?.length ?? 0),
+  );
   const composerSendState = deriveComposerSendState({
     prompt,
     imageCount: composerImages.length + composerFiles.length,
     existingAttachmentCount: editingQueuedAttachments?.length ?? 0,
     terminalContexts: composerTerminalContexts,
     elementContextCount:
+      sourceCount +
       composerPreviewAnnotations.length +
       composerReviewComments.length +
       composerThreadContexts.length +
@@ -1774,6 +1789,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
   const showResumeAction =
     canResume &&
+    sourceCount === 0 &&
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
     !isEditingQueuedMessage;
@@ -3583,6 +3599,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
+        activeThread={activeThread}
         environmentId={environmentId}
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
@@ -3613,6 +3630,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onAddProvider={canAddProvider ? openAddProvider : undefined}
         providerCatalogPending={providerCatalogPending}
         isSendBusy={isSendBusy}
+        comparisonEnabled={settings.modelComparisonEnabled}
         multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
         multipleModelSelections={multipleModelSelections}
         onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
@@ -4932,6 +4950,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return insertComposerTextAtEndStable(paste.text);
       },
+      insertBookmarkedPassage: (citation) => {
+        const value = formatAssistantCitationForComposer(citation);
+        const next = promptRef.current + " " + value;
+        return (
+          next.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS &&
+          expandAssistantCitationsForProvider(next).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS &&
+          insertComposerTextStable(value, "end", { ensureLeadingBoundary: true })
+        );
+      },
       citeAssistantText: (citation, sourceAnchor) =>
         insertComposerTextStable(
           formatAssistantCitationForComposer(citation, citation.comment),
@@ -5073,6 +5100,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               )
             : null,
         );
+      },
+      editTerminalExcerpt: ({ threadRef, previous, text }) => {
+        if (
+          !composerBelongsToThread(threadRef) ||
+          speechInput.freezesEditor ||
+          activePendingProgress ||
+          isEditingQueuedMessage ||
+          !canInsertComposerText
+        )
+          return false;
+        // A late attach must edit the destination thread's current draft, even before the
+        // editor ref catches up after a thread switch.
+        const prompt = readComposerDraftPrompt(composerDraftTarget);
+        if (prompt === null) return false;
+        if (promptRef.current !== prompt) promptRef.current = prompt;
+        if (!previous) return insertComposerTextAtEndStable(text);
+        const start = prompt.indexOf(previous);
+        if (start < 0 || prompt.lastIndexOf(previous) !== start) return false;
+        return applyPromptReplacementStable(start, start + previous.length, text, {
+          expectedText: previous,
+        });
       },
       addTerminalContext: (selection: TerminalContextSelection) => {
         if (speechInput.freezesEditor || !activeThread) return;
@@ -5395,6 +5443,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         // Zero height, so the composer and its banners keep their place under the floating meter.
         <div className="relative">{dictationPill}</div>
       )}
+      <div className="mb-1 flex max-h-40 flex-col items-start gap-1 overflow-y-auto empty:hidden">
+        {typeof composerDraftTarget !== "string" &&
+        scopedThreadKey(composerDraftTarget) === scopedThreadKey(routeThreadRef) ? (
+          <ProvenanceDock
+            thread={routeThreadRef}
+            editable={canOperateThread && !activePendingProgress && !speechInput.freezesEditor}
+          />
+        ) : null}
+      </div>
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
@@ -5803,6 +5860,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onReplace={replaceKey}
                 />
               </div>
+            ) : null}
+            {routeKind === "draft" &&
+            settings.modelComparisonEnabled &&
+            multipleModelSelections &&
+            multipleModelSelections.length >= 2 ? (
+              <p className="px-3 pb-2 text-xs text-muted-foreground" role="status">
+                {gt`${{ count: multipleModelSelections.length }} models selected. Sending opens a solution comparison linked to every candidate thread.`}
+              </p>
             ) : null}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}

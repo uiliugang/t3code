@@ -8,6 +8,7 @@ import {
   releaseDraftAttachments,
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
+import { supportsVerifiedRuns } from "@t3tools/client-runtime/work-item";
 import { BotLedgerContent } from "./BotLedgerContent";
 import {
   resetBotLedgerFilterPreferences,
@@ -1126,6 +1127,7 @@ export function BotLedgerView({
               </div>
             ) : (
               <BotLedgerContent
+                showVerifiedRuns={supportsVerifiedRuns(config?.environment?.capabilities)}
                 board={board}
                 columns={ledger.columns}
                 projectNames={projectNames}

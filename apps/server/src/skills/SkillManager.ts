@@ -212,6 +212,15 @@ const initial: SkillCatalog = {
   ],
 };
 const STORAGE_GC_FALLBACK_INTERVAL_MS = 60 * 60 * 1_000;
+const SCHEDULE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+// Coalesce same-repo siblings whose daily check is nearly due so they share one fetchAll download.
+const SCHEDULE_BATCH_COALESCE_LEAD_MS = 15 * 60 * 1_000;
+const canShareRepoFetch = (source: SkillSource, locator: string): boolean =>
+  source.kind !== "local" && locator !== "mt";
+const isFetchJobAction = (
+  action: SkillAction,
+): action is Extract<SkillAction, { readonly type: "check" | "update" }> =>
+  action.type === "check" || (action.type === "update" && action.digest === undefined);
 export class SkillManager extends Context.Service<
   SkillManager,
   {
@@ -2626,7 +2635,7 @@ const make = Effect.gen(function* () {
     staging: string,
   ) {
     const cacheKey = `${source.kind}\0${source.id}\0${skill.locator}`;
-    const canShareRepo = source.kind !== "local" && skill.locator !== "mt";
+    const canShareRepo = canShareRepoFetch(source, skill.locator);
     const matchCandidate = (
       candidates: ReadonlyArray<{
         readonly name: string;
@@ -2647,7 +2656,7 @@ const make = Effect.gen(function* () {
         const queuedSiblings = (current.jobs ?? []).some((job) => {
           if (job.status !== "queued") return false;
           const jobInput = job.input;
-          if (jobInput.type !== "check" && jobInput.type !== "update") return false;
+          if (!isFetchJobAction(jobInput)) return false;
           const sibling = current.skills.find((entry) => entry.id === jobInput.id);
           return (
             sibling !== undefined &&
@@ -2665,7 +2674,7 @@ const make = Effect.gen(function* () {
           const all = yield* packages
             .fetchAll({ source, locator: skill.locator, staging: sharedStaging })
             .pipe(
-              Effect.tapError(() =>
+              Effect.onError(() =>
                 fs.remove(sharedStaging, { recursive: true, force: true }).pipe(Effect.ignore),
               ),
             );
@@ -4140,7 +4149,7 @@ const make = Effect.gen(function* () {
               for (const pending of current.jobs ?? []) {
                 if (pending.status !== "queued" && pending.status !== "running") continue;
                 const pendingInput = pending.input;
-                if (pendingInput.type !== "check" && pendingInput.type !== "update") continue;
+                if (!isFetchJobAction(pendingInput)) continue;
                 const entry = current.skills.find((skill) => skill.id === pendingInput.id);
                 if (entry) activeKeys.add(`${entry.sourceId}\0${entry.locator}`);
               }
@@ -4200,17 +4209,26 @@ const make = Effect.gen(function* () {
   const worker = yield* makeDrainableWorker(process);
   const enqueue = Effect.fn("SkillManager.enqueue")(
     function* (input: SkillMutation, origin: SkillJob["origin"] = "user") {
+      const operations = input.type === "batch" ? input.operations : [input];
+      if (operations.length === 0) return;
       yield* jobLock.withPermits(1)(
         Effect.gen(function* () {
-          const operations = input.type === "batch" ? input.operations : [input];
           for (const action of operations) {
             if (action.type === "edit") yield* validateEditInput(action);
           }
           const seen = new Set<string>();
+          const pendingJobs: Array<SkillJob> = [];
+          const flushPendingJobs = Effect.gen(function* () {
+            if (pendingJobs.length === 0) return;
+            const batch = pendingJobs.splice(0, pendingJobs.length);
+            yield* saveJobs((jobs) => [...jobs, ...batch]);
+            for (const job of batch) yield* worker.enqueue(job.id);
+          });
           for (let action of operations) {
             if (seen.has(actionKey(action))) continue;
             seen.add(actionKey(action));
             if (action.type === "cancel") {
+              yield* flushPendingJobs;
               const adoptionId = action.id;
               const adoption = (yield* Ref.get(state)).jobs?.find(
                 (job) =>
@@ -4270,9 +4288,9 @@ const make = Effect.gen(function* () {
               finishedAt: null,
               reason: null,
             };
-            yield* saveJobs((jobs) => [...jobs, job]);
-            yield* worker.enqueue(job.id);
+            pendingJobs.push(job);
           }
+          yield* flushPendingJobs;
         }),
       );
     },
@@ -4558,6 +4576,38 @@ const make = Effect.gen(function* () {
     const current = yield* Ref.get(state);
     const time = yield* Clock.currentTimeMillis;
     const meituanEnabled = (yield* settings.getSettings).meituanIntegrationEnabled;
+    const sourcesById = new Map(current.sources.map((entry) => [entry.id, entry] as const));
+    const checkElapsedMs = (skill: ManagedSkill) =>
+      time -
+      Math.max(
+        skill.checkedAt ? Date.parse(skill.checkedAt) : 0,
+        skill.lastAttemptAt ? Date.parse(skill.lastAttemptAt) : 0,
+      );
+    const isDailyCheckEligible = (skill: ManagedSkill, source: SkillSource | undefined) =>
+      (skill.policy === "automatic" || skill.policy === "notify") &&
+      skill.activeDigest !== null &&
+      skill.status !== "fetching" &&
+      source?.enabled === true;
+    const dueShareableRepos = new Set<string>();
+    for (const skill of current.skills) {
+      if (skill.status === "pending" && skill.availableDigest) continue;
+      const source = sourcesById.get(skill.sourceId);
+      if (
+        skill.snapshotOnly ||
+        !source ||
+        (source.kind === "mtskills" && (!meituanEnabled || !source.enabled))
+      )
+        continue;
+      if (
+        isDailyCheckEligible(skill, source) &&
+        canShareRepoFetch(source, skill.locator) &&
+        checkElapsedMs(skill) >= SCHEDULE_CHECK_INTERVAL_MS
+      ) {
+        dueShareableRepos.add(`${source.id}\0${skill.locator}`);
+      }
+    }
+    const scheduledEntries: Array<SkillAction | { readonly groupKey: string }> = [];
+    const groupedFetches = new Map<string, Array<SkillAction>>();
     for (const skill of current.skills) {
       if (skill.status === "pending" && skill.availableDigest) {
         const hasPendingResolve = (current.jobs ?? []).some(
@@ -4567,36 +4617,46 @@ const make = Effect.gen(function* () {
             (job.status === "queued" || job.status === "running" || job.status === "waiting"),
         );
         if (!hasPendingResolve && !(yield* host.busy))
-          yield* enqueue(
+          scheduledEntries.push(
             skill.policy === "pinned"
               ? { type: "rollback", id: skill.id, digest: skill.availableDigest }
               : { type: "update", id: skill.id, digest: skill.availableDigest },
-            "schedule",
           );
         continue;
       }
-      const source = current.sources.find((entry) => entry.id === skill.sourceId);
+      const source = sourcesById.get(skill.sourceId);
       if (
         skill.snapshotOnly ||
         (source?.kind === "mtskills" && (!meituanEnabled || !source.enabled))
       )
         continue;
+      const elapsedMs = checkElapsedMs(skill);
+      const shareKey =
+        source !== undefined && canShareRepoFetch(source, skill.locator)
+          ? `${source.id}\0${skill.locator}`
+          : null;
       if (
-        (skill.policy === "automatic" || skill.policy === "notify") &&
-        skill.activeDigest !== null &&
-        skill.status !== "fetching" &&
-        source?.enabled &&
-        time -
-          Math.max(
-            skill.checkedAt ? Date.parse(skill.checkedAt) : 0,
-            skill.lastAttemptAt ? Date.parse(skill.lastAttemptAt) : 0,
-          ) >=
-          24 * 60 * 60 * 1000
+        isDailyCheckEligible(skill, source) &&
+        (elapsedMs >= SCHEDULE_CHECK_INTERVAL_MS ||
+          (shareKey !== null &&
+            dueShareableRepos.has(shareKey) &&
+            elapsedMs >= SCHEDULE_CHECK_INTERVAL_MS - SCHEDULE_BATCH_COALESCE_LEAD_MS))
       ) {
-        yield* enqueue(
-          { type: skill.policy === "automatic" ? "update" : "check", id: skill.id },
-          "schedule",
-        );
+        const action: SkillAction = {
+          type: skill.policy === "automatic" ? "update" : "check",
+          id: skill.id,
+        };
+        if (shareKey !== null) {
+          const group = groupedFetches.get(shareKey);
+          if (group !== undefined) {
+            group.push(action);
+          } else {
+            groupedFetches.set(shareKey, [action]);
+            scheduledEntries.push({ groupKey: shareKey });
+          }
+        } else {
+          scheduledEntries.push(action);
+        }
       } else if (
         skill.policy === "automatic" &&
         skill.status === "ready" &&
@@ -4605,8 +4665,19 @@ const make = Effect.gen(function* () {
         source?.enabled &&
         (skill.bindings.length === 0 || !(yield* host.busy))
       ) {
-        yield* enqueue({ type: "update", id: skill.id, digest: skill.availableDigest }, "schedule");
+        scheduledEntries.push({ type: "update", id: skill.id, digest: skill.availableDigest });
       }
+    }
+    const scheduledOperations: Array<SkillAction> = [];
+    for (const entry of scheduledEntries) {
+      if ("groupKey" in entry) {
+        scheduledOperations.push(...(groupedFetches.get(entry.groupKey) ?? []));
+      } else {
+        scheduledOperations.push(entry);
+      }
+    }
+    if (scheduledOperations.length > 0) {
+      yield* enqueue({ type: "batch", operations: scheduledOperations }, "schedule");
     }
   }).pipe(Effect.catch((cause) => Effect.logWarning("Skill update scheduling failed", cause)));
   const settingsChanges = yield* settings.subscribeChanges;

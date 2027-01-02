@@ -59,6 +59,8 @@ export const connectNoiseClient = Effect.fn("test.connectNoiseClient")(function*
     wrongNonce?: boolean;
     mode?: "rpc" | "media";
     orchestrationProtocolVersion?: number;
+    wsAckWindow?: number;
+    deflate?: true;
   } = {},
 ) {
   const { environment, peer, ws, reader, writer, nonce } = yield* openPinnedChannel(url, pin);
@@ -76,6 +78,8 @@ export const connectNoiseClient = Effect.fn("test.connectNoiseClient")(function*
     ...(options.orchestrationProtocolVersion === undefined
       ? {}
       : { orchestrationProtocolVersion: options.orchestrationProtocolVersion }),
+    ...(options.wsAckWindow === undefined ? {} : { wsAckWindow: options.wsAckWindow }),
+    ...(options.deflate === undefined ? {} : { deflate: options.deflate }),
   });
   yield* writer.write(peer.write(Buffer.from(payload)));
   const [reply] = yield* reader.pull;

@@ -23,13 +23,24 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as MobileDatabase from "../persistence/mobile-database";
-import { waitUntilScrollIdle } from "../lib/list-scroll-activity";
+import {
+  awaitAppBackgrounded,
+  isAppBackgrounded,
+  waitUntilScrollIdle,
+} from "../lib/list-scroll-activity";
 import {
   attachProjectFaviconDatabase,
   projectFaviconDatabaseCache,
 } from "../lib/projectFaviconDatabaseCache";
 
-const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollIdle));
+// Avoid waiting on host JS timers while backgrounded (Android/iOS suspend timers on background).
+const yieldToScrollIdle = Effect.suspend(() =>
+  isAppBackgrounded()
+    ? Effect.void
+    : Effect.raceFirst(yieldToHostTimer, awaitAppBackgrounded).pipe(
+        Effect.andThen(waitUntilScrollIdle),
+      ),
+);
 
 const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const TAGS_CACHE_SCHEMA_VERSION = 1;
