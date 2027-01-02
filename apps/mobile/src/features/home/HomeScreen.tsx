@@ -228,6 +228,11 @@ interface HomeScreenProps {
   readonly onMoveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
+    options?: {
+      readonly skipActiveReorder?: boolean;
+      readonly actionableOnly?: boolean;
+      readonly workingShelfEnabled?: boolean;
+    },
   ) => Promise<boolean>;
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -653,7 +658,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleSnoozeThread = props.onSnoozeThread;
   const handleUnsnoozeThread = props.onUnsnoozeThread;
   const handlePinThread = props.onPinThread;
-  const handleMoveThread = props.onMoveThread;
+  const onMoveThread = props.onMoveThread;
   const handleUnpinThread = props.onUnpinThread;
   const handleSetThreadAutoSettle = props.onSetThreadAutoSettle;
   const handleRegenerateThreadTitle = props.onRegenerateThreadTitle;
@@ -724,6 +729,12 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     toggleTagGroup(groupKey);
   };
+  const effectiveWorkingShelfEnabled = workingShelfEnabled && sidebarGroupBy === "none";
+  const handleMoveThread = (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) =>
+    onMoveThread(thread, direction, {
+      actionableOnly,
+      workingShelfEnabled: effectiveWorkingShelfEnabled,
+    });
   const tagRegistry = useMergedTagRegistry();
   const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
   const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
@@ -753,6 +764,7 @@ export function HomeScreen(props: HomeScreenProps) {
     collapsedKeys: effectiveCollapsedTagGroupKeys,
     selectedThreadKey,
     hideEmptyPinnedTags: actionableOnly,
+    preserveThreadOrder: actionableOnly,
   });
   const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
@@ -833,7 +845,7 @@ export function HomeScreen(props: HomeScreenProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
     actionableOnly,
     projectFolders,
