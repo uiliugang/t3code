@@ -118,11 +118,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { type GitManagerFailureReason, GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import {
-  isMainWorktreeBase,
-  worktreeMainBranchError,
-  worktreeMainBranchOnly,
-} from "./worktreeBranchPolicy.ts";
+import { assertWorktreeMainBranchPolicy } from "./worktreeBranchPolicy.ts";
 import {
   directPullRequestUpstreamConfigKey,
   isNonRepositoryGitStderr,
@@ -1519,24 +1515,18 @@ export const make = Effect.gen(function* () {
       );
       if (
         input.newRefName &&
-        worktreeMainBranchOnly(settings, options?.childWorktree) &&
         options?.carryChangesFromCwd === undefined &&
         options?.inheritedSourceBase !== true
       ) {
-        const base = input.baseRefName ?? input.refName;
-        const [start, baseCommit] = yield* Effect.all([
-          gitCore.resolveCommit({ cwd: input.cwd, revision: input.refName }),
-          gitCore.resolveCommit({ cwd: input.cwd, revision: base }),
-        ]);
-        const allowed = yield* isMainWorktreeBase(gitCore, input.cwd, base, options?.childWorktree);
-        if (!allowed || start.commitSha !== baseCommit.commitSha) {
-          return yield* new GitCommandError({
-            operation: "GitManager.createWorktree",
-            command: "git worktree add",
-            cwd: input.cwd,
-            detail: worktreeMainBranchError(options?.childWorktree),
-          });
-        }
+        yield* assertWorktreeMainBranchPolicy({
+          git: gitCore,
+          settings,
+          cwd: input.cwd,
+          refName: input.refName,
+          baseRefName: input.baseRefName,
+          childWorktree: options?.childWorktree,
+          operation: "GitManager.createWorktree",
+        });
       }
       const carriedChanges =
         options?.carryChangesFromCwd === undefined

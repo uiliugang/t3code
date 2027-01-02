@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
@@ -27,6 +28,7 @@ import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { ThreadWorktreeRestore } from "../workspace/ThreadWorktreeRestore.ts";
 import { addSavedCheckout } from "../workspace/restoreMissingWorktree.ts";
+import { hasOverlappingWorktreeReuseTransfer } from "../workspace/WorktreeReuseService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import {
@@ -158,6 +160,7 @@ export const layer: Layer.Layer<
     const worktreeRestore = yield* Effect.serviceOption(ThreadWorktreeRestore);
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
@@ -387,6 +390,32 @@ export const layer: Layer.Layer<
           (leftover || !(yield* fileSystem.exists(worktreePath))) &&
           (yield* isManagedWorktreePath(worktreePath))
         ) {
+          if (Option.isSome(sql)) {
+            const blockedByReuseTransfer = yield* hasOverlappingWorktreeReuseTransfer(
+              sql.value,
+              worktreePath,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.mapError(
+                (cause) =>
+                  new CheckpointRestoreError({
+                    scopeId: input.scopeId,
+                    checkpointId: input.checkpointId,
+                    cause,
+                  }),
+              ),
+            );
+            if (blockedByReuseTransfer) {
+              return yield* new CheckpointRestoreError({
+                scopeId: input.scopeId,
+                checkpointId: input.checkpointId,
+                cause: new Error(
+                  `Worktree at ${worktreePath} is referenced by an active or unresolved worktree reuse transfer.`,
+                ),
+              });
+            }
+          }
           yield* ensureProviderCanOpen;
           const projectRow = yield* projects.get(context.thread.projectId);
           if (Option.isSome(projectRow)) {

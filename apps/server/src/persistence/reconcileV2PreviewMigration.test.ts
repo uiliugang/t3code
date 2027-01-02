@@ -154,6 +154,7 @@ describe("V2 preview upgrade", () => {
           [245, "SubagentThreadIndex"],
           [246, "RunInstanceExecutionOrder"],
           [247, "FewerTurnItemIndexes"],
+          [248, "WorktreeReuse"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -279,6 +280,7 @@ describe("V2 preview upgrade", () => {
             { name: "SubagentThreadIndex" },
             { name: "RunInstanceExecutionOrder" },
             { name: "FewerTurnItemIndexes" },
+            { name: "WorktreeReuse" },
           ],
         );
         assert.deepStrictEqual(
@@ -420,6 +422,7 @@ describe("V2 preview upgrade", () => {
                 [245, "SubagentThreadIndex"],
                 [246, "RunInstanceExecutionOrder"],
                 [247, "FewerTurnItemIndexes"],
+                [248, "WorktreeReuse"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -529,6 +532,7 @@ describe("V2 preview upgrade", () => {
                 [245, "SubagentThreadIndex"],
                 [246, "RunInstanceExecutionOrder"],
                 [247, "FewerTurnItemIndexes"],
+                [248, "WorktreeReuse"],
               ],
         );
         assert.deepStrictEqual(
@@ -642,6 +646,7 @@ describe("V2 preview upgrade", () => {
             { name: "SubagentThreadIndex" },
             { name: "RunInstanceExecutionOrder" },
             { name: "FewerTurnItemIndexes" },
+            { name: "WorktreeReuse" },
           ],
         );
         assert.deepStrictEqual(
@@ -856,6 +861,7 @@ describe("V2 preview upgrade", () => {
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
         [247, "FewerTurnItemIndexes"],
+        [248, "WorktreeReuse"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1131,6 +1137,7 @@ describe("V2 preview upgrade", () => {
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
         [247, "FewerTurnItemIndexes"],
+        [248, "WorktreeReuse"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

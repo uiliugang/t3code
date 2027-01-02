@@ -898,6 +898,7 @@ describe("runMigrations", () => {
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
         [247, "FewerTurnItemIndexes"],
+        [248, "WorktreeReuse"],
       ]);
       assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
       assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
@@ -1160,7 +1161,7 @@ it.effect(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 244 });
-      const applied = yield* runMigrations();
+      const applied = yield* runMigrations({ toMigrationInclusive: 247 });
       assert.deepStrictEqual(applied, [
         [245, "SubagentThreadIndex"],
         [246, "RunInstanceExecutionOrder"],
@@ -1205,6 +1206,7 @@ it.effect(
         assert.include(trigger.sql, "inline_work_output >= 0");
       }
 
+      assert.deepStrictEqual(yield* runMigrations(), [[248, "WorktreeReuse"]]);
       yield* sql`PRAGMA query_only = ON`;
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

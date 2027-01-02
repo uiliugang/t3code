@@ -99,6 +99,7 @@ export function LabsSettingsPanel() {
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <RuntimeDebugRow />
         <TaskBudgetRow />
+        <BotWorktreeReuseRow />
         <TerminalCommandSettings />
         <SettingsRow
           {...searchableSetting("development-presets")}
@@ -255,6 +256,39 @@ function TaskBudgetRow() {
           checked={settings.taskBudgetsEnabled}
           aria-label={setting.title}
           onCheckedChange={(enabled) => updateSettings({ taskBudgetsEnabled: enabled })}
+        />
+      }
+    />
+  );
+}
+
+function BotWorktreeReuseRow() {
+  const setting = useSearchableSetting()("bot-worktree-reuse");
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    !connectedEnvironments.length ||
+    connectedEnvironments.some(
+      (environment) => !environment.serverConfig?.environment.capabilities.botWorktreeReuse,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting}
+      settingKeys={["botWorktreeReuse"]}
+      description={gt`Prefer reusing clean, settled automation worktrees from the same repository instead of creating new ones for Bot and scheduled tasks. Each task still gets its own directory path and fresh branch, and pure read-only patrols avoid creating worktrees.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["botWorktreeReuse"]}
+          checked={settings.botWorktreeReuse}
+          aria-label={setting.title}
+          onCheckedChange={(enabled) => updateSettings({ botWorktreeReuse: Boolean(enabled) })}
         />
       }
     />

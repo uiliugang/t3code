@@ -1817,6 +1817,7 @@ export const layer = Layer.effect(
                         ? {}
                         : { scratchTags: scheduledScratchTags }),
                       workspaceStrategy,
+                      worktreeReuseOrigin: "scheduled-task",
                       initialMessage: {
                         messageId,
                         scheduledTaskId: active.id,

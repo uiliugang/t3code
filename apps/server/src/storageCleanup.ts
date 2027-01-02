@@ -1295,6 +1295,8 @@ const make = Effect.gen(function* () {
           AND worktree_path NOT IN live_paths
         EXCEPT SELECT json_extract(r.value, '$.path') FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
         WHERE json_extract(r.value, '$.ready') IS NOT 1 OR p.thread_id IN busy
+        EXCEPT SELECT source_path FROM worktree_reuse_transfers
+        EXCEPT SELECT target_path FROM worktree_reuse_transfers
         EXCEPT SELECT worktree_path FROM thread_rows
           WHERE thread_id IN busy AND worktree_path IS NOT NULL
       ), live_revisions(revision_id) AS (
@@ -1318,6 +1320,8 @@ const make = Effect.gen(function* () {
             WHERE t.thread_id = p.thread_id
               AND (t.is_deleted = 1 OR t.has_workspace = 1)
           )
+        UNION SELECT source_path, 1 FROM worktree_reuse_transfers
+        UNION SELECT target_path, 1 FROM worktree_reuse_transfers
         UNION SELECT path, 0 FROM removed
       )
       SELECT path AS "worktreePath",
@@ -4771,6 +4775,33 @@ const make = Effect.gen(function* () {
           const latest = bindings.filter((_binding, index) => bindingKeys[index] === worktreeKey);
           const latestElsewhere = yield* threadsElsewhereInFolder(bindingKeys);
           if (latestElsewhere > 0) return `shared by ${members.length + latestElsewhere} threads`;
+          const reuseTransfers = yield* sql<{
+            readonly source_path: string;
+            readonly target_path: string;
+          }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.orElseSucceed(() => null),
+          );
+          if (reuseTransfers === null) return waitForStop("worktree reuse state could not be read");
+          const overlapsTransferPath = (left: string, right: string) => {
+            const leftKey = pathKey(left);
+            const rightKey = pathKey(right);
+            return (
+              leftKey === rightKey ||
+              rightKey.startsWith(leftKey.endsWith(path.sep) ? leftKey : `${leftKey}${path.sep}`) ||
+              leftKey.startsWith(rightKey.endsWith(path.sep) ? rightKey : `${rightKey}${path.sep}`)
+            );
+          };
+          for (const transfer of reuseTransfers) {
+            const transferSource = yield* canonical(transfer.source_path);
+            const transferTarget = yield* canonical(transfer.target_path);
+            if (
+              overlapsTransferPath(worktreeKey, transferSource) ||
+              overlapsTransferPath(worktreeKey, transferTarget)
+            ) {
+              return waitForStop("worktree is being reused by another task");
+            }
+          }
           if (yield* hasTerminal(guardedPaths)) return waitForStop("open terminal");
           if (latest.some((binding) => pendingSettleScripts.has(binding.threadId)))
             return waitForStop("settle script is queued");
@@ -5673,6 +5704,10 @@ const make = Effect.gen(function* () {
           UNION SELECT json_extract(r.value, '$.sourcePath'), NULL, NULL
           FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
           WHERE p.deleted_at IS NULL AND p.workspace_config_json IS NOT NULL
+          UNION SELECT source_path, expected_common_dir, source_branch
+          FROM worktree_reuse_transfers
+          UNION SELECT target_path, expected_common_dir, target_branch
+          FROM worktree_reuse_transfers
         `.pipe(NodeSqliteClient.readOnly);
       const uniqueWorkspaceRoots = [
         ...new Set(

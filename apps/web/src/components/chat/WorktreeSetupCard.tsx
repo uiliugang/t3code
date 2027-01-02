@@ -199,7 +199,9 @@ function StageRow({
             ? null
             : stage.id === "fetch"
               ? t(stage.detail)
-              : stage.detail;
+              : stage.id === "checkout" && stage.detail === "Reused idle worktree"
+                ? gt`Reused idle worktree`
+                : stage.detail;
   return (
     <WorkLogRow
       wrapLabel={fetchLabel !== null}

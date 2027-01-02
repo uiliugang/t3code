@@ -79,6 +79,11 @@ export function useAvailableSettingsSearchItems() {
       environment.connection.phase === "connected" &&
       environment.serverConfig?.environment.capabilities.taskBudgets === true,
   );
+  const hasBotWorktreeReuseEnvironment = environments.some(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.botWorktreeReuse === true,
+  );
   const hasSpotlightExclusionEnvironment =
     environments.some(
       (environment) =>
@@ -128,6 +133,7 @@ export function useAvailableSettingsSearchItems() {
     hasDeleteOldToolCallsEnvironment,
     hasPhoneAlertHoldEnvironment,
     hasTaskBudgetsEnvironment,
+    hasBotWorktreeReuseEnvironment,
     hasSpotlightExclusionEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,

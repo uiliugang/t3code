@@ -1148,6 +1148,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                     runtimeMode: modes.runtimeMode,
                     interactionMode: modes.interactionMode,
                     workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
+                    worktreeReuseOrigin: "bot-todo",
                     initialMessage: {
                       messageId: MessageId.make(`mcp:todo:${commandId}`),
                       senderThreadId: context.caller!.id,

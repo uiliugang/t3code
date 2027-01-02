@@ -221,6 +221,7 @@ const applicationServerSettingsTransferPolicy = {
   botLaneModelSelection: "local",
   botGlobalSupervision: "portable",
   botAutoRemediate: "portable",
+  botWorktreeReuse: "local",
   botReplyLanguage: "portable",
   botWatchdogSemanticInspection: "portable",
   botAutoTriageNewIssues: "portable",

@@ -1,4 +1,9 @@
-import type { OrchestrationV2ThreadShell, ServerSettings, ThreadId } from "@t3tools/contracts";
+import {
+  GitCommandError,
+  type OrchestrationV2ThreadShell,
+  type ServerSettings,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import * as Effect from "effect/Effect";
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
@@ -86,4 +91,32 @@ export const isMainWorktreeBase = Effect.fn("worktreeBranchPolicy.isMainWorktree
     const remote = parseRemoteRefWithRemoteNames(name.slice("refs/remotes/".length), remotes);
     return remote?.branchName === "main" || remote?.branchName === "master";
   });
+});
+
+export const assertWorktreeMainBranchPolicy = Effect.fn(
+  "worktreeBranchPolicy.assertWorktreeMainBranchPolicy",
+)(function* (input: {
+  readonly git: Pick<GitVcsDriver["Service"], "execute" | "resolveCommit">;
+  readonly settings: ServerSettings;
+  readonly cwd: string;
+  readonly refName: string;
+  readonly baseRefName?: string | undefined;
+  readonly childWorktree?: boolean | undefined;
+  readonly operation: string;
+}) {
+  if (!worktreeMainBranchOnly(input.settings, input.childWorktree)) return;
+  const base = input.baseRefName ?? input.refName;
+  const [start, baseCommit] = yield* Effect.all([
+    input.git.resolveCommit({ cwd: input.cwd, revision: input.refName }),
+    input.git.resolveCommit({ cwd: input.cwd, revision: base }),
+  ]);
+  const allowed = yield* isMainWorktreeBase(input.git, input.cwd, base, input.childWorktree);
+  if (!allowed || start.commitSha !== baseCommit.commitSha) {
+    return yield* new GitCommandError({
+      operation: input.operation,
+      command: "git worktree add",
+      cwd: input.cwd,
+      detail: worktreeMainBranchError(input.childWorktree),
+    });
+  }
 });

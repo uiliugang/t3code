@@ -864,6 +864,10 @@ function BotAgentSettingsSection({
   const gt = useGT();
   const m = useMessages();
   const searchableSetting = useSearchableSetting();
+  const { connectedEnvironments } = useSettingsScope();
+  const supportsBotWorktreeReuse =
+    connectedEnvironments.find((entry) => entry.environmentId === environmentId)?.serverConfig
+      ?.environment.capabilities.botWorktreeReuse === true;
   const formId = useId();
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "bot settings");
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
@@ -1765,6 +1769,22 @@ function BotAgentSettingsSection({
               </div>
             }
           />
+
+          {supportsBotWorktreeReuse ? (
+            <SettingsRow
+              title={gt`Worktree reuse (experimental)`}
+              description={
+                settings.botWorktreeReuse
+                  ? gt`Enabled in Labs. ${{ name: botDisplayName }} and scheduled tasks reuse eligible idle automation worktrees instead of creating new checkouts.`
+                  : gt`Configure in Labs to reuse eligible idle automation worktrees and cut disk usage for ${{ name: botDisplayName }} fixes and log patrols.`
+              }
+              control={
+                <Button size="xs" variant="outline" render={<Link to="/settings/labs" />}>
+                  {gt`Open Labs`}
+                </Button>
+              }
+            />
+          ) : null}
 
           <BotDetailsItemsRow />
         </AdvancedSettings>

@@ -67,7 +67,12 @@ import {
   managedWorktreesDirectories,
 } from "../worktreesDirectory.ts";
 import * as WorkspaceRepositoryResolver from "./WorkspaceRepositoryResolver.ts";
-import { withCheckpointRestoreReservation, withWorkspaceLeases } from "./workspaceLease.ts";
+import {
+  withCheckpointRestoreReservation,
+  withGitWorktreeRegistrationLeases,
+  withSharedRepositoryBranchLease,
+  withWorkspaceLeases,
+} from "./workspaceLease.ts";
 import { sameDirectoryIdentity } from "./directoryIdentity.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import {
@@ -824,6 +829,7 @@ const make = Effect.gen(function* () {
     readonly serverDirectory: string;
     readonly activeTerminalCwds: ReadonlyArray<string>;
     readonly liveSessionCwds: ReadonlyArray<string>;
+    readonly activeReuseTransferPaths: ReadonlyArray<string>;
     readonly busyThreadIds: ReadonlySet<string>;
     readonly pendingRestoreThreadIds: ReadonlySet<string>;
     readonly pendingBackgroundTaskThreadIds: ReadonlySet<string>;
@@ -881,6 +887,16 @@ const make = Effect.gen(function* () {
     }>`
       SELECT DISTINCT thread_id FROM (${verificationOwners})
     `.pipe(NodeSqliteClient.readOnly);
+    const activeReuseTransferRows = yield* sql<{
+      readonly source_path: string;
+      readonly target_path: string;
+    }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    const activeReuseTransferPaths = yield* Effect.forEach(
+      activeReuseTransferRows.flatMap((row) => [row.source_path, row.target_path]),
+      resolveCanonical,
+    );
     const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
     const pendingBackgroundTaskThreadIds = new Set<string>();
     for (const thread of threads) {
@@ -944,6 +960,7 @@ const make = Effect.gen(function* () {
       serverDirectory,
       activeTerminalCwds: activeTerminalCwds.flat(),
       liveSessionCwds,
+      activeReuseTransferPaths,
       busyThreadIds,
       pendingRestoreThreadIds: new Set(restoring.map((row) => row.thread_id)),
       pendingBackgroundTaskThreadIds,
@@ -1078,6 +1095,21 @@ const make = Effect.gen(function* () {
       if (protectedVerification.length > 0)
         return "This worktree is protected by an active or unreviewed verification run.";
     }
+    const activeTransferRows = yield* sql<{
+      readonly source_path: string;
+      readonly target_path: string;
+    }>`SELECT source_path, target_path FROM worktree_reuse_transfers`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    for (const row of activeTransferRows) {
+      const transferPaths = yield* Effect.forEach([row.source_path, row.target_path], canonical);
+      if (
+        group.paths.some((root) =>
+          transferPaths.some((p) => contains(root, p) || contains(p, root)),
+        )
+      )
+        return "This worktree is being reused by another task.";
+    }
     return null;
   });
   const assertIdle = Effect.fn("ManagedWorktrees.assertIdle")(function* (
@@ -1116,6 +1148,12 @@ const make = Effect.gen(function* () {
       return "Finish group recovery before cleaning these worktrees.";
     if (group.threads.some((thread) => snapshot.verificationProtectedThreadIds.has(thread.id)))
       return "This worktree is protected by an active or unreviewed verification run.";
+    if (
+      group.paths.some((root) =>
+        snapshot.activeReuseTransferPaths.some((p) => contains(root, p) || contains(p, root)),
+      )
+    )
+      return "This worktree is being reused by another task.";
     return null;
   };
   const loadCommitRefs = Effect.fn("ManagedWorktrees.loadCommitRefs")(function* (
@@ -2417,76 +2455,84 @@ const make = Effect.gen(function* () {
             }
             const common = yield* fs.realPath(resource.identity.commonDir);
             yield* resolver.verifyRepository(resource.identity);
-            const hasCommitRef = (refName: string) =>
-              git
-                .execute({
-                  operation: "ManagedWorktrees.restoreInspectRef",
-                  cwd: common,
-                  args: [
-                    "--git-dir",
-                    common,
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    "--end-of-options",
-                    `${refName}^{commit}`,
-                  ],
-                  allowNonZeroExit: true,
-                })
-                .pipe(Effect.map((result) => result.exitCode === 0));
-            const branch = resource.branch;
-            let restoreArgs: string[];
-            if (branch === null) {
-              if (!(yield* hasCommitRef(resource.ref))) {
-                return yield* new ManagedWorktreeError({
-                  detail: `Cannot rebuild worktree: retained reference '${resource.ref}' no longer exists.`,
-                });
-              }
-              restoreArgs = [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                "--detach",
-                "--",
-                resource.identity.checkoutRoot,
-                resource.ref,
-              ];
-            } else if (yield* hasCommitRef(`refs/heads/${branch}`)) {
-              restoreArgs = [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                "--",
-                resource.identity.checkoutRoot,
-                branch,
-              ];
-            } else if (yield* hasCommitRef(resource.ref)) {
-              restoreArgs = [
-                "--git-dir",
-                common,
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                "--",
-                resource.identity.checkoutRoot,
-                resource.ref,
-              ];
-            } else {
-              return yield* new ManagedWorktreeError({
-                detail: `Cannot rebuild worktree for branch '${branch}': neither the branch nor its retained reference exists.`,
-              });
-            }
-            yield* fs.makeDirectory(path.dirname(resource.identity.checkoutRoot), {
-              recursive: true,
-            });
-            yield* git.execute({
-              operation: "ManagedWorktrees.restore",
-              cwd: common,
-              args: restoreArgs,
-            });
+            yield* withSharedRepositoryBranchLease(
+              common,
+              withGitWorktreeRegistrationLeases(
+                [common],
+                Effect.gen(function* () {
+                  const hasCommitRef = (refName: string) =>
+                    git
+                      .execute({
+                        operation: "ManagedWorktrees.restoreInspectRef",
+                        cwd: common,
+                        args: [
+                          "--git-dir",
+                          common,
+                          "rev-parse",
+                          "--verify",
+                          "--quiet",
+                          "--end-of-options",
+                          `${refName}^{commit}`,
+                        ],
+                        allowNonZeroExit: true,
+                      })
+                      .pipe(Effect.map((result) => result.exitCode === 0));
+                  const branch = resource.branch;
+                  let restoreArgs: string[];
+                  if (branch === null) {
+                    if (!(yield* hasCommitRef(resource.ref))) {
+                      return yield* new ManagedWorktreeError({
+                        detail: `Cannot rebuild worktree: retained reference '${resource.ref}' no longer exists.`,
+                      });
+                    }
+                    restoreArgs = [
+                      "--git-dir",
+                      common,
+                      "worktree",
+                      "add",
+                      "--detach",
+                      "--",
+                      resource.identity.checkoutRoot,
+                      resource.ref,
+                    ];
+                  } else if (yield* hasCommitRef(`refs/heads/${branch}`)) {
+                    restoreArgs = [
+                      "--git-dir",
+                      common,
+                      "worktree",
+                      "add",
+                      "--",
+                      resource.identity.checkoutRoot,
+                      branch,
+                    ];
+                  } else if (yield* hasCommitRef(resource.ref)) {
+                    restoreArgs = [
+                      "--git-dir",
+                      common,
+                      "worktree",
+                      "add",
+                      "-b",
+                      branch,
+                      "--",
+                      resource.identity.checkoutRoot,
+                      resource.ref,
+                    ];
+                  } else {
+                    return yield* new ManagedWorktreeError({
+                      detail: `Cannot rebuild worktree for branch '${branch}': neither the branch nor its retained reference exists.`,
+                    });
+                  }
+                  yield* fs.makeDirectory(path.dirname(resource.identity.checkoutRoot), {
+                    recursive: true,
+                  });
+                  yield* git.execute({
+                    operation: "ManagedWorktrees.restore",
+                    cwd: common,
+                    args: restoreArgs,
+                  });
+                }),
+              ),
+            );
             const restoredIdentity = yield* resolver.inspect(resource.identity.checkoutRoot);
             if (
               !sameDirectoryIdentity(

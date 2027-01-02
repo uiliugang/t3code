@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import {
   CheckpointRef,
   GitCommandError,
+  ScheduledTaskId,
   T3_PROJECT_FILE_NAME,
   WorktreeSubmodules,
   ProjectId,
@@ -67,6 +68,7 @@ import {
   resolveMissingCarryBase,
   type ManagedWorktreeSnapshotResource,
 } from "./missingCarryFallback.ts";
+import * as WorktreeReuseService from "./WorktreeReuseService.ts";
 
 const PreparedResource = Schema.Struct({
   source: WorkspaceExecutionResource,
@@ -130,6 +132,8 @@ export class WorkspaceProvisioner extends Context.Service<
       readonly carrySourceBranch?: string | null;
       readonly carrySourceWorkspace?: ThreadWorkspaceRevision;
       readonly carrySourceWorktreePath?: string | null;
+      readonly worktreeReuseOrigin?: WorktreeReuseService.WorktreeReuseOrigin | undefined;
+      readonly scheduledTaskId?: ScheduledTaskId | undefined;
     }) => Effect.Effect<
       {
         readonly workspace: ThreadWorkspaceRevision;
@@ -161,6 +165,7 @@ export const layer = Layer.effect(
     const checkpoints = yield* CheckpointStore.CheckpointStore;
     const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
     const terminals = yield* TerminalManager.TerminalManager;
+    const worktreeReuse = yield* Effect.serviceOption(WorktreeReuseService.WorktreeReuseService);
     const save = Effect.fn("WorkspaceProvisioner.save")(function* (state: typeof Preparation.Type) {
       const payload = yield* Schema.encodeEffect(json)(state);
       yield* sql`INSERT INTO workspace_preparations (thread_id, payload_json)
@@ -236,9 +241,24 @@ export const layer = Layer.effect(
       prepare: Effect.fn("WorkspaceProvisioner.prepare")(
         function* (input) {
           const terminalIds: string[] = [];
+          let activeReusedTransferId: string | null = null;
           return yield* withWorkspaceLease(
             `prepare:${input.threadId}`,
             Effect.gen(function* () {
+              if (
+                input.strategy.type === "worktree" &&
+                input.worktreeReuseOrigin !== undefined &&
+                Option.isSome(worktreeReuse)
+              ) {
+                yield* worktreeReuse.value.recordOrigin({
+                  threadId: input.threadId,
+                  origin: input.worktreeReuseOrigin,
+                  projectId: input.projectId,
+                  ...(input.scheduledTaskId === undefined
+                    ? {}
+                    : { scheduledTaskId: input.scheduledTaskId }),
+                });
+              }
               const rows = yield* sql<{
                 payload_json: string;
               }>`SELECT payload_json FROM workspace_preparations WHERE thread_id = ${input.threadId}`;
@@ -249,6 +269,13 @@ export const layer = Layer.effect(
                 settings === null
                   ? null
                   : resolveProjectSettings(settings, input.projectId).settings;
+              const willAttemptWorktreeReuse =
+                input.strategy.type === "worktree" &&
+                input.carryChanges !== true &&
+                input.worktreeReuseOrigin !== undefined &&
+                Option.isSome(worktreeReuse) &&
+                settings?.botWorktreeReuse === true &&
+                input.config.roots.filter((root) => root.defaultSelected).length === 1;
               const strictBase =
                 !input.mainBranchBaseline &&
                 projectSettings !== null &&
@@ -520,7 +547,7 @@ export const layer = Layer.effect(
                       projectSettings?.newWorktreesStartFromOrigin ??
                       true)
                   ) {
-                    if (settings?.fastWorktreeCheckout === true) {
+                    if (settings?.fastWorktreeCheckout === true && !willAttemptWorktreeReuse) {
                       preparedCheckouts.set(
                         root.id,
                         yield* git
@@ -585,6 +612,17 @@ export const layer = Layer.effect(
                       detail:
                         "Select the workspace roots or create a complete worktree group. A single existing worktree cannot represent this workspace.",
                     });
+                  if (
+                    Option.isSome(worktreeReuse) &&
+                    !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(
+                      input.strategy.worktreePath,
+                    ))
+                  ) {
+                    return yield* new WorkspacePreparationError({
+                      threadId: input.threadId,
+                      detail: `Cannot use the worktree at ${input.strategy.worktreePath}; an unresolved worktree reuse transfer still references this path.`,
+                    });
+                  }
                   const checkout = yield* resolver.inspect(input.strategy.worktreePath);
                   const source = resolved.resources[0]!.identity;
                   if (
@@ -726,9 +764,30 @@ export const layer = Layer.effect(
                 return item;
               });
               yield* tracker.stageStatus(input.threadId, "checkout", "running");
+              let reusedIdleWorktree = false;
+              const allowWorktreeReuse =
+                state.resources.length === 1 &&
+                input.strategy.type === "worktree" &&
+                input.carryChanges !== true &&
+                input.strategy.pinnedCommits === undefined &&
+                input.worktreeReuseOrigin !== undefined &&
+                Option.isSome(worktreeReuse);
               for (let index = 0; index < state.resources.length; index++) {
                 let item = state.resources[index]!;
                 yield* resolver.verify(item.source.identity);
+                // Reconcile or reject any unresolved worktree-reuse transfer referencing item.path
+                // for managed preparations (including retries where `item.resource` was persisted
+                // before confirmation completed).
+                if (
+                  state.mode === "isolated" &&
+                  Option.isSome(worktreeReuse) &&
+                  !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(item.path))
+                ) {
+                  return yield* new WorkspacePreparationError({
+                    threadId: input.threadId,
+                    detail: `Cannot recover the prepared checkout at ${item.path}; an unresolved worktree reuse transfer still references this path.`,
+                  });
+                }
                 if (item.resource === undefined) {
                   let createdThisPass = false;
                   yield* fs.makeDirectory(path.dirname(item.path), { recursive: true });
@@ -762,41 +821,80 @@ export const layer = Layer.effect(
                           detail: `${item.source.checkoutRoot}: ${worktreeMainBranchError(input.childWorktree)}`,
                         });
                     }
-                    let preparedCheckout: PreparedCheckout | undefined;
-                    for (const binding of state.bindings) {
-                      if (binding.resourceId !== item.source.id) continue;
-                      const prepared = preparedCheckouts.get(binding.rootId);
-                      if (prepared !== undefined) {
-                        preparedCheckouts.delete(binding.rootId);
-                        preparedCheckout = prepared;
-                        break;
-                      }
-                    }
-                    const created = yield* withWorkspaceLease(
-                      item.source.identity.commonDir,
-                      git.createWorktree(
-                        {
-                          cwd: item.source.checkoutRoot,
-                          refName: item.baseCommit,
+                    const reused = allowWorktreeReuse
+                      ? yield* worktreeReuse.value.tryAcquire({
+                          targetThreadId: input.threadId,
+                          projectId: input.projectId,
+                          repositoryCwd: item.source.checkoutRoot,
+                          targetBaseRef: item.baseCommit,
                           baseRefName: item.baseRef,
-                          newRefName: item.branch!,
-                          path: item.path,
-                        },
-                        {
-                          submodules: "none",
-                          fastCheckout: settings?.fastWorktreeCheckout ?? false,
-                          ...(preparedCheckout === undefined ? {} : { preparedCheckout }),
-                          ...(item.carryCheckoutRoot !== undefined
-                            ? { refreshIndexBeforeReturning: true }
-                            : {}),
+                          newBranch: item.branch!,
                           ...(state.generatedBranchName === undefined
                             ? {}
                             : { generatedBranchName: state.generatedBranchName }),
-                        },
-                      ),
-                    );
-                    createdThisPass = true;
-                    item = yield* update(index, { branch: created.worktree.refName });
+                          ...(input.childWorktree ? { childWorktree: true } : {}),
+                          ...(input.mainBranchBaseline ? { inheritedSourceBase: true } : {}),
+                          targetPath: item.path,
+                          origin: input.worktreeReuseOrigin!,
+                          ...(input.scheduledTaskId === undefined
+                            ? {}
+                            : { scheduledTaskId: input.scheduledTaskId }),
+                          onAcquired: (acquisition) => {
+                            activeReusedTransferId = acquisition.transferId;
+                          },
+                        })
+                      : null;
+                    if (reused !== null) {
+                      reusedIdleWorktree = true;
+                      activeReusedTransferId = reused.transferId;
+                      createdThisPass = true;
+                      item = yield* update(index, { branch: reused.branch });
+                    } else {
+                      if (
+                        allowWorktreeReuse &&
+                        !(yield* worktreeReuse.value.ensurePathFreeOfTransfers(item.path))
+                      ) {
+                        return yield* new WorkspacePreparationError({
+                          threadId: input.threadId,
+                          detail: `Cannot prepare checkout at ${item.path}; an unresolved worktree reuse transfer still references this path.`,
+                        });
+                      }
+                      let preparedCheckout: PreparedCheckout | undefined;
+                      for (const binding of state.bindings) {
+                        if (binding.resourceId !== item.source.id) continue;
+                        const prepared = preparedCheckouts.get(binding.rootId);
+                        if (prepared !== undefined) {
+                          preparedCheckouts.delete(binding.rootId);
+                          preparedCheckout = prepared;
+                          break;
+                        }
+                      }
+                      const created = yield* withWorkspaceLease(
+                        item.source.identity.commonDir,
+                        git.createWorktree(
+                          {
+                            cwd: item.source.checkoutRoot,
+                            refName: item.baseCommit,
+                            baseRefName: item.baseRef,
+                            newRefName: item.branch!,
+                            path: item.path,
+                          },
+                          {
+                            submodules: "none",
+                            fastCheckout: settings?.fastWorktreeCheckout ?? false,
+                            ...(preparedCheckout === undefined ? {} : { preparedCheckout }),
+                            ...(item.carryCheckoutRoot !== undefined
+                              ? { refreshIndexBeforeReturning: true }
+                              : {}),
+                            ...(state.generatedBranchName === undefined
+                              ? {}
+                              : { generatedBranchName: state.generatedBranchName }),
+                          },
+                        ),
+                      );
+                      createdThisPass = true;
+                      item = yield* update(index, { branch: created.worktree.refName });
+                    }
                   }
                   const identity = yield* resolver.inspect(item.path);
                   const branch = (yield* git.execute({
@@ -919,18 +1017,63 @@ export const layer = Layer.effect(
                       },
                     ],
                   });
+                  let transferConfirmed = true;
                   item = yield* update(index, {
                     resource: {
                       ...resolved.resources[0]!,
                       name: item.source.name,
                       ownership: "managed",
                     },
-                  });
+                  }).pipe(
+                    // Confirm the transfer atomically with durable `$.resource` persistence so no
+                    // interrupt window can strand the transfer row after preparation ownership transfers.
+                    Effect.tap(() =>
+                      activeReusedTransferId !== null && Option.isSome(worktreeReuse)
+                        ? Effect.suspend(() => {
+                            const transferId = activeReusedTransferId!;
+                            activeReusedTransferId = null;
+                            return worktreeReuse.value.confirmTransfer(transferId).pipe(
+                              Effect.tap((confirmed) =>
+                                Effect.sync(() => {
+                                  transferConfirmed = confirmed;
+                                }),
+                              ),
+                            );
+                          })
+                        : Effect.void,
+                    ),
+                    Effect.flatMap((updatedItem) => {
+                      if (transferConfirmed) return Effect.succeed(updatedItem);
+                      // Clear `resource` so retries do not adopt an unconfirmed or replaced checkout.
+                      const { resource: _resource, ...withoutResource } = updatedItem;
+                      state = {
+                        ...state,
+                        resources: state.resources.map((entry, entryIndex) =>
+                          entryIndex === index ? withoutResource : entry,
+                        ),
+                      };
+                      return save(state).pipe(Effect.ignore, Effect.as(withoutResource));
+                    }),
+                    Effect.uninterruptible,
+                  );
+                  if (!transferConfirmed) {
+                    return yield* new WorkspacePreparationError({
+                      threadId: input.threadId,
+                      detail: `Cannot confirm the reused checkout at ${item.path}; its identity changed.`,
+                    });
+                  }
                 }
                 yield* resolver.verify(item.resource!.identity);
               }
               yield* Scope.close(checkoutScope, Exit.void);
-              yield* tracker.stageStatus(input.threadId, "checkout", "done");
+              yield* tracker.stageStatus(
+                input.threadId,
+                "checkout",
+                "done",
+                reusedIdleWorktree
+                  ? WorktreeReuseService.WORKTREE_REUSED_CHECKOUT_DETAIL
+                  : undefined,
+              );
               let initializedSubmodules = false;
               for (let index = 0; index < state.resources.length; index++) {
                 let item = state.resources[index]!;
@@ -1185,18 +1328,25 @@ export const layer = Layer.effect(
             }),
           ).pipe(
             Effect.onError((cause) =>
-              Effect.forEach(
-                terminalIds,
-                (terminalId) =>
-                  terminals
-                    .close({
-                      threadId: input.threadId,
-                      terminalId,
-                      deleteHistory: Cause.hasInterruptsOnly(cause),
-                    })
-                    .pipe(Effect.ignore),
-                { discard: true },
-              ),
+              Effect.gen(function* () {
+                if (activeReusedTransferId !== null && Option.isSome(worktreeReuse)) {
+                  const transferId = activeReusedTransferId;
+                  activeReusedTransferId = null;
+                  yield* worktreeReuse.value.abortTransfer(transferId);
+                }
+                yield* Effect.forEach(
+                  terminalIds,
+                  (terminalId) =>
+                    terminals
+                      .close({
+                        threadId: input.threadId,
+                        terminalId,
+                        deleteHistory: Cause.hasInterruptsOnly(cause),
+                      })
+                      .pipe(Effect.ignore),
+                  { discard: true },
+                );
+              }),
             ),
           );
         },

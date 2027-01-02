@@ -19,7 +19,7 @@ const errorCode = (error: PlatformError) =>
 
 const WORKTREE_SETUP_MARKER_FILES = new Set(["setup-running", "setup-done", "setup-failed"]);
 // Strictly tool-owned gitignored caches/codegen whose removal cannot lose hand-authored files.
-const DISPOSABLE_IGNORED_DIRECTORY_PATTERN =
+export const DISPOSABLE_IGNORED_DIRECTORY_PATTERN =
   /(^|\/)(?:node_modules|\.vite-hooks|\.generated|\.expo|\.astro|\.turbo|\.next|\.nuxt|\.svelte-kit|\.tanstack|\.vite|\.vitest|\.parcel-cache|\.cxx|\.gradle|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)(\/|$)/;
 const DISPOSABLE_IGNORED_FILE_PATTERN =
   /(^|\/)(?:[^/]+\.tsbuildinfo|\.DS_Store|\.eslintcache|\.oxlintcache|\.stylelintcache)$/;
@@ -313,6 +313,35 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
     return file === null ? null : `has ignored files (${file})`;
   });
 
+  // Detects any assume-unchanged (lowercase tag) or skip-worktree (`S`) index flag even when
+  // the working tree currently matches HEAD, because a same-commit branch switch keeps these flags.
+  const hasHiddenIndexFlags = Effect.fn("WorktreeFileInspection.hasHiddenIndexFlags")(function* (
+    cwd: string,
+  ) {
+    let foundFlag = false;
+    yield* git.execute({
+      operation: "WorktreeFileInspection.hiddenIndexFlags",
+      cwd,
+      args: ["-c", "core.quotePath=false", "ls-files", "-v", "--full-name"],
+      maxOutputBytes: 64 * 1024,
+      appendTruncationMarker: true,
+      keepLineCallbacksAfterTruncation: true,
+      progress: {
+        onStdoutLine: (line) => {
+          if (foundFlag || line.startsWith("H ") || line.length < 2 || line[1] !== " ") {
+            return Effect.void;
+          }
+          const tag = line[0]!;
+          if (tag === "S" || (tag >= "a" && tag <= "z")) {
+            foundFlag = true;
+          }
+          return Effect.void;
+        },
+      },
+    });
+    return foundFlag;
+  });
+
   const hasSubmoduleFiles = (identity: WorkspaceCheckoutIdentity) =>
     hasWorktreeSubmoduleFiles({
       operation: "ManagedWorktrees.submodules",
@@ -324,5 +353,12 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
-  return { localChangesReason, hasSubmoduleFiles, isDisposableIgnoredEntry, collectGitlinks };
+  return {
+    localChangesReason,
+    hiddenTrackedChange,
+    hasHiddenIndexFlags,
+    hasSubmoduleFiles,
+    isDisposableIgnoredEntry,
+    collectGitlinks,
+  };
 });

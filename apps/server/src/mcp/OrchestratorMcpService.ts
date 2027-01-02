@@ -6301,6 +6301,7 @@ const make = Effect.gen(function* () {
                   commandId,
                   threadId: childThreadId,
                   runId: childRunEvent.event.payload.id,
+                  ...(isBotCaller(scope) ? { worktreeReuseOrigin: "bot-delegation" as const } : {}),
                 });
               }
               return { kind: "local" as const, taskId, childThreadId };

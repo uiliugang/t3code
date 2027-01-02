@@ -249,6 +249,7 @@ const make = Effect.gen(function* () {
       customInstructions: settings.botCustomInstructions,
       threadMemoryHandoff: settings.botThreadMemoryHandoff,
       replyLanguage: settings.botReplyLanguage,
+      worktreeReuse: settings.botWorktreeReuse,
     });
     const existingAgents = yield* fileSystem
       .readFileString(agentsPath)

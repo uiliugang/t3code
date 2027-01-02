@@ -88,6 +88,7 @@ export interface SettingsSearchItem {
   readonly deleteOldToolCallsOnly?: boolean;
   readonly phoneAlertHoldOnly?: boolean;
   readonly taskBudgetsOnly?: boolean;
+  readonly botWorktreeReuseOnly?: boolean;
   readonly spotlightExclusionOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -107,6 +108,7 @@ export interface SettingsSearchAvailability {
   readonly hasDeleteOldToolCallsEnvironment?: boolean;
   readonly hasPhoneAlertHoldEnvironment?: boolean;
   readonly hasTaskBudgetsEnvironment?: boolean;
+  readonly hasBotWorktreeReuseEnvironment?: boolean;
   readonly hasSpotlightExclusionEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -715,6 +717,16 @@ const SETTINGS_ROWS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: ["budget usage limit pause", "预算 用量 上限 暂停"],
+  },
+  {
+    id: "bot-worktree-reuse",
+    botWorktreeReuseOnly: true,
+    title: msg("Reuse idle worktrees for Bot & scheduled tasks (experimental)"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("bot scheduled task worktree reuse recycle disk space patrol log inspection"),
+    ],
   },
   {
     id: "incremental-pr-review",
@@ -2796,6 +2808,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
       (!item.phoneAlertHoldOnly || availability.hasPhoneAlertHoldEnvironment === true) &&
       (!item.taskBudgetsOnly || availability.hasTaskBudgetsEnvironment === true) &&
+      (!item.botWorktreeReuseOnly || availability.hasBotWorktreeReuseEnvironment === true) &&
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&

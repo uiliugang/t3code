@@ -504,6 +504,7 @@ const make = Effect.gen(function* () {
           customInstructions: settings.botCustomInstructions,
           threadMemoryHandoff: settings.botThreadMemoryHandoff,
           replyLanguage: settings.botReplyLanguage,
+          worktreeReuse: settings.botWorktreeReuse,
         });
         if (existing === expected) return;
         if (latestCharterSettings !== settings) return;

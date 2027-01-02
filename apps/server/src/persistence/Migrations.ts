@@ -264,6 +264,7 @@ import Migration0244 from "./Migrations/244_CoordinationBoards.ts";
 import Migration0245 from "./Migrations/245_SubagentThreadIndex.ts";
 import Migration0246 from "./Migrations/246_RunInstanceExecutionOrder.ts";
 import Migration0247 from "./Migrations/247_FewerTurnItemIndexes.ts";
+import Migration0248 from "./Migrations/248_WorktreeReuse.ts";
 
 const verificationRunsMigration = [230, "VerificationRuns", Migration0230] as const;
 const personalPromptsMigration = [232, "PersonalPrompts", Migration0232] as const;
@@ -519,6 +520,7 @@ const migrationEntries = [
   [245, "SubagentThreadIndex", Migration0245],
   [246, "RunInstanceExecutionOrder", Migration0246],
   [247, "FewerTurnItemIndexes", Migration0247],
+  [248, "WorktreeReuse", Migration0248],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
