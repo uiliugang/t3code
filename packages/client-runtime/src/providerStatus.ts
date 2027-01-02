@@ -1,6 +1,7 @@
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
 
+import { providerStatusMessageLabel } from "./contractLabels.ts";
 import { isProviderCheckPending } from "./state/providerInstanceDisplay.ts";
 
 export type ProviderStatusKey = "disabled" | "error" | "neutral" | "ready" | "warning";
@@ -43,11 +44,12 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
       ),
     };
   }
+  const message = provider.message ? providerStatusMessageLabel(provider.message, resolve) : null;
   if (!provider.enabled || provider.status === "disabled") {
     return {
       headline: resolve(msg({ context: "provider status" })`Disabled`),
       detail:
-        provider.message ??
+        message ??
         resolve(msg("This provider is installed but disabled for new sessions in T3 Code.")),
     };
   }
@@ -59,13 +61,13 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
   ) {
     return {
       headline: resolve(msg("Checking provider status")),
-      detail: provider.message ?? null,
+      detail: message,
     };
   }
   if (!provider.installed) {
     return {
       headline: resolve(msg({ context: "provider status, CLI is missing" })`Not found`),
-      detail: provider.message ?? resolve(msg("CLI not detected on PATH.")),
+      detail: message ?? resolve(msg("CLI not detected on PATH.")),
     };
   }
   if (provider.auth.status === "unauthenticated") {
@@ -74,27 +76,27 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
       headline: authLabel
         ? resolve(msg`Not authenticated · ${{ method: authLabel }}`)
         : resolve(msg("Not authenticated")),
-      detail: provider.message ?? null,
+      detail: message,
     };
   }
   if (isAntigravitySignInUnchecked(provider)) {
     return {
       headline: resolve(msg("Installed · Sign-in not checked")),
-      detail: provider.message ?? null,
+      detail: message,
     };
   }
   if (provider.status === "warning") {
     return {
       headline: resolve(msg("Needs attention")),
       detail:
-        provider.message ??
+        message ??
         resolve(msg("The provider is installed, but the server could not fully verify it.")),
     };
   }
   if (provider.status === "error") {
     return {
       headline: resolve(msg({ context: "provider status" })`Unavailable`),
-      detail: provider.message ?? resolve(msg("The provider failed its startup checks.")),
+      detail: message ?? resolve(msg("The provider failed its startup checks.")),
     };
   }
   if (provider.auth.status === "authenticated") {
@@ -103,12 +105,12 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
       headline: authLabel
         ? resolve(msg`Authenticated · ${{ method: authLabel }}`)
         : resolve(msg("Authenticated")),
-      detail: provider.message ?? null,
+      detail: message,
     };
   }
   return {
     headline: resolve(msg({ context: "provider status" })`Available`),
-    detail: provider.message ?? null,
+    detail: message,
   };
 }
 

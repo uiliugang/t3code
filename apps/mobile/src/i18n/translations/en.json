@@ -652,6 +652,18 @@
   ],
   "0cfebee8b40cdf6e": "Archived thread",
   "0d152217ba893473": "Stopped by the provider",
+  "c89d03ca6e331752": "Cancelled because the server shut down before the provider work completed.",
+  "e7bb9555dc4e98ef": "Cancelled because the server restarted before the provider work completed.",
+  "4e4c2c8b6be56956": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+  ],
+  "c9459b804254bc70": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+  ],
   "e18a13291afb15c7": "Could not save your changes.",
   "e4cadc6a8a6245da": "Remove bookmark",
   "e6269d8ffe525706": "Sign out of bookmarks",
@@ -1552,6 +1564,9 @@
   "1eda8f0046341481": ["Read ", ["path"]],
   "1eeeba74738311e6": "show usage consumed",
   "1f04bb13e0cc55da": "Tool",
+  "277a89ea6c784080": "Stopped, no diff recorded.",
+  "3dac32233574305e": "Applying changes…",
+  "de5c9102065b7da8": "No diff recorded.",
   "1f0bc13704e0a537": [
     "Merge ",
     ["layers"],
@@ -2611,7 +2626,6 @@
   "31e93d3950dd4548": "Metadata only",
   "31f9b9adac633168": "No reset credit left.",
   "32021d835fb856bd": "Font",
-  "321d46bc167be951": ["Local only · ", ["environment"]],
   "3230b4dad06dff84": "Usage",
   "323911d52a848a99": "New scheduled task",
   "323f1084062c25e2": [
@@ -9860,6 +9874,7 @@
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "ab976ceff43cea22": "Outdated",
   "aba29d437ae25c42": "Preferences",
+  "6cc80e231e32f6d3": "Keybindings",
   "a9de8bd204a54e03": "Agents & chat",
   "6d2537bcb225589c": "Conversations",
   "aba2fe3ecdb4e1ed": [
@@ -10611,6 +10626,7 @@
   "bb5a5ea74c0d66a4": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "bb67adcdbe3e9627": ["Confirm creating ", ["tracker"], " issue: ", ["title"]],
   "bb794d9162d42d48": "Iris",
+  "e8c518aff3c81c1f": "Artifact Wall",
   "bb79a7ca8beeecaf": "Add Secret",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "bba28cfada090552": "A step failed.",
@@ -11809,7 +11825,6 @@
     " once their requirements are met. This may happen immediately."
   ],
   "d24ff457f6193230": "The shared content is already reserved for another project draft.",
-  "d25a9db990248157": "Ember",
   "d2667c3defa9c14a": "the interrupted task could not be resumed automatically",
   "d26940b4c84bc412": "Could not pair directly",
   "d27dc4544061a91e": "Show every workspace as its own project.",
@@ -13162,8 +13177,6 @@
   "e61b60a9b8bfc3c8": "Pause supervision",
   "e629567149ce1724": "T3 Account",
   "f14e083ec93e5e10": "Environments & security",
-  "e430b078c0e4b45f": ["Remove ", ["label"], " from Workbench quick actions"],
-  "a0f9240b52ff6fdd": ["Add ", ["label"], " to Workbench quick actions"],
   "e636ebfc847ff8c6": "That model is already built in.",
   "e638c560cb338127": "No authorized clients.",
   "e64431d59b1605cf": ["Found in ", ["agents"]],

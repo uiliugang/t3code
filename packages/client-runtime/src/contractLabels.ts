@@ -44,22 +44,50 @@ export function worktreeSetupStageLabel(id: WorktreeSetupStageId, resolve: M = m
 const RUN_STOP_REASON_LABELS: Readonly<Record<string, string>> = {
   [RUN_STOPPED_BY_USER_REASON]: msg("Stopped by user"),
   [RUN_STOPPED_BY_PROVIDER_REASON]: msg("Stopped by the provider"),
+  "Cancelled because the server shut down before the provider work completed.": msg(
+    "Cancelled because the server shut down before the provider work completed.",
+  ),
+  "Cancelled because the server restarted before the provider work completed.": msg(
+    "Cancelled because the server restarted before the provider work completed.",
+  ),
 };
 
 export function runStopReasonLabel(reason: string, resolve: M = mSource): string {
+  if (!Object.hasOwn(RUN_STOP_REASON_LABELS, reason)) return reason;
   const label = RUN_STOP_REASON_LABELS[reason];
   return label === undefined ? reason : resolve(label);
 }
 
+const CODEX_CLI_START_ERROR_RE =
+  /^Could not start Codex CLI \(`([^`]+)`\)\. Check Settings → Providers → Codex → Binary path on the server\. (Installing ChatGPT or Codex desktop may not add codex to PATH\.|Make sure the configured executable exists and can be run\.)$/;
+
+/** @public */
+export function providerStatusMessageLabel(message: string, resolve: M = mSource): string {
+  const codexMatch = CODEX_CLI_START_ERROR_RE.exec(message.trim());
+  if (codexMatch) {
+    const [, binaryPath = "codex", suffix = ""] = codexMatch;
+    if (suffix.startsWith("Installing ChatGPT")) {
+      return resolve(
+        msg`Could not start Codex CLI (\`${{ binaryPath }}\`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH.`,
+      );
+    }
+    return resolve(
+      msg`Could not start Codex CLI (\`${{ binaryPath }}\`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run.`,
+    );
+  }
+  return runStopReasonLabel(message, resolve);
+}
+
 /** Other notices are the server's or an agent's own words and show as written. */
 export function systemNoticeLabel(message: string, resolve: M = mSource): string {
-  return message === CHECKPOINT_TOO_LARGE_NOTICE
-    ? resolve(
-        msg(
-          "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
-        ),
-      )
-    : message;
+  if (message === CHECKPOINT_TOO_LARGE_NOTICE) {
+    return resolve(
+      msg(
+        "Checkpoint skipped: over 256 MB of new data in a project folder. Its changes in this turn can't be shown as a diff, and a rewind may not restore it. To save checkpoints again, add large build or cache folders to .gitignore.",
+      ),
+    );
+  }
+  return runStopReasonLabel(message, resolve);
 }
 
 const PROJECT_CLONE_STAGE_LABELS: Record<ProjectCloneStage, string | Msg> = {

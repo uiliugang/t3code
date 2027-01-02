@@ -545,16 +545,6 @@
     ". Threads on other environments can't be linked here."
   ],
   "06ab0a44be26644b": "Explicit error (default)",
-  "06ad953103373329": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " definition"],
-        "other": [["count"], " definitions"]
-      }
-    ]
-  ],
   "06b27eebdd3f33be": "Couldn't open the folder picker",
   "06b52c7c27f85367": "Slack template",
   "06bd129e80b77a63": "No environments selected; this skill will stay inactive until at least one environment is chosen.",
@@ -1116,6 +1106,18 @@
   "0d10fae8b000d03a": ["Assignees: ", ["names"]],
   "0d1123972537dc36": "The network changed during connection setup.",
   "0d152217ba893473": "Stopped by the provider",
+  "c89d03ca6e331752": "Cancelled because the server shut down before the provider work completed.",
+  "e7bb9555dc4e98ef": "Cancelled because the server restarted before the provider work completed.",
+  "4e4c2c8b6be56956": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH."
+  ],
+  "c9459b804254bc70": [
+    "Could not start Codex CLI (`",
+    ["binaryPath"],
+    "`). Check Settings → Providers → Codex → Binary path on the server. Make sure the configured executable exists and can be run."
+  ],
   "0d15945149507ad6": [
     [
       "count",
@@ -2603,6 +2605,9 @@
   "1ef45e053fb91fd5": "Testing…",
   "1ef62094cb3f667b": "Could not switch backend off",
   "1f04bb13e0cc55da": "Tool",
+  "277a89ea6c784080": "Stopped, no diff recorded.",
+  "3dac32233574305e": "Applying changes…",
+  "de5c9102065b7da8": "No diff recorded.",
   "1f05d83c5885d069": "Choose file",
   "1f0b4e11d0f21fc5": "Failed to pin project",
   "1f0fe4c400e5f57d": ["Turn on: ", ["agent"]],
@@ -10347,6 +10352,10 @@
   "7a011c17a2c1423b": "Fast mode",
   "7a04546cd84a02fd": "The model reloads the next time you transcribe.",
   "7a0519cb192a9918": "Reading…",
+  "bec46ffe0214885b": "Grove",
+  "5c29fd4f1c06394c": "Ocean",
+  "bb794d9162d42d48": "Iris",
+  "e8c518aff3c81c1f": "Artifact Wall",
   "7a05b13179a956f4": "Without write access, your approval is visible but doesn't count toward required reviews.",
   "7a065a0adc81854f": "Your instructions shape commit messages and pull request titles and descriptions.",
   "b93e47319f0d6a2e": "Automatically compare new multi-model runs. Verification and independent review only start when you confirm.",
@@ -10834,6 +10843,7 @@
   "8093a166374c3111": "Panel animations",
   "809440738e384f2e": "The browser's cookie database could not be read.",
   "809a44f7d19a7a67": "Manage usage",
+  "11fa5e584de01eaf": "Manage providers & usage sources",
   "809ad4bcb44ffae0": "Rewrite guide",
   "809d0e3585ae77f9": "Subagent threads cannot start side chats.",
   "80a8c489bfe923f6": "Could not sign in.",
@@ -11068,7 +11078,6 @@
     ]
   ],
   "839eb1474e4df07b": "No marketplace skills available",
-  "83a00a8b00f571db": "Current checkout",
   "83a7ec0c25191300": ["Option ", ["position"], ": id \"", ["id"], "\" is used twice."],
   "83ab911c96bdbe78": "Opening the link...",
   "83afa97c0af23107": [
@@ -17850,6 +17859,7 @@
   "d4a8b34b68827fb4": "Could not skip release",
   "d4abb271b3db1c3c": "This attachment is no longer available. Attach the file again.",
   "d4b2f7ee5a355f8b": "Workspace",
+  "83a00a8b00f571db": "Current checkout",
   "d4c276eefad167a3": "Each line from here is a saved route to an environment.",
   "d4c57417c54e216e": "Turn it on at the computer",
   "d4ccbc96f4d05950": "Changed",

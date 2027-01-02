@@ -126,7 +126,7 @@ export function ThreadDetailsCard({
   const card = (
     <div
       className={cn(
-        "grid max-h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border/80 bg-popover/96 text-popover-foreground",
+        "grid max-h-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl border border-border/80 bg-popover text-popover-foreground",
         mode === "popover"
           ? "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] shadow-lg shadow-black/20 dark:shadow-xl dark:shadow-black/55"
           : "shadow-xs",

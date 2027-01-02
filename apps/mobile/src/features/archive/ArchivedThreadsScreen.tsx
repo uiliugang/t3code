@@ -58,7 +58,9 @@ function ArchivedThreadsHeader(props: {
   const navigation = useNavigation();
   const symbolOf = useEnvironmentSymbol();
   const { width } = useWindowDimensions();
-  const hasCustomFilter = props.selectedEnvironmentId !== null || props.sortOrder !== "newest";
+  const hasCustomFilter =
+    (props.environments.length > 1 && props.selectedEnvironmentId !== null) ||
+    props.sortOrder !== "newest";
   return (
     <AppBar
       title={t("Archived threads")}
@@ -372,7 +374,9 @@ export function ArchivedThreadsScreen(props: {
     }
   };
   const isInitialLoad = props.isLoading && props.groups.length === 0 && props.error === null;
-  const isFiltered = props.searchQuery.trim().length > 0 || props.selectedEnvironmentId !== null;
+  const isFiltered =
+    props.searchQuery.trim().length > 0 ||
+    (props.selectedEnvironmentId !== null && props.environments.length > 1);
   const renderListItem = ({ item }: { item: ArchivedThreadListItem }) => {
     if (item.kind === "project") {
       return (

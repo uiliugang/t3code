@@ -149,7 +149,7 @@ export function AndroidHomeListFilters(
           className={cn(
             "h-8 flex-row items-center rounded-lg border px-2.5",
             shelfPrefs.settledShelfExpanded
-              ? "border-foreground bg-foreground"
+              ? "border-primary bg-primary/15"
               : "border-border bg-subtle",
           )}
         >
@@ -157,7 +157,7 @@ export function AndroidHomeListFilters(
             numberOfLines={1}
             className={cn(
               "text-xs font-t3-medium",
-              shelfPrefs.settledShelfExpanded ? "text-screen" : "text-foreground-muted",
+              shelfPrefs.settledShelfExpanded ? "text-primary-text" : "text-foreground-muted",
             )}
           >
             {gt`Include settled`}
@@ -175,14 +175,14 @@ export function AndroidHomeListFilters(
           <View
             className={cn(
               "h-8 flex-row items-center rounded-lg border px-2.5",
-              searchMessagesActive ? "border-foreground bg-foreground" : "border-border bg-subtle",
+              searchMessagesActive ? "border-primary bg-primary/15" : "border-border bg-subtle",
             )}
           >
             <Text
               numberOfLines={1}
               className={cn(
                 "text-xs font-t3-medium",
-                searchMessagesActive ? "text-screen" : "text-foreground-muted",
+                searchMessagesActive ? "text-primary-text" : "text-foreground-muted",
               )}
             >
               {gt`Search messages`}

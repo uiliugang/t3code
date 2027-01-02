@@ -279,9 +279,11 @@ function PanelShortcutsMenu({
 export const PanelShortcutsFloatingDock = memo(function PanelShortcutsFloatingDock({
   shortcuts,
   inlineDetailsPanelOpen = false,
+  detailsPopoverOpen = false,
 }: {
   readonly shortcuts: readonly PanelShortcutAction[];
   readonly inlineDetailsPanelOpen?: boolean | undefined;
+  readonly detailsPopoverOpen?: boolean | undefined;
 }) {
   const gt = useGT();
   const canvas = useChatCanvas();
@@ -472,12 +474,13 @@ export const PanelShortcutsFloatingDock = memo(function PanelShortcutsFloatingDo
   };
   const engaged = shortcuts.some((action) => action.active) || shortcutsOpen;
   const revealed =
-    !autoHideDock ||
-    proximityRevealed ||
-    dockHovered ||
-    dockFocused ||
-    shortcutsOpen ||
-    touchRevealed;
+    !detailsPopoverOpen &&
+    (!autoHideDock ||
+      proximityRevealed ||
+      dockHovered ||
+      dockFocused ||
+      shortcutsOpen ||
+      touchRevealed);
   const dockStyle: CSSProperties | undefined =
     activeDetailsOffset !== null
       ? {
@@ -488,7 +491,7 @@ export const PanelShortcutsFloatingDock = memo(function PanelShortcutsFloatingDo
 
   return (
     <>
-      {autoHideDock && !revealed ? (
+      {autoHideDock && !revealed && !detailsPopoverOpen ? (
         <button
           type="button"
           data-panel-shortcuts-handle=""
@@ -801,7 +804,7 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
         </Toggle>
       }
       label={label}
-      side="bottom"
+      side="left"
     />
   );
 });

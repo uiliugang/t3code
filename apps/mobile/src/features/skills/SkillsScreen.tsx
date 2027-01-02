@@ -376,7 +376,7 @@ export function SkillsScreen(props: {
             },
         {
           accessibilityLabel: gt`Host management`,
-          icon: "slider.horizontal.3",
+          icon: "server.rack",
           onPress: () => handleOpenLegacyManage(),
         },
       ]}
