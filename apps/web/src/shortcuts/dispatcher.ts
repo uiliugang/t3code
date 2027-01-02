@@ -2,7 +2,7 @@ import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/cont
 
 import { resolveShortcutCommand, type ShortcutMatchContext } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
-import { eventDocument } from "../lib/ownerWindow";
+import { eventDocument, isElementOfAnyWindow } from "../lib/ownerWindow";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
@@ -51,12 +51,26 @@ const globalScopes: CommandScope[] = [];
 const captureScopes: CommandScope[] = [];
 const observerScopes: CommandScope[] = [];
 
+function readFocusedComposerEditor(target: EventTarget | null): Element | null {
+  let element = isElementOfAnyWindow(target) ? target : null;
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element?.closest('[data-testid="composer-editor"]') ?? null;
+}
+
 function readFocusContext(event: KeyboardEvent): Partial<ShortcutMatchContext> {
   const doc = eventDocument(event);
+  const composerEditor = readFocusedComposerEditor(event.target ?? doc.activeElement);
+  const composerEmptyAttr = composerEditor?.getAttribute("data-composer-empty") ?? null;
   return {
     terminalFocus: isTerminalFocused(doc),
     previewFocus: isPreviewFocused(doc),
     editableFocus: isEditableFocused(event.target),
+    composerFocus: composerEditor !== null,
+    composerEmpty:
+      composerEditor !== null &&
+      (composerEmptyAttr !== null
+        ? composerEmptyAttr === "true"
+        : (composerEditor.textContent?.trim().length ?? 0) === 0),
     modelPickerOpen: isModelPickerOpen(doc),
   };
 }

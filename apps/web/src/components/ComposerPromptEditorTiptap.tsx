@@ -1632,6 +1632,8 @@ function ComposerPromptEditorTiptapInner(
       className,
     ),
     "data-testid": "composer-editor",
+    "data-composer-empty":
+      isEmpty && value.trim().length === 0 && contextRecords.size === 0 ? "true" : "false",
     "data-composer-rich-text": richText ? "true" : "false",
     role: "textbox",
     "aria-multiline": "true",

@@ -440,6 +440,14 @@ const shortcutSearchAliases = new Map([
   ["⌥", "alt"],
   ["⇧", "shift"],
   ["escape", "esc"],
+  ["left", "arrowleft"],
+  ["←", "arrowleft"],
+  ["right", "arrowright"],
+  ["→", "arrowright"],
+  ["up", "arrowup"],
+  ["↑", "arrowup"],
+  ["down", "arrowdown"],
+  ["↓", "arrowdown"],
 ]);
 
 function shortcutSearchToken(part: string): string {

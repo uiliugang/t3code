@@ -1,6 +1,10 @@
 import { useMessageBookmarks } from "../chat/MessageBookmarks";
 import { useCodeProvenanceSetting, closeTrace } from "~/codeProvenance";
 import { useDevelopmentPresets } from "../../hooks/useDevelopmentPresets";
+import {
+  usePreviousThreadHighlightEnabled,
+  usePreviousThreadHighlightStyle,
+} from "../../hooks/usePreviousThreadHighlight";
 import { restoreDraftPresets } from "../chat/developmentPresetDraft";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -26,6 +30,7 @@ import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { RemoteBrowsingSettings } from "./RemoteBrowsingSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
@@ -109,6 +114,7 @@ export function LabsSettingsPanel() {
             />
           }
         />
+        <PreviousThreadHighlightRows />
         <RemoteBrowsingSettings />
         <SelectiveUndoRow />
         <BrowserTestsRow />
@@ -116,6 +122,54 @@ export function LabsSettingsPanel() {
         <PersonalPromptsRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function PreviousThreadHighlightRows() {
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
+  const [enabled, setEnabled] = usePreviousThreadHighlightEnabled();
+  const [style, setStyle] = usePreviousThreadHighlightStyle();
+  const highlightSetting = searchableSetting("previous-thread-highlight");
+  return (
+    <>
+      <SettingsRow
+        {...highlightSetting}
+        devicePreference
+        description={gt`Highlight the thread you just switched away from in the sidebar so you can jump back quickly.`}
+        control={
+          <Switch
+            checked={enabled}
+            aria-label={highlightSetting.title}
+            onCheckedChange={(checked) => setEnabled(Boolean(checked))}
+          />
+        }
+      />
+      {enabled ? (
+        <SettingsRow
+          devicePreference
+          title={gt`Previous thread highlight style`}
+          description={gt`Choose how the previous thread is marked in the sidebar.`}
+          control={
+            <ToggleGroup
+              aria-label={gt`Previous thread highlight style`}
+              value={[style]}
+              onValueChange={(next) => {
+                const value = next[0];
+                if (value === "glyph" || value === "trail") setStyle(value);
+              }}
+            >
+              <Toggle value="glyph">
+                {gt({ context: "previous thread highlight style" })`Return icon`}
+              </Toggle>
+              <Toggle value="trail">
+                {gt({ context: "previous thread highlight style" })`Trail anchor`}
+              </Toggle>
+            </ToggleGroup>
+          }
+        />
+      ) : null}
+    </>
   );
 }
 

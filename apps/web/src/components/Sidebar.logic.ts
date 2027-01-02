@@ -1499,3 +1499,36 @@ export function sortScopedProjectsForSidebar<
       left.id.localeCompare(right.id),
   );
 }
+
+export type PreviousTrailSegment = "start" | "middle" | "end";
+
+/**
+ * Maps row keys inside one contiguous expanded group to their vertical connector segment
+ * between the active row and the previous row. Cross-group or collapsed pairs return empty.
+ */
+export function resolvePreviousTrailSegments(
+  orderedRows: ReadonlyArray<{ readonly rowKey: string; readonly threadKey: string }>,
+  activeThreadKey: string | null,
+  previousThreadKey: string | null,
+): ReadonlyMap<string, PreviousTrailSegment> {
+  if (
+    activeThreadKey === null ||
+    previousThreadKey === null ||
+    activeThreadKey === previousThreadKey
+  ) {
+    return new Map();
+  }
+  const activeIndex = orderedRows.findIndex((row) => row.threadKey === activeThreadKey);
+  const previousIndex = orderedRows.findIndex((row) => row.threadKey === previousThreadKey);
+  if (activeIndex === -1 || previousIndex === -1 || activeIndex === previousIndex) {
+    return new Map();
+  }
+  const start = Math.min(activeIndex, previousIndex);
+  const end = Math.max(activeIndex, previousIndex);
+  const segments = new Map<string, PreviousTrailSegment>();
+  for (let index = start; index <= end; index += 1) {
+    const row = orderedRows[index]!;
+    segments.set(row.rowKey, index === start ? "start" : index === end ? "end" : "middle");
+  }
+  return segments;
+}

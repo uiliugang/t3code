@@ -736,6 +736,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("Presets")],
   },
   {
+    id: "previous-thread-highlight",
+    title: msg("Highlight previous thread"),
+    to: "/settings/labs",
+    searchTerms: [msg("previous thread last visited sidebar switch return icon trail anchor")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -2514,6 +2520,7 @@ const SETTINGS_SUBSECTIONS = {
       "terminal-command-notifications",
       "message-bookmarks",
       "development-presets",
+      "previous-thread-highlight",
       "remote-browsing",
       "selective-undo",
       "browser-tests",

@@ -297,7 +297,6 @@ describe("bracket shortcuts on Japanese (JIS) keyboards", () => {
   // With Shift held off macOS the same JIS keys report "{" and "}"; Brazilian ABNT2 uses these codes too.
   it.each([
     ["MacIntel", "[", "BracketRight", true, "thread.previous"],
-    ["MacIntel", "[", "BracketRight", false, "navigation.back"],
     ["Win32", "{", "BracketRight", true, "thread.previous"],
     ["Linux x86_64", "}", "Backslash", true, "thread.next"],
   ] as const)(
@@ -536,9 +535,9 @@ describe("resolveShortcutCommand", () => {
     );
   });
 
-  it("uses terminal cycling shortcuts without changing bracket history shortcuts", () => {
-    const back = event({ key: "[", code: "BracketLeft", metaKey: true });
-    const forward = event({ key: "]", code: "BracketRight", ctrlKey: true });
+  it("uses arrow history shortcuts with smart editable-focus guards and formats Mac arrows as glyphs", () => {
+    const back = event({ key: "ArrowLeft", code: "ArrowLeft", metaKey: true });
+    const forward = event({ key: "ArrowRight", code: "ArrowRight", ctrlKey: true });
     assert.strictEqual(
       resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, { platform: "MacIntel" }),
       "navigation.back",
@@ -546,6 +545,44 @@ describe("resolveShortcutCommand", () => {
     assert.strictEqual(
       resolveShortcutCommand(forward, DEFAULT_RESOLVED_KEYBINDINGS, { platform: "Linux" }),
       "navigation.forward",
+    );
+    // Editable inputs keep line/word cursor movement unless the focused composer is empty.
+    assert.isNull(
+      resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { editableFocus: true, composerFocus: false },
+      }),
+    );
+    assert.isNull(
+      resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { editableFocus: true, composerFocus: true, composerEmpty: false },
+      }),
+    );
+    assert.isNull(
+      resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { previewFocus: true },
+      }),
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(back, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { editableFocus: true, composerFocus: true, composerEmpty: true },
+      }),
+      "navigation.back",
+    );
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "navigation.back", "MacIntel"),
+      "⌘←",
+    );
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "navigation.forward", "MacIntel"),
+      "⌘→",
+    );
+    assert.strictEqual(
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "navigation.back", "Linux"),
+      "Ctrl+Left",
     );
     for (const platform of ["MacIntel", "Win32", "Linux"]) {
       const mac = platform === "MacIntel";

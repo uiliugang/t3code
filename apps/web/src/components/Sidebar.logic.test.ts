@@ -16,6 +16,7 @@ import {
 import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
+  resolvePreviousTrailSegments,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
@@ -956,5 +957,32 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
+  });
+});
+
+describe("resolvePreviousTrailSegments", () => {
+  const rows = [
+    { rowKey: "g1:a", threadKey: "env:a" },
+    { rowKey: "g1:b", threadKey: "env:b" },
+    { rowKey: "g1:c", threadKey: "env:c" },
+    { rowKey: "g1:d", threadKey: "env:d" },
+  ];
+
+  it("maps start, middle, and end segments regardless of active/previous order", () => {
+    expect(Array.from(resolvePreviousTrailSegments(rows, "env:d", "env:a").entries())).toEqual([
+      ["g1:a", "start"],
+      ["g1:b", "middle"],
+      ["g1:c", "middle"],
+      ["g1:d", "end"],
+    ]);
+    expect(Array.from(resolvePreviousTrailSegments(rows, "env:b", "env:c").entries())).toEqual([
+      ["g1:b", "start"],
+      ["g1:c", "end"],
+    ]);
+  });
+
+  it("returns empty when either thread is outside the group", () => {
+    expect(resolvePreviousTrailSegments(rows, "env:d", "env:other").size).toBe(0);
+    expect(resolvePreviousTrailSegments(rows, "env:d", null).size).toBe(0);
   });
 });
