@@ -202,9 +202,18 @@ export function workEntryDisplayLabel(
   if (title) return title;
   const compactDetail = entry.detail?.trim();
   const detailIsSearchOutput = isSearch && /[\r\n]/.test(compactDetail ?? "");
+  const detailCanShortenAsFilePath =
+    Boolean(workspaceRoot) &&
+    Boolean(compactDetail) &&
+    !/[\r\n]/.test(compactDetail!) &&
+    isHostPath(compactDetail!) &&
+    entry.itemType !== "command_execution" &&
+    (entry.itemType !== "approval_request" ||
+      (item?.type === "approval_request" &&
+        (item.requestKind === "file-read" || item.requestKind === "file-change")));
   if (compactDetail && !providerRetry && action !== "read" && !detailIsSearchOutput) {
-    return workspaceRoot && isHostPath(compactDetail)
-      ? formatWorkspaceRelativePath(compactDetail, workspaceRoot)
+    return detailCanShortenAsFilePath
+      ? formatWorkspaceRelativePath(compactDetail, workspaceRoot!)
       : compactDetail;
   }
   const [firstPath] = entry.changedFiles ?? [];

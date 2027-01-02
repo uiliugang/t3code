@@ -347,6 +347,19 @@ function formatFeedFilePath(path: string, workspaceRoot?: string | null): string
   return path;
 }
 
+function isShortenableDetailPath(entry: WorkLogPresentationEntry, value: string): boolean {
+  if (/[\r\n]/.test(value) || !isHostPath(value)) return false;
+  if (entry.itemType === "command_execution") return false;
+  if (entry.itemType === "approval_request") {
+    const requestKind =
+      entry.structuredPayload?.type === "approval_request"
+        ? entry.structuredPayload.requestKind
+        : undefined;
+    return requestKind === "file-read" || requestKind === "file-change";
+  }
+  return true;
+}
+
 export function workEntryRowLabel(
   entry: WorkLogPresentationEntry,
   expanded = false,
@@ -407,9 +420,10 @@ export function workEntryRowLabel(
     }
     if (!expanded) return resolve(msg("Read file"));
   }
+  const trimmedDetail = entry.detail?.trim();
   const normalizedDetail =
-    entry.detail && isHostPath(entry.detail.trim())
-      ? formatFeedFilePath(entry.detail.trim(), workspaceRoot)
+    trimmedDetail && isShortenableDetailPath(entry, trimmedDetail)
+      ? formatFeedFilePath(trimmedDetail, workspaceRoot)
       : entry.detail;
   const preview =
     entry.command ??
@@ -1026,8 +1040,7 @@ export function formatItemFullDetail(
     return lines.join("\n");
   }
   if (item.type === "approval_request") {
-    const prompt = item.prompt?.trim();
-    return prompt ? formatFeedFilePath(prompt, workspaceRoot) : item.requestKind;
+    return item.prompt?.trim() || item.requestKind;
   }
   return JSON.stringify(
     {
