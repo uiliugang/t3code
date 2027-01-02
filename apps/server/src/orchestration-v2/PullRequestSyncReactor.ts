@@ -1533,13 +1533,11 @@ export const make = Effect.gen(function* () {
       ),
     );
     if (pullRequests.subscribeObservedSummaries !== undefined) {
+      const observedSummaries = yield* pullRequests.subscribeObservedSummaries;
       yield* forkParked(
-        Effect.gen(function* () {
-          const observedSummaries = yield* pullRequests.subscribeObservedSummaries;
-          yield* Stream.runForEach(observedSummaries, (observed) =>
-            Effect.sync(() => recordObservedDetailSummary(observed)),
-          );
-        }).pipe(Effect.catchCause(logSkipped("pull request observed summary stream failed", {}))),
+        Stream.runForEach(observedSummaries, (observed) =>
+          Effect.sync(() => recordObservedDetailSummary(observed)),
+        ).pipe(Effect.catchCause(logSkipped("pull request observed summary stream failed", {}))),
       );
     }
     yield* forkParked(
