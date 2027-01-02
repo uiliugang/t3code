@@ -29,6 +29,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { makeServerConfig } from "../../../test/fakeEnvironment";
 import { act, fakeTimers, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import {
   buildDirectProviderQuotaState,
   useDraftAgentRoute,
@@ -1400,14 +1401,14 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
     // /mono/foo and /mono/bar. Switching A -> B changes C's matched project (Cfoo -> Cbar), which
     // must NOT wipe A's observed missing-skill cache or trigger A <-> B oscillation.
     const c = EnvironmentId.make("machine-c");
-    const repoIdentity = (subdir: string) => ({
+    const repoIdentity = (rootPath: string) => ({
       canonicalKey: "github.com/acme/mono",
       locator: {
         source: "git-remote" as const,
         remoteName: "origin",
         remoteUrl: "https://github.com/acme/mono.git",
       },
-      subdirectory: subdir,
+      rootPath,
     });
     const projAFoo: EnvironmentProject = {
       environmentId: a,
@@ -1415,7 +1416,7 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       title: "mono/foo",
       workspaceRoot: "/a/mono/foo",
       defaultModelSelection: null,
-      repositoryIdentity: repoIdentity("foo"),
+      repositoryIdentity: repoIdentity("/a/mono"),
       scripts: [],
       createdAt: "2026-12-09T00:00:00.000Z",
       updatedAt: "2026-12-09T00:00:00.000Z",
@@ -1426,7 +1427,7 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       title: "mono/bar",
       workspaceRoot: "/b/mono/bar",
       defaultModelSelection: null,
-      repositoryIdentity: repoIdentity("bar"),
+      repositoryIdentity: repoIdentity("/b/mono"),
       scripts: [],
       createdAt: "2026-12-09T00:00:00.000Z",
       updatedAt: "2026-12-09T00:00:00.000Z",
@@ -1437,7 +1438,7 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       title: "mono/foo",
       workspaceRoot: "/c/mono/foo",
       defaultModelSelection: null,
-      repositoryIdentity: repoIdentity("foo"),
+      repositoryIdentity: repoIdentity("/c/mono"),
       scripts: [],
       createdAt: "2026-12-09T00:00:00.000Z",
       updatedAt: "2026-12-09T00:00:00.000Z",
@@ -1448,7 +1449,7 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       title: "mono/bar",
       workspaceRoot: "/c/mono/bar",
       defaultModelSelection: null,
-      repositoryIdentity: repoIdentity("bar"),
+      repositoryIdentity: repoIdentity("/c/mono"),
       scripts: [],
       createdAt: "2026-12-09T00:00:00.000Z",
       updatedAt: "2026-12-09T00:00:00.000Z",
@@ -1482,10 +1483,21 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       agentId,
     });
 
+    const observedCMatches: ProjectId[] = [];
     function ThreeMachineRepoHarness(props: { readonly tick: number }) {
       const draftThread = useComposerDraftStore((s) => s.getDraftSession(draftId));
       const currentEnvId = draftThread?.environmentId ?? a;
       const activeProject = currentEnvId === b ? projBBar : projAFoo;
+      const logicalEnvs = useLogicalProjectEnvironments(
+        activeProject,
+        false,
+        true,
+        draftThread?.selectedProjectIds,
+      );
+      const matchedCProjectId = logicalEnvs.find((entry) => entry.environmentId === c)?.projectId;
+      if (matchedCProjectId && observedCMatches.at(-1) !== matchedCProjectId) {
+        observedCMatches.push(matchedCProjectId);
+      }
       const agentRoute = useDraftAgentRoute({
         environmentId: currentEnvId,
         draftId,
@@ -1495,29 +1507,6 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
         composerHasAttachments: false,
         crossMachineRoutingAllowed: true,
       });
-      const logicalEnvs = [
-        {
-          environmentId: a,
-          projectId: projAFoo.id,
-          label: a,
-          isPrimary: true,
-          machine: "desktop" as const,
-        },
-        {
-          environmentId: b,
-          projectId: projBBar.id,
-          label: b,
-          isPrimary: false,
-          machine: "desktop" as const,
-        },
-        {
-          environmentId: c,
-          projectId: currentEnvId === b ? projCBar.id : projCFoo.id,
-          label: c,
-          isPrimary: false,
-          machine: "desktop" as const,
-        },
-      ];
       useDraftEnvironmentRouting({
         ...input,
         activeProjectKey: `${currentEnvId}:${activeProject.workspaceRoot}`,
@@ -1540,6 +1529,7 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
           data-testid="three-machine-state"
           data-tick={props.tick}
           data-env={currentEnvId}
+          data-c-matched={matchedCProjectId ?? "none"}
           data-resolved={agentRoute.resolvedEnvironmentId ?? "none"}
           data-blocked={agentRoute.blockedText ? "yes" : "no"}
         />
@@ -1559,11 +1549,15 @@ it("stabilizes cross-machine agent failover without oscillating when skills are 
       await screen3.rerender(<ThreeMachineRepoHarness tick={21} />);
       expect(screen3.getByTestId("three-machine-state").element().getAttribute("data-env")).toBe(b);
       expect(
+        screen3.getByTestId("three-machine-state").element().getAttribute("data-c-matched"),
+      ).toBe(projCBar.id);
+      expect(
         screen3.getByTestId("three-machine-state").element().getAttribute("data-resolved"),
       ).toBe(b);
       expect(
         screen3.getByTestId("three-machine-state").element().getAttribute("data-blocked"),
       ).toBe("no");
+      expect(observedCMatches).toEqual([projCFoo.id, projCBar.id]);
       expect(observedEnvs3).toEqual([b]);
     }
     unsubscribe3();
