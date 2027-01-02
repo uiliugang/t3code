@@ -902,6 +902,18 @@ it("translates known verification diagnostic messages and leaves unknown message
     ),
   ).toMatch(/^translated:/);
   expect(
+    verificationDiagnosticLabel(
+      "Verification executor encountered an infrastructure error.",
+      (key) => `translated:${key}`,
+    ),
+  ).toMatch(/^translated:/);
+  expect(
+    verificationDiagnosticLabel(
+      "The provider rejected the request parameters.",
+      (key) => `translated:${key}`,
+    ),
+  ).toMatch(/^translated:/);
+  expect(
     verificationDiagnosticLabel("Custom historical pause message.", (key) => `translated:${key}`),
   ).toBe("Custom historical pause message.");
   for (const protoKey of ["constructor", "toString", "__proto__"]) {

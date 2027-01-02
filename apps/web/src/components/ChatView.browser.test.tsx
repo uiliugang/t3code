@@ -1879,6 +1879,10 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
 });
 
 it("opens the owning requirement in the verification thread's environment", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
   const style = document.createElement("style");
   style.textContent = appCss;
   document.head.append(style);
@@ -1886,6 +1890,10 @@ it("opens the owning requirement in the verification thread's environment", asyn
   const workItemId = WorkItemId.make("verification-task");
   const baseThread = threadWithHistory("verification-thread", 1);
   const failedRun = baseThread.runs[0]!;
+  const longFailureMessage = [
+    "Incomplete response returned, reason: max_output_tokens",
+    ...Array.from({ length: 36 }, (_, index) => `diagnostic detail line ${index + 1}`),
+  ].join("\n");
   const thread = {
     ...baseThread,
     runs: [{ ...failedRun, status: "failed" as const }],
@@ -1909,7 +1917,7 @@ it("opens the owning requirement in the verification thread's environment", asyn
         type: "error" as const,
         failure: {
           class: "unknown" as const,
-          message: "Incomplete response returned, reason: max_output_tokens",
+          message: longFailureMessage,
           code: null,
           retryable: false,
         },
@@ -1935,16 +1943,23 @@ it("opens the owning requirement in the verification thread's environment", asyn
     router: false,
   });
   const errorText = screen
-    .getByText("Incomplete response returned, reason: max_output_tokens")
+    .getByText(/Incomplete response returned, reason: max_output_tokens/)
     .first();
   await expect.element(errorText).toBeVisible();
   const openTaskButton = screen.getByRole("button", { name: "Open task" });
   await expect.element(openTaskButton).toBeVisible();
   const bannerLane = document.querySelector<HTMLElement>(".chat-banner-lane");
   expect(bannerLane).not.toBeNull();
-  expect(bannerLane!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    openTaskButton.element().getBoundingClientRect().top + 1,
-  );
+  const timelineScroll = document.querySelector<HTMLElement>(".messages-timeline-scroll");
+  expect(timelineScroll).not.toBeNull();
+  await vi.waitFor(() => {
+    timelineScroll!.scrollTop = 0;
+    const bannerBottom = bannerLane!.getBoundingClientRect().bottom;
+    expect(bannerBottom).toBeLessThanOrEqual(timelineScroll!.getBoundingClientRect().top + 1);
+    expect(bannerBottom).toBeLessThanOrEqual(
+      openTaskButton.element().getBoundingClientRect().top + 1,
+    );
+  });
   // Inline ThreadDetailsCard sits above the banner lane and must stay clickable across its top area.
   const inlinePanel = await vi.waitFor(() => {
     const el = document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
@@ -1956,10 +1971,19 @@ it("opens the owning requirement in the verification thread's environment", asyn
   expect(hitOnInlinePanel).not.toBeNull();
   expect(inlinePanel.contains(hitOnInlinePanel)).toBe(true);
 
+  // Expanding a long error keeps scrolling inside the banner lane while preserving timeline height.
+  await screen.getByRole("button", { name: "Show full error" }).click();
+  const bannerScroll = document.querySelector<HTMLElement>("[data-chat-banner-scroll]");
+  expect(bannerScroll).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(bannerScroll!.scrollHeight).toBeGreaterThan(bannerScroll!.clientHeight);
+    expect(timelineScroll!.getBoundingClientRect().height).toBeGreaterThan(150);
+  });
+  bannerScroll!.scrollTop = 60;
+  expect(bannerScroll!.scrollTop).toBeGreaterThan(0);
+
   // Narrow viewports must keep the banner above the timeline scroll viewport without overlap.
   await page.viewport(480, 720);
-  const timelineScroll = document.querySelector<HTMLElement>(".messages-timeline-scroll");
-  expect(timelineScroll).not.toBeNull();
   await vi.waitFor(() => {
     timelineScroll!.scrollTop = 0;
     const bannerBottom = bannerLane!.getBoundingClientRect().bottom;

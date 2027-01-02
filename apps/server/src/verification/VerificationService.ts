@@ -831,16 +831,18 @@ const make = Effect.gen(function* () {
                 ),
             }),
           );
+          const assembledDecisionMessage = clampMessage(assembled.decisionMessage);
           if (!assembled.manifest && assembled.reasonCode) {
             return yield* transition(
               run,
               {
                 status: "paused",
                 latestReasonCode: assembled.reasonCode,
-                pauseMessage: clampMessage(assembled.decisionMessage),
+                pauseMessage: assembledDecisionMessage,
               },
               {
                 ...assembled,
+                decisionMessage: assembledDecisionMessage,
                 phase: "decided",
                 decision: "pause",
                 passed: false,
@@ -851,7 +853,7 @@ const make = Effect.gen(function* () {
           return yield* transition(
             run,
             { status: assembled.reasonCode ? "finalizing" : "checking" },
-            { ...assembled, phase: "checking" },
+            { ...assembled, decisionMessage: assembledDecisionMessage, phase: "checking" },
           );
         }
         if (!run.executorRunId) {

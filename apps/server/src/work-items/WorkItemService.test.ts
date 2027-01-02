@@ -5611,7 +5611,8 @@ describe("verification execution", () => {
     | "cancel"
     | "spec_changed"
     | "budget"
-    | "blocked";
+    | "blocked"
+    | "provider_fail";
   type Mode = "single" | "combined" | "split" | "blind" | "revoked";
   type Scenario =
     | "target"
@@ -5780,12 +5781,13 @@ describe("verification execution", () => {
             messages.push(input.text);
             const id = RunId.make("owned-" + messages.length);
             const checkpointId = CheckpointId.make("end-" + id);
+            const failedProvider = race === "provider_fail" && other;
             const run = {
               ...projection(input.threadId).runs[0]!,
               id,
               userMessageId: input.messageId,
-              status: "completed" as const,
-              checkpointId,
+              status: failedProvider ? ("failed" as const) : ("completed" as const),
+              checkpointId: failedProvider ? null : checkpointId,
             };
             if (split) {
               if (current.thread.worktreePath === agent) {
@@ -5842,22 +5844,52 @@ describe("verification execution", () => {
             sessions.set(input.threadId, {
               ...current,
               runs: [...current.runs, run],
-              checkpoints: [
-                {
-                  id: checkpointId,
-                  threadId: input.threadId,
-                  scopeId: CheckpointScopeId.make("root"),
-                  runId: id,
-                  nodeId: NodeId.make("root"),
-                  parentCheckpointId: null,
-                  ordinalWithinScope: 1,
-                  appRunOrdinal: 1,
-                  ref: CheckpointRef.make("refs/test"),
-                  status: combined && !split ? "missing" : "ready",
-                  files: [],
-                  capturedAt: DateTime.makeUnsafe(now),
-                },
-              ],
+              turnItems: failedProvider
+                ? [
+                    ...current.turnItems,
+                    {
+                      id: TurnItemId.make("parallel-err-" + id),
+                      threadId: input.threadId,
+                      runId: id,
+                      nodeId: run.rootNodeId,
+                      providerThreadId: null,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: current.turnItems.length + 1,
+                      status: "failed" as const,
+                      title: null,
+                      startedAt: DateTime.makeUnsafe(now),
+                      completedAt: DateTime.makeUnsafe(now),
+                      updatedAt: DateTime.makeUnsafe(now),
+                      type: "error" as const,
+                      failure: {
+                        class: "unknown" as const,
+                        message: "Raw failure Bearer sk-secret1234567890123456",
+                        code: null,
+                        retryable: false,
+                      },
+                    },
+                  ]
+                : current.turnItems,
+              checkpoints: failedProvider
+                ? current.checkpoints
+                : [
+                    {
+                      id: checkpointId,
+                      threadId: input.threadId,
+                      scopeId: CheckpointScopeId.make("root"),
+                      runId: id,
+                      nodeId: NodeId.make("root"),
+                      parentCheckpointId: null,
+                      ordinalWithinScope: 1,
+                      appRunOrdinal: 1,
+                      ref: CheckpointRef.make("refs/test"),
+                      status: combined && !split ? "missing" : "ready",
+                      files: [],
+                      capturedAt: DateTime.makeUnsafe(now),
+                    },
+                  ],
             });
             if (race === "first_pass" && !other) yield* Deferred.await(running);
             return {
@@ -6738,6 +6770,23 @@ describe("verification execution", () => {
             assert.isNull((yield* service.get(item.id)).submission);
             return;
           }
+          if (race === "provider_fail") {
+            assert.equal(result.status, "passed");
+            assert.deepEqual(
+              result.tracks?.map((t) => t.status),
+              ["passed", "failed"],
+            );
+            const passedAttempt = attempts.find((a) => a.id === result.tracks![0]!.latestAttemptId);
+            const failedAttempt = attempts.find((a) => a.id === result.tracks![1]!.latestAttemptId);
+            assert.isNull(passedAttempt?.decisionMessage);
+            assert.equal(
+              failedAttempt?.decisionMessage,
+              "Verification executor encountered an infrastructure error.",
+            );
+            assert.notInclude(failedAttempt?.decisionMessage ?? "", "sk-secret1234567890123456");
+            assert.notInclude(failedAttempt?.decisionMessage ?? "", "Open the execution chat");
+            return;
+          }
           assert.equal(result.status, "passed");
           assert.deepEqual(
             result.tracks?.map((t) => t.status),
@@ -7129,6 +7178,7 @@ describe("verification execution", () => {
     "budget",
     "cancel",
     "spec_changed",
+    "provider_fail",
   ] as const)("parallel verification %s", (race) =>
     runVerificationFixture("single", undefined, race)(),
   );

@@ -71,6 +71,8 @@ export const VERIFICATION_FAILURE_SUMMARIES = {
     "The provider rejected the request parameters. Open the execution chat for details.",
   infrastructureFallback:
     "Verification executor encountered an infrastructure error. Open the execution chat for details.",
+  parallelValidationError: "The provider rejected the request parameters.",
+  parallelInfrastructureFallback: "Verification executor encountered an infrastructure error.",
 } as const;
 const THREAD_LAUNCH_STAGE_MESSAGES: Partial<Record<string, string>> = {
   "resolve-project": "Verification project could not be resolved.",
@@ -97,6 +99,21 @@ export function sanitizeVerificationDiagnostic(
   const sanitized = sanitizeFailureText(collapsed, maxLength);
   return sanitized || null;
 }
+export function sanitizeParallelTrackDiagnostic(
+  message: string | null | undefined,
+  maxLength = MAX_SAFE_FAILURE_MESSAGE_LENGTH,
+): string | null {
+  const sanitized = sanitizeVerificationDiagnostic(message, maxLength);
+  if (!sanitized) return null;
+  // Failed parallel tracks are retired and deleted, so omit the "open execution chat" CTA.
+  if (sanitized === VERIFICATION_FAILURE_SUMMARIES.validationError) {
+    return VERIFICATION_FAILURE_SUMMARIES.parallelValidationError;
+  }
+  if (sanitized === VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback) {
+    return VERIFICATION_FAILURE_SUMMARIES.parallelInfrastructureFallback;
+  }
+  return sanitized;
+}
 export function summarizeExecutorProviderFailure(
   providerFailure: OrchestrationV2ProviderFailure | null,
 ): string {
@@ -106,17 +123,6 @@ export function summarizeExecutorProviderFailure(
   if (providerFailure.class === "validation_error") {
     return VERIFICATION_FAILURE_SUMMARIES.validationError;
   }
-  if (
-    /^max_output_tokens$/i.test(code.trim()) ||
-    /(?:reason|incomplete|limit|reached|truncated)[^.\n]*\bmax_output_tokens\b|\bmax_output_tokens\b[^.\n]*(?:limit|reached|exceeded|truncated)/i.test(
-      message,
-    )
-  ) {
-    return VERIFICATION_FAILURE_SUMMARIES.maxOutputTokens;
-  }
-  if (/connection[_-]?mismatch/i.test(code) || /different\s+codex\s+connection/i.test(message)) {
-    return VERIFICATION_FAILURE_SUMMARIES.connectionMismatch;
-  }
   if (providerFailure.class === "usage_limit") return VERIFICATION_FAILURE_SUMMARIES.usageLimit;
   if (providerFailure.class === "transport_error") {
     return VERIFICATION_FAILURE_SUMMARIES.transportError;
@@ -124,7 +130,21 @@ export function summarizeExecutorProviderFailure(
   if (providerFailure.class === "permission_error") {
     return VERIFICATION_FAILURE_SUMMARIES.permissionError;
   }
-  if (/provider\s+instance\s+is\s+disabled/i.test(message)) {
+  if (/^max_output_tokens$/i.test(code.trim())) {
+    return VERIFICATION_FAILURE_SUMMARIES.maxOutputTokens;
+  }
+  if (/connection[_-]?mismatch/i.test(code) || /different\s+codex\s+connection/i.test(message)) {
+    return VERIFICATION_FAILURE_SUMMARIES.connectionMismatch;
+  }
+  if (
+    /\bmax_output_tokens\b/i.test(message) &&
+    /\b(?:incomplete\s+response|reason\s*[:=]\s*max_output_tokens|truncated\s+(?:at|by|due\s+to)\s+max_output_tokens|reached\s+(?:the\s+)?max_output_tokens(?:\s+limit)?)\b/i.test(
+      message,
+    )
+  ) {
+    return VERIFICATION_FAILURE_SUMMARIES.maxOutputTokens;
+  }
+  if (/provider\s+instance(?:\s+["']?[\w.-]+["']?)?\s+is\s+disabled/i.test(message)) {
     return VERIFICATION_FAILURE_SUMMARIES.providerDisabled;
   }
   return VERIFICATION_FAILURE_SUMMARIES.infrastructureFallback;

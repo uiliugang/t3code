@@ -314,7 +314,7 @@ export const make = Effect.fn("VerificationParallelTracks.make")(function* (
                   ? (error.reasonCode ?? "infrastructure_error")
                   : "check_timed_out",
                 decisionMessage: isVerificationError(error)
-                  ? Executor.sanitizeVerificationDiagnostic(error.message)
+                  ? Executor.sanitizeParallelTrackDiagnostic(error.message)
                   : null,
               };
             } else completed = result.success;

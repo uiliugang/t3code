@@ -733,10 +733,18 @@ const verificationDiagnosticMessages = new Map<string, string>([
     msg("The provider rejected the request parameters. Open the execution chat for details."),
   ],
   [
+    "The provider rejected the request parameters.",
+    msg("The provider rejected the request parameters."),
+  ],
+  [
     "Verification executor encountered an infrastructure error. Open the execution chat for details.",
     msg(
       "Verification executor encountered an infrastructure error. Open the execution chat for details.",
     ),
+  ],
+  [
+    "Verification executor encountered an infrastructure error.",
+    msg("Verification executor encountered an infrastructure error."),
   ],
   [
     "Verification project could not be resolved.",
