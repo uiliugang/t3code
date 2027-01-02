@@ -3402,6 +3402,85 @@ it.effect(
     ),
 );
 
+it.effect(
+  "lists standard worktrees without spawning git and falls back when metadata is unusual",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.realPath(yield* makeTmpDir());
+        const linked = path.join(yield* fs.realPath(yield* makeTmpDir()), "linked-fast");
+        const pruned = path.join(yield* fs.realPath(yield* makeTmpDir()), "pruned-fast");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let observedArgs: Array<ReadonlyArray<string>> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (ChildProcess.isStandardCommand(command)) {
+            observedArgs.push(command.args.map(String));
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* git(cwd, ["worktree", "add", "--detach", linked]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* git(cwd, ["worktree", "add", "--detach", pruned]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* fs.remove(pruned, { recursive: true });
+
+        const hasPosixUid = (yield* HostProcess.UserId) !== undefined;
+        observedArgs = [];
+        assert.deepEqual(yield* driver.listWorktreePaths(cwd), [cwd, linked]);
+        if (hasPosixUid) {
+          assert.deepEqual(observedArgs, []);
+        } else {
+          assert.isTrue(observedArgs.some((args) => args.includes("worktree")));
+        }
+
+        observedArgs = [];
+        assert.deepEqual(
+          yield* driver.listWorktreePaths(cwd, { matchPath: (physical) => physical === linked }),
+          [linked],
+        );
+        if (hasPosixUid) {
+          assert.deepEqual(observedArgs, []);
+        } else {
+          assert.isTrue(observedArgs.some((args) => args.includes("worktree")));
+        }
+
+        observedArgs = [];
+        assert.deepEqual(
+          yield* driver
+            .listWorktreePaths(cwd, { matchPath: (physical) => physical === linked })
+            .pipe(Effect.provideService(HostProcess.UserId, undefined)),
+          [linked],
+        );
+        assert.isTrue(observedArgs.some((args) => args.includes("worktree")));
+
+        const stray = path.join(cwd, ".git", "worktrees", "stray");
+        yield* fs.writeFileString(stray, "not a directory\n");
+        observedArgs = [];
+        assert.deepEqual(yield* driver.listWorktreePaths(cwd), [cwd, linked]);
+        assert.isTrue(
+          observedArgs.some((args) => args.includes("worktree") && args.includes("list")),
+        );
+        yield* fs.remove(stray);
+      }),
+    ).pipe(
+      Effect.provide(
+        layerServerConfig.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
 it.effect("lists worktrees when git worktree list output exceeds 1 MB", () =>
   Effect.scoped(
     Effect.gen(function* () {
