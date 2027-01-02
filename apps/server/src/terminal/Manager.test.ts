@@ -1,4 +1,4 @@
-import { CommandBlocks } from "./CommandBlocks.ts";
+import { bashCommandHooks, CommandBlocks } from "./CommandBlocks.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -9,6 +9,7 @@ import {
   EventId,
   TERMINAL_BRACKETED_PASTE_START,
   TERMINAL_BRACKETED_PASTE_END,
+  type TerminalCommandMark,
   type TerminalWriteInput,
   ProjectId,
   ThreadId,
@@ -2455,6 +2456,66 @@ it.layer(
     expect(tracker.rerun(3, 4)).toBeUndefined();
   });
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "recovers rerun after interactive input and tracks duplicate compound commands in Bash",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        if (!(yield* fs.exists("/bin/bash"))) return;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bash-" });
+        const rc = home + "/bashrc";
+        yield* fs.writeFileString(
+          rc,
+          "unset HISTFILE\nHISTCONTROL=ignoredups\n" + bashCommandHooks,
+        );
+        const adapter = yield* PtyAdapter.PtyAdapter.pipe(Effect.provide(NodePtyAdapter.layer));
+        const tracker = new CommandBlocks("session", () => 0);
+        const marks = yield* Queue.unbounded<TerminalCommandMark>();
+        const shell = yield* adapter.spawn({
+          shell: "/bin/bash",
+          args: ["--noprofile", "--rcfile", rc, "-i"],
+          cwd: home,
+          cols: 100,
+          rows: 24,
+          env: { HOME: home, PATH: "/usr/bin:/bin", T3_COMMAND_TOKEN: tracker.token },
+        });
+        const stop = shell.onData((chunk) =>
+          tracker.split(chunk, (output, frame) => {
+            const mark = tracker.append(output.length, frame);
+            if (mark) Queue.offerUnsafe(marks, mark);
+          }),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            stop();
+            shell.kill();
+          }),
+        );
+        const submit = (line: string) => {
+          tracker.input(line + "\r");
+          shell.write(line + "\r");
+        };
+        expect((yield* Queue.take(marks)).command).toBeNull();
+        submit("read x");
+        expect((yield* Queue.take(marks)).command).toBe("read x");
+        submit("hello");
+        expect((yield* Queue.take(marks)).exitCode).toBe(0);
+        submit("false");
+        const failure = yield* Queue.take(marks);
+        expect(failure.command).toBe("false");
+        expect((yield* Queue.take(marks)).exitCode).toBe(1);
+        submit("true");
+        expect((yield* Queue.take(marks)).command).toBe("true");
+        const prompt = yield* Queue.take(marks);
+        expect(tracker.rerun(failure.id, prompt.id)?.original.command).toBe("false");
+        for (let i = 0; i < 2; i++) {
+          submit("printf ONE && false");
+          expect((yield* Queue.take(marks)).command).toBe("printf ONE && false");
+          expect((yield* Queue.take(marks)).exitCode).toBe(1);
+        }
+      }),
+  );
+
   it("keeps queued input separate from the command that just finished", () => {
     const tracker = new CommandBlocks("session", () => 0);
     tracker.input("sleep 1\rprintf next\r");
@@ -2478,6 +2539,17 @@ it.layer(
     tracker.append(0, "C;/tmp\x1fprintf one |\ncat");
     tracker.append(0, "P;/tmp\x1f0");
     expect(tracker.rerun(1, 9)).toBeDefined();
+    tracker.input("read x\r");
+    tracker.append(0, "C;/tmp\x1fread x");
+    tracker.input("hello\rfalse\rfalse\r");
+    tracker.append(0, "P;/tmp\x1f0");
+    expect(tracker.rerun(1, 11)).toBeUndefined();
+    tracker.append(0, "C;/tmp\x1ffalse");
+    tracker.append(0, "P;/tmp\x1f1");
+    expect(tracker.rerun(1, 13)).toBeUndefined();
+    tracker.append(0, "C;/tmp\x1ffalse");
+    tracker.append(0, "P;/tmp\x1f1");
+    expect(tracker.rerun(1, 15)).toBeDefined();
   });
 
   it.effect("rejects rerun after reconnect without touching typeahead in the PTY", () =>

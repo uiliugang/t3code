@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
-import { AsyncResult } from "effect/reactivity";
+import { aesDecryptAsync, AESEncryptionKey, AESSealedData } from "expo-crypto";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
 import {
   capturePreset,
+  importPresetFromDesktop,
   presetFields,
   presetIssues,
   presetNameIssue,
@@ -24,10 +26,14 @@ import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSk
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -41,10 +47,19 @@ import {
   mobilePreferencesAtom,
   saveMobilePreferences,
 } from "../../state/preferences";
-import { useEnvironmentScope, useEnvironmentSessionId } from "../../state/session";
+import {
+  environmentSession,
+  sessionHasScope,
+  useEnvironmentScope,
+  useEnvironmentSessionId,
+} from "../../state/session";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
+import {
+  environmentConnectedAtom,
+  useRemoteEnvironmentRuntime,
+} from "../../state/use-remote-environment-registry";
 import {
   applyMobilePresetDraft,
   composerDraftsAtom,
@@ -52,9 +67,90 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useNewTaskFlow } from "./new-task-flow-provider";
-import { resolvePresetProject } from "./new-task-project-selection";
+import {
+  automaticPresetProject,
+  presetEditorEnvironments,
+  resolvePresetProject,
+} from "./new-task-project-selection";
 import { useComposerEffectiveSkills } from "./useComposerEffectiveSkills";
 import { checkMobileWorkspace } from "./mobilePresetSend";
+
+function presetTargetAtom(
+  projects: readonly EnvironmentProject[],
+  selected: EnvironmentProject | null,
+  environments: readonly { environmentId: EnvironmentId }[],
+  preset: DevelopmentPreset | undefined,
+) {
+  return Atom.make((get) => {
+    if (!preset || preset.environmentId !== null) {
+      return resolvePresetProject(
+        projects,
+        selected,
+        preset?.environmentId ?? selected?.environmentId ?? null,
+      );
+    }
+    return automaticPresetProject(
+      projects,
+      selected,
+      preset,
+      environments,
+      (id) => {
+        if (!get(environmentConnectedAtom(id))) return null;
+        const session = get(environmentSession.sessionStateAtom(id));
+        if (
+          !AsyncResult.isSuccess(session) ||
+          !session.value.sessionId ||
+          !sessionHasScope(session, AuthOrchestrationReadScope)
+        )
+          return null;
+        const config = get(serverEnvironment.configValueAtom(id));
+        return (
+          config && {
+            config,
+            canOperate: sessionHasScope(session, AuthOrchestrationOperateScope),
+            canWrite: sessionHasScope(session, AuthSourceControlWriteScope),
+            alwaysOn: config.environment.alwaysOn,
+          }
+        );
+      },
+      (environmentId) => {
+        const load = get(serverEnvironment.liveHostResources({ environmentId, input: {} }));
+        return {
+          pending: load._tag === "Initial",
+          resources: load._tag === "Success" ? load.value : null,
+          receivedAt: load._tag === "Success" ? load.timestamp : 0,
+        };
+      },
+      Date.now(),
+    );
+  });
+}
+
+function usePresetTarget(
+  projects: readonly EnvironmentProject[],
+  selected: EnvironmentProject | null,
+  environments: readonly { environmentId: EnvironmentId }[],
+  preset: DevelopmentPreset | undefined,
+  currentId: EnvironmentId | null,
+) {
+  const targetAtom = useMemo(
+    () => presetTargetAtom(projects, selected, environments, preset),
+    [projects, selected, environments, preset],
+  );
+  const target = useAtomValue(targetAtom);
+  const { targetId, optionsId } = presetEditorEnvironments(
+    preset?.environmentId ?? null,
+    target,
+    currentId,
+  );
+  const editorConfig = useEnvironmentServerConfig(optionsId);
+  return {
+    target,
+    targetId,
+    config: targetId ? editorConfig : null,
+    editorProviders: editorConfig?.providers ?? [],
+  };
+}
 
 function Choice(props: {
   label: string;
@@ -113,7 +209,7 @@ function PresetButton({ disabled }: { disabled: boolean }) {
         <Sheet fullHeight title={gt`Development presets`} onClose={() => setOpen(false)}>
           {sessionId && flow.draftKey && !disabled ? (
             <Picker
-              key={flow.draftKey + owner}
+              key={JSON.stringify([flow.draftKey, owner, flow.selectedProject?.id])}
               owner={owner}
               draftKey={flow.draftKey}
               close={() => setOpen(false)}
@@ -124,6 +220,78 @@ function PresetButton({ disabled }: { disabled: boolean }) {
         </Sheet>
       ) : null}
     </>
+  );
+}
+
+function ImportPreset({
+  project,
+  cancel,
+  review,
+}: {
+  project: EnvironmentProject;
+  cancel: () => void;
+  review: (item: DevelopmentPreset) => void;
+}) {
+  const gt = useGT();
+  const [data, setData] = useState("");
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    setFailed(false);
+    const item = await importPresetFromDesktop(
+      data,
+      key,
+      project.environmentId,
+      presetProjectKey(project.environmentId, project.id),
+      uuidv4(),
+      async (combined, secret) =>
+        aesDecryptAsync(
+          AESSealedData.fromCombined(combined),
+          await AESEncryptionKey.import(secret),
+        ),
+    );
+    setBusy(false);
+    if (item) review(item);
+    else setFailed(true);
+  };
+  return (
+    <SheetScrollView contentContainerClassName="gap-4 p-4" keyboardShouldPersistTaps="handled">
+      <Choice label={gt`Back`} onPress={cancel} disabled={busy} />
+      <Text>{gt`On your desktop, choose Transfer to phone for a preset on this server. Review it before saving a new copy on this device.`}</Text>
+      <TextInput
+        className="min-h-24 max-h-40 rounded-lg bg-foreground/5 p-3"
+        accessibilityLabel={gt`Encrypted preset`}
+        placeholder={gt`Encrypted preset`}
+        autoCapitalize="none"
+        autoCorrect={false}
+        multiline
+        editable={!busy}
+        value={data}
+        onChangeText={setData}
+      />
+      <TextInput
+        className="min-h-[48px] rounded-lg bg-foreground/5 p-3"
+        accessibilityLabel={gt`Transfer key`}
+        placeholder={gt`Transfer key`}
+        secureTextEntry
+        autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect={false}
+        editable={!busy}
+        value={key}
+        onChangeText={setKey}
+      />
+      {failed ? (
+        <Text className="text-red-500">{gt`Could not import this preset. Check the encrypted text, key, server and project.`}</Text>
+      ) : null}
+      <Choice
+        label={gt`Review preset settings`}
+        onPress={() => void submit()}
+        disabled={!data || !key || busy}
+      />
+    </SheetScrollView>
   );
 }
 
@@ -147,6 +315,7 @@ function Picker({
     ? (preferences.value.developmentPresets?.[owner] ?? [])
     : [];
   const [editor, setEditor] = useState<{ preset: DevelopmentPreset; apply: boolean } | null>(null);
+  const [importing, setImporting] = useState(false);
   const [expanded, setExpanded] = useState("");
   const [search, setSearch] = useState("");
   const [confirmed, setConfirmed] = useState("");
@@ -165,14 +334,17 @@ function Picker({
     environmentId: env.environmentId,
     label: env.environmentLabel,
   }));
-  const targetId = preset?.environmentId ?? flow.selectedEnvironmentId;
-  const target = resolvePresetProject(flow.routeDraftProjects, project, targetId);
+  const { target, targetId, config, editorProviders } = usePresetTarget(
+    flow.routeDraftProjects,
+    project,
+    flow.environments,
+    preset,
+    flow.selectedEnvironmentId,
+  );
   const roots = target?.workspaceConfig?.roots;
   const targetSession = useEnvironmentSessionId(targetId);
-  const config = useEnvironmentServerConfig(targetId);
   const runtime = useRemoteEnvironmentRuntime(targetId);
-  const providers = config?.providers ?? [];
-  const provider = providers.find(
+  const provider = config?.providers.find(
     (p) => p.instanceId === (preset?.instanceId ?? flow.selectedModel?.instanceId),
   );
   const model = provider?.models.find(
@@ -209,6 +381,7 @@ function Picker({
     : [];
   if (
     editor?.apply &&
+    targetId &&
     targetId !== project?.environmentId &&
     (draft.attachments.length || draft.context?.records.length || flow.hasSecuredKeys)
   ) {
@@ -225,7 +398,7 @@ function Picker({
     issues.push(
       gt`No matching repository folder was found. Choose another project or environment.`,
     );
-  if (editor?.apply && !targetSession)
+  if (editor?.apply && targetId && !targetSession)
     issues.push(gt`Connect to verify your identity before opening personal presets.`);
   if (editor?.apply && flow.pullRequestReference)
     issues.push(gt`Choose a single project without a pending checkout before applying a preset.`);
@@ -242,6 +415,7 @@ function Picker({
   const currentProject = presetProjectKey(project.environmentId, project.id);
   const choose = (value: typeof editor) => {
     active.current = null;
+    setImporting(false);
     setEditor(value);
     setErrors([]);
     setBusy(false);
@@ -261,6 +435,15 @@ function Picker({
     });
     if (result._tag === "Success") choose(null);
   };
+  if (importing) {
+    return (
+      <ImportPreset
+        project={project}
+        cancel={() => choose(null)}
+        review={(item) => choose({ preset: item, apply: false })}
+      />
+    );
+  }
   if (!editor || !preset) {
     const selection = flow.selectedModel;
     const current = () => {
@@ -319,6 +502,7 @@ function Picker({
             })
           }
         />
+        <Choice label={gt`Import from desktop`} onPress={() => setImporting(true)} />
       </SheetScrollView>
     );
   }
@@ -482,7 +666,7 @@ function Picker({
           />
         </>
       )}
-      {presetFields(preset, environments, providers, m).map((field) => (
+      {presetFields(preset, environments, editorProviders, m).map((field) => (
         <View key={field.label} className="gap-2">
           <Text className="text-sm text-foreground-muted">{field.label}</Text>
           <Choice
@@ -577,8 +761,10 @@ function Picker({
         </Text>
       ) : null}
       <Text>
-        {environments.find((env) => env.environmentId === targetId)?.label ?? targetId} ·{" "}
-        {preset.instanceId}
+        {environments.find((env) => env.environmentId === targetId)?.label ??
+          targetId ??
+          gt`Automatic`}{" "}
+        · {preset.instanceId}
       </Text>
       <Text>
         {flow.runtimeMode} → {preset.runtimeMode}
@@ -701,12 +887,15 @@ function ThreadPresetForm({
       startFromOrigin: false,
     }),
   );
-  const targetId = preset.environmentId ?? environmentId;
-  const target = resolvePresetProject(useProjects(), project, targetId);
+  const { target, targetId, config, editorProviders } = usePresetTarget(
+    useProjects(),
+    project,
+    environmentList,
+    preset,
+    environmentId,
+  );
   const roots = target?.workspaceConfig?.roots;
-  const serverConfig = useEnvironmentServerConfig(targetId);
-  const providers = serverConfig?.providers ?? [];
-  const provider = providers.find((p) => p.instanceId === preset.instanceId);
+  const provider = config?.providers.find((p) => p.instanceId === preset.instanceId);
   const sameEnvironment = targetId === environmentId;
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState("");
@@ -721,7 +910,7 @@ function ThreadPresetForm({
     cwd: (sameEnvironment ? thread.worktreePath : null) ?? target?.workspaceRoot,
     activeProjectId: target?.id ?? null,
     activeThreadShell: sameEnvironment ? thread : null,
-    serverSettings: serverConfig?.settings,
+    serverSettings: config?.settings,
   });
   const environments = environmentList.map((env) => ({
     environmentId: env.environmentId,
@@ -793,7 +982,7 @@ function ThreadPresetForm({
           onPress={() => update({ project: preset.project ? null : currentProjectKey })}
         />
       ) : null}
-      {presetFields(preset, environments, providers, m).map((field) => (
+      {presetFields(preset, environments, editorProviders, m).map((field) => (
         <View key={field.label} className="gap-2">
           <Text className="text-sm text-foreground-muted">{field.label}</Text>
           <Choice

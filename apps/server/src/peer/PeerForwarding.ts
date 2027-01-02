@@ -225,6 +225,7 @@ const make = Effect.gen(function* () {
     return yield* peers.call({
       environmentId,
       tool: toolName,
+      budgetAdmission: scope.budgetAdmission,
       questionCursor,
       arguments: args,
       limits,

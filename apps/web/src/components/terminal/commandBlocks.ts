@@ -69,11 +69,19 @@ export function terminalBlocks(session: TerminalSessionState, since: number) {
 
 export type CommandBlock = ReturnType<typeof terminalBlocks>[number];
 
+function redactLines(value: string) {
+  return value.split("\n").fill("[REDACTED]").join("\n");
+}
+
+function redactArgument(match: string, prefix: string) {
+  return prefix + redactLines(match.slice(prefix.length));
+}
+
 function redactTerminalText(text: string) {
   return text
     .replace(
       /-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/g,
-      "[REDACTED]",
+      redactLines,
     )
     .replace(
       /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)[^\n]+/gi,
@@ -82,11 +90,11 @@ function redactTerminalText(text: string) {
     .replace(/(\b(?:bearer|basic)\s+)[^\s;]+/gi, "$1[REDACTED]")
     .replace(
       /((?:^|\s)(?:--(?:proxy-)?user(?:=|[ \t]+)|-[uU][ \t]*))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/g,
-      "$1[REDACTED]",
+      redactArgument,
     )
     .replace(
       /((?:^|[^\w])(?:--?)?[\w.-]{0,80}(?:token|password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|credential|auth|pwd)["']?(?:[ \t]*[:=][ \t]*|[ \t]+))(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|]+)/gi,
-      "$1[REDACTED]",
+      redactArgument,
     )
     .replace(/(:\/\/)[^/\s@]+@/g, "$1[REDACTED]@")
     .replace(
@@ -101,7 +109,7 @@ export function commandExcerptSource(block: CommandBlock) {
   const output = block.output.replace(/\n$/, "");
   // A truncated key can start before the retained window. Hide the entire leading fragment.
   const untrustedPrefix = block.partial
-    ? output.replace(/^[\s\S]*?-----END [\w ]*PRIVATE KEY-----/, "[REDACTED]")
+    ? output.replace(/^[\s\S]*?-----END [\w ]*PRIVATE KEY-----/, redactLines)
     : output;
   const text = redactTerminalText(untrustedPrefix);
   const lines = text.length === 0 ? [] : text.split("\n");

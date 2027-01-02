@@ -61,27 +61,41 @@ function parseBlame(output: string, input: CodeProvenanceInput) {
   return count === input.lines.length ? { segments, lines: recoveredLines } : null;
 }
 
-function matchingHunks(
-  patch: string,
-  input: CodeProvenanceInput,
-  selectedLines: ReadonlyArray<string>,
-) {
-  const lines: number[] = [];
-  const hunks: string[] = [];
+function matchingAdditions(patch: string, startLine: number, selectedLines: ReadonlyArray<string>) {
+  const matches: { line: number; original: number; text: string; hunk: string }[] = [];
   for (const hunk of patch.split(/^@@ /m).slice(1)) {
     const start = /^-\d+(?:,\d+)? \+(\d+)/.exec(hunk);
     if (!start) continue;
-    let number = Number(start[1]);
-    const before = lines.length;
+    let original = Number(start[1]);
     for (const row of hunk.split("\n").slice(1)) {
+      if (row.startsWith(" ")) original++;
       if (!row.startsWith("+")) continue;
       const text = row.slice(1).replace(/\r$/, "");
-      if (text.trim() && text === selectedLines[number - input.startLine]) lines.push(number);
-      number++;
+      if (text.trim()) {
+        for (const line of [original, original - 1, original + 1]) {
+          if (text !== selectedLines[line - startLine]) continue;
+          if (line !== original && !/[\p{L}\p{N}]/u.test(text)) continue;
+          matches.push({ line, original, text, hunk });
+          break;
+        }
+      }
+      original++;
     }
-    if (before !== lines.length) hunks.push("@@ " + hunk);
   }
-  return { lines, patch: hunks.join("").slice(0, 4096) };
+  return matches;
+}
+
+// A shifted addition is a candidate only if its text occurs once in each complete file.
+function uniqueLines(contents: string, selected: ReadonlySet<string>) {
+  const seen = new Set<string>();
+  const unique = new Set<string>();
+  for (const line of contents.split(/\r?\n/)) {
+    if (!selected.has(line)) continue;
+    if (seen.has(line)) unique.delete(line);
+    else unique.add(line);
+    seen.add(line);
+  }
+  return unique;
 }
 
 type RecordPair = Pick<ProvenanceTurn, "threadId" | "runId" | "ordinal" | "title"> & {
@@ -124,7 +138,11 @@ export const makeCodeProvenance = Effect.gen(function* () {
           env: { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
           ...(stdin === undefined ? {} : { stdin }),
         })
-        .pipe(Effect.map((result) => result.stdout));
+        .pipe(
+          Effect.flatMap((result) =>
+            result.stdoutTruncated ? Effect.fail(invalid) : Effect.succeed(result.stdout),
+          ),
+        );
     const directory = yield* fs.realPath(cwd).pipe(Effect.mapError(() => invalid));
     const root = (yield* run(["rev-parse", "--show-toplevel"])).trimEnd();
     const file = path.resolve(directory, input.path);
@@ -250,6 +268,8 @@ export const makeCodeProvenance = Effect.gen(function* () {
     }
     if (!segments.length) return stale;
     const turns: ProvenanceTurn[] = [];
+    const selected = new Set(selectedLines);
+    let uniqueSelected: Set<string> | undefined;
     for (const pair of pairs) {
       const turn = yield* Effect.gen(function* () {
         const patch = yield* run(
@@ -265,8 +285,28 @@ export const makeCodeProvenance = Effect.gen(function* () {
           ],
           root,
         );
-        const match = matchingHunks(patch, input, selectedLines);
-        if (!match.lines.length) return null;
+        let matches = matchingAdditions(patch, startLine, selectedLines);
+        if (matches.some(({ line, original }) => line !== original)) {
+          const unique = yield* Effect.gen(function* () {
+            uniqueSelected ??= uniqueLines(
+              contents ?? (yield* run(["cat-file", "blob", revision + ":" + relative], root)),
+              selected,
+            );
+            return uniqueLines(
+              yield* run(["cat-file", "blob", pair.toRef + ":" + relative], root),
+              uniqueSelected,
+            );
+          }).pipe(
+            Effect.orElseSucceed(() => {
+              incomplete = true;
+              return new Set<string>();
+            }),
+          );
+          matches = matches.filter(
+            ({ line, original, text }) => line === original || unique.has(text),
+          );
+        }
+        if (!matches.length) return null;
         const authored = yield* checkpoints.listAuthoredPaths({
           cwd: root,
           fromCheckpointRef: pair.fromRef,
@@ -283,7 +323,14 @@ export const makeCodeProvenance = Effect.gen(function* () {
           runId: pair.runId,
           ordinal: pair.ordinal,
           title: pair.title,
-          ...match,
+          lines: matches.map(({ line }) => line),
+          ...(matches.some(({ line, original }) => line !== original)
+            ? { patchLines: matches.map(({ original }) => original) }
+            : {}),
+          patch: [...new Set(matches.map(({ hunk }) => hunk))]
+            .map((hunk) => "@@ " + hunk)
+            .join("")
+            .slice(0, 4096),
           messages,
         };
       }).pipe(

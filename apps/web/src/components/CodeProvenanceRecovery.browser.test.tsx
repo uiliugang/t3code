@@ -2,6 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { EMPTY_SHELL_STATE } from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
+  MessageId,
   RunId,
   ThreadId,
   type CodeProvenanceInput,
@@ -23,6 +24,7 @@ import { act, render } from "../../test/render";
 import {
   clearSentQuotes,
   readSessionSnapshot,
+  rememberSummary,
   useProvenance,
   useTraceCode,
 } from "~/codeProvenance";
@@ -869,6 +871,58 @@ it("keeps new citations quoted after send started through a recheck", async () =
     localStorage.clear();
     vi.restoreAllMocks();
     useProvenance.setState(useProvenance.getInitialState());
+  }
+});
+
+it("unlocks a summary after refresh only for the same readable selection and session", async () => {
+  const harness = installHarness();
+  const turn = {
+    ...harness.result.turns[0]!,
+    messages: [{ id: MessageId.make("m1"), role: "user", text: "private discussion" }],
+  };
+  const key = "A".repeat(43);
+  harness.control.result = {
+    ...harness.result,
+    turns: [turn],
+    summaryKeys: { [fileContentRevision(JSON.stringify(turn))]: key },
+  };
+  const storageKey = "t3code:code-provenance-summaries:v1";
+  localStorage.setItem("t3code:code-provenance", "true");
+  await using screen = await renderPanel();
+  try {
+    const trace = screen.getByRole("button", { name: "Trace", exact: true });
+    await trace.click();
+    await expect.element(page.getByText("private discussion")).toBeVisible();
+    await act(() => rememberSummary(useProvenance.getState().current!, turn, "model summary"));
+    await expect.element(page.getByText("model summary", { exact: true })).toBeVisible();
+    const stored = sessionStorage.getItem(storageKey);
+    expect(stored).toBeTruthy();
+    expect(stored).not.toContain(key);
+    expect(stored).not.toContain("model summary");
+    expect(stored).not.toContain("remote-session");
+    await act(resetProvenanceStore);
+    await screen.getByRole("button", { name: "Trace second" }).click();
+    await expect.element(page.getByText("private discussion")).toBeVisible();
+    expect(document.body.textContent).not.toContain("model summary");
+    await trace.click();
+    await expect.element(page.getByText("model summary", { exact: true })).toBeVisible();
+    await act(() =>
+      appAtomRegistry.set(
+        harness.sessionAtom(PEER.environmentId),
+        AsyncResult.success(sessionState(PEER.environmentId, [AuthFilesystemReadScope])),
+      ),
+    );
+    expect(document.body.textContent).not.toContain("model summary");
+    await act(resetProvenanceStore);
+    await trace.click();
+    expect(useProvenance.getState().summaries.size).toBe(0);
+    expect(document.body.textContent).not.toContain("model summary");
+    expect(harness.summary).not.toHaveBeenCalled();
+  } finally {
+    localStorage.clear();
+    sessionStorage.removeItem(storageKey);
+    vi.restoreAllMocks();
+    resetProvenanceStore();
   }
 });
 

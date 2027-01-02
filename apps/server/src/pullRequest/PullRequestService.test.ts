@@ -42,6 +42,7 @@ import {
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import { makeScan } from "../preview/BrowserTestPullRequests.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { projectForNamedPullRequest, resolveTarget } from "./pullRequestTarget.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -1117,6 +1118,103 @@ it.effect("reads nothing from a host its provider does not serve, but reports it
       ],
     );
   }),
+);
+
+it.effect.each([
+  { missingCursor: true, expected: ["new"] },
+  { missingCursor: false, expected: [] },
+])(
+  "retains a missing PR head only when a repository cannot continue (missing cursor: $missingCursor)",
+  ({ missingCursor, expected }) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("p1");
+      const repositories = ["web", "api"];
+      let phase = "initial";
+      const service = yield* makeService({
+        projects: [
+          {
+            ...project({ id: projectId, title: "workspace", workspaceRoot: "/ws" }),
+            trackedFolders: repositories.map((name) => ({
+              name,
+              path: `/ws/${name}`,
+              discovered: true,
+            })),
+          },
+        ],
+        resolveRepositoryIdentity: (cwd) => {
+          const name = repositories.find((name) => cwd === `/ws/${name}`);
+          return Effect.succeed(
+            name
+              ? project({ id: name, title: name, workspaceRoot: cwd, repository: `acme/${name}` })
+                  .repositoryIdentity!
+              : null,
+          );
+        },
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: ({ repository, cursor }) => {
+              const web = repository === "acme/web";
+              if (phase === "missing" && !cursor)
+                return Effect.succeed({
+                  items: [changeRequest(2, "2026-07-03T00:00:00Z")],
+                  truncated: true,
+                  continues: !web || !missingCursor,
+                });
+              return Effect.succeed({
+                items:
+                  web && !cursor
+                    ? [
+                        changeRequest(
+                          1,
+                          phase === "initial" ? "2026-07-01T00:00:00Z" : "2026-07-02T00:00:00Z",
+                        ),
+                      ]
+                    : [],
+                truncated: false,
+                continues: false,
+              });
+            },
+          }),
+        ],
+      });
+      const triggered: string[] = [];
+      const scan = makeScan(
+        {
+          pullRequests: Effect.succeed(
+            repositories.slice(0, missingCursor ? 1 : 2).map((name) => ({
+              projectId,
+              enabledAt: 1,
+              rule: {
+                id: name,
+                version: 1,
+                source: "pr" as const,
+                origin: "http://localhost:3000",
+                repository: `github.com/acme/${name}`,
+                opened: false,
+                updated: true,
+                workflow: "",
+                step: "",
+                values: {},
+                retry: false,
+              },
+            })),
+          ),
+          trigger: (_, pr) =>
+            Effect.sync(() => {
+              triggered.push(pr.sha);
+            }),
+        },
+        {
+          list: service.list,
+          detail: () => Effect.succeed({ headSha: phase }),
+        },
+      );
+      for (phase of ["initial", "missing", "new"]) {
+        yield* service.invalidate({});
+        yield* scan();
+      }
+      assert.deepStrictEqual(triggered, expected);
+    }),
 );
 
 it.effect("says where each repository carries on, and from nothing it has run out of", () =>

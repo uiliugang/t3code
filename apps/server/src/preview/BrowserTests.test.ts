@@ -28,6 +28,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as BrowserTests from "./BrowserTests.ts";
+import { makeScan } from "./BrowserTestPullRequests.ts";
 
 const operatorScopes = [AuthOrchestrationReadScope, AuthPreviewOperateScope] as const;
 const managerScopes = [...operatorScopes, AuthSettingsWriteScope] as const;
@@ -460,4 +461,82 @@ it.effect(
       );
       assert.notInclude(exportBrowserTest(saved.tests![0]!), fake);
     }).pipe(Effect.provide(fixture)),
+);
+
+it.effect(
+  "keeps the previous PR head through incomplete listings and retries failed detail reads",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("p");
+      const rule: BrowserTestRule = {
+        id: "browser",
+        version: 1,
+        source: "pr",
+        origin: "http://localhost:3000",
+        repository: "example.com/org/repo",
+        opened: false,
+        updated: true,
+        workflow: "",
+        step: "",
+        values: {},
+        retry: false,
+      };
+      const seen: string[] = [];
+      let mode = "initial";
+      const scan = makeScan(
+        {
+          pullRequests: Effect.succeed([{ projectId, rule, enabledAt: 1 }]),
+          trigger: (_, pr) =>
+            Effect.sync(() => {
+              seen.push(pr.sha);
+            }),
+        },
+        {
+          list: ({ cursors }) => {
+            if (mode === "offline") return Effect.fail("offline");
+            if (mode === "partial")
+              return Effect.succeed({ entries: [], errors: [], truncated: true, nextCursors: {} });
+            const page = Number(cursors?.repo ?? 1);
+            if (page < (mode === "initial" ? 6 : 2))
+              return Effect.succeed({
+                entries: [],
+                errors: [],
+                truncated: true,
+                nextCursors: { repo: String(page + 1) },
+              });
+            const createdAt = "2026-01-01T00:00:00Z";
+            return Effect.succeed({
+              entries: [
+                {
+                  createdAt,
+                  updatedAt: mode === "initial" ? createdAt : "2026-01-01T00:01:00Z",
+                  host: "example.com",
+                  repository: "org/repo",
+                  number: 42,
+                  url: "https://example.com/org/repo/pull/42",
+                },
+              ],
+              errors: [],
+              truncated: false,
+              nextCursors: {},
+            });
+          },
+          detail: () =>
+            mode === "unavailable"
+              ? Effect.fail("unavailable")
+              : Effect.succeed({ headSha: mode === "initial" ? "H1" : "H2" }),
+        },
+      );
+      for (mode of [
+        "initial",
+        "initial",
+        "offline",
+        "partial",
+        "unavailable",
+        "recovered",
+        "recovered",
+      ])
+        yield* scan();
+      assert.deepEqual(seen, ["H2"]);
+    }),
 );

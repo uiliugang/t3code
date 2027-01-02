@@ -11,7 +11,12 @@ import {
   subscribeBookmarkJump,
   clearBookmarkJump,
 } from "@t3tools/client-runtime/messageBookmarks";
-import { type EnvironmentId, type ThreadId, type MessageId } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type ThreadId,
+  type MessageId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import {
   createContext,
   use,
@@ -20,7 +25,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { projectEnvironment } from "../../state/projects";
+import { environmentProjects, projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentSession, useEnvironmentSessionId } from "../../state/session";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -34,6 +39,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { BookmarkIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogPanel } from "../ui/dialog";
 export function useMessageBookmarks() {
@@ -197,6 +203,12 @@ function Active(props: ActiveProps) {
             </DialogHeader>
             <DialogPanel>
               <div className="flex flex-wrap gap-2 text-sm" data-privacy="message">
+                {!state.focus &&
+                !state.choices.length &&
+                props.live &&
+                (state.status === "ready" || state.status === "locked") ? (
+                  <BookmarkAccess shelf={shelf} ownerId={state.ownerId} busy={state.busy} />
+                ) : null}
                 {rows.map((row, index) => {
                   const id = row.type + index;
                   if (row.type === "action")
@@ -243,6 +255,132 @@ function Active(props: ActiveProps) {
         </Dialog>
       ) : null}
     </ShelfContext>
+  );
+}
+
+function BookmarkAccess({
+  shelf,
+  ownerId,
+  busy,
+}: {
+  shelf: BookmarkShelf;
+  ownerId: string;
+  busy: boolean;
+}) {
+  const gt = useGT();
+  const canManage = useAtomValue(
+    projectEnvironment.messageBookmarks.permissionAtom(shelf.host.environmentId, {
+      type: "setProjectAccess",
+    }),
+  );
+  const [managing, setManaging] = useState(false);
+  return (
+    <>
+      {ownerId ? (
+        <div className="w-full space-y-1">
+          <div>{gt`Your bookmark ID`}</div>
+          <code className="block select-all break-all text-xs">{ownerId}</code>
+          <p className="text-xs text-muted-foreground">{gt`Share this ID with your administrator. Keep your bookmark key private.`}</p>
+        </div>
+      ) : null}
+      {canManage ? (
+        <div className="w-full space-y-2">
+          <Button
+            size="sm"
+            variant="outline"
+            aria-expanded={managing}
+            onClick={() => setManaging(!managing)}
+          >
+            {gt`Manage bookmark access`}
+          </Button>
+          {managing ? <ProjectAccessForm shelf={shelf} busy={busy} /> : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function ProjectAccessForm({ shelf, busy }: { shelf: BookmarkShelf; busy: boolean }) {
+  const gt = useGT();
+  const projects = useAtomValue(
+    environmentProjects.environmentProjectsAtom(shelf.host.environmentId),
+  );
+  const [ownerId, setOwnerId] = useState("");
+  const [projectId, setProjectId] = useState<ProjectId | null>(null);
+  const [result, setResult] = useState<"revoked" | "restored" | "failed" | null>(null);
+  const project = projects.find((entry) => entry.id === projectId);
+  const valid = /^[a-f0-9]{64}$/u.test(ownerId);
+  const changeAccess = async (readable: boolean) => {
+    if (!project || !valid) return;
+    setResult(null);
+    const saved = await shelf.setProjectAccess(ownerId, project.id, readable);
+    setResult(saved ? (readable ? "restored" : "revoked") : "failed");
+  };
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <p className="text-xs text-muted-foreground">{gt`This changes access to bookmarked sources in one project. Personal notes stay available.`}</p>
+      <label className="block space-y-1">
+        {gt`Bookmark owner's ID`}
+        <Input
+          autoComplete="off"
+          disabled={busy}
+          value={ownerId}
+          onChange={(event) => {
+            setOwnerId(event.target.value.trim());
+            setResult(null);
+          }}
+        />
+      </label>
+      {ownerId && !valid ? <p role="alert">{gt`Enter a 64-character bookmark ID.`}</p> : null}
+      <Select<ProjectId>
+        disabled={busy}
+        value={project?.id ?? null}
+        onValueChange={(value) => {
+          setProjectId(value);
+          setResult(null);
+        }}
+      >
+        <SelectTrigger aria-label={gt`Project`}>
+          <SelectValue placeholder={gt`Select a project`}>{project?.title}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          {projects.map(({ id, title }) => (
+            <SelectItem key={id} value={id}>
+              <span data-privacy="project">
+                {title} · {id}
+              </span>
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="destructive-outline"
+          disabled={busy || !valid || !project}
+          onClick={() => void changeAccess(false)}
+        >
+          {gt`Revoke access`}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || !valid || !project}
+          onClick={() => void changeAccess(true)}
+        >
+          {gt`Restore access`}
+        </Button>
+      </div>
+      <p role="status">
+        {result === "revoked"
+          ? gt`Access revoked.`
+          : result === "restored"
+            ? gt`Access restored.`
+            : result === "failed"
+              ? gt`Could not update bookmark access. Check the ID and project.`
+              : null}
+      </p>
+    </div>
   );
 }
 

@@ -5,6 +5,7 @@ import { useGT, useMessages } from "gt-react";
 import { LayersIcon } from "lucide-react";
 import {
   DevelopmentPresets,
+  exportPresetToPhone,
   capturePreset,
   presetFields,
   presetIssues,
@@ -140,7 +141,13 @@ function PresetTrigger(props: Source) {
         <Dialog open onOpenChange={setOpen}>
           <DialogPopup>
             {sessionId ? (
-              <PresetPicker key={owner} {...props} owner={owner} close={() => setOpen(false)} />
+              <PresetPicker
+                key={JSON.stringify([owner, props.environmentId, props.projectId])}
+                {...props}
+                host={host}
+                owner={owner}
+                close={() => setOpen(false)}
+              />
             ) : (
               <DialogHeader>
                 <DialogTitle>{label}</DialogTitle>
@@ -154,7 +161,7 @@ function PresetTrigger(props: Source) {
   );
 }
 
-function PresetPicker(props: Source & { owner: string; close: () => void }) {
+function PresetPicker(props: Source & { host: EnvironmentId; owner: string; close: () => void }) {
   const gt = useGT();
   const m = useMessages();
   const { draftId, environmentId, projectId, selection, owner, activeThreadShell, workspaceCwd } =
@@ -204,6 +211,11 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
   );
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [transfer, setTransfer] = useState<{
+    preset: DevelopmentPreset;
+    data: string;
+    key: string;
+  } | null>(null);
   const [errors, setErrors] = useState<readonly string[]>([]);
   const [search, setSearch] = useState("");
   const currentRequest = useRef<object | null>(null);
@@ -314,6 +326,7 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
   const readLatest = useStableCallback(() => ({ confirmation, issues, disabled: props.disabled }));
   const choose = (next: typeof editor) => {
     currentRequest.current = null;
+    setTransfer(null);
     setConfirmed(null);
     setEditor(next);
     setErrors([]);
@@ -330,6 +343,21 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
   };
   const scope = (item: DevelopmentPreset) =>
     item.project === null ? gt`Personal` : (project?.title ?? projectId);
+  const prepareTransfer = async (item: DevelopmentPreset) => {
+    if (!developmentPresetsEnabled() || props.disabled) return;
+    const request = {};
+    currentRequest.current = request;
+    setPending(true);
+    setErrors([]);
+    const result = await exportPresetToPhone({ host: props.host, environmentId }, item).catch(
+      () => null,
+    );
+    if (currentRequest.current !== request) return;
+    setPending(false);
+    if (result) setTransfer({ preset: item, ...result });
+    else
+      setErrors([gt`Could not encrypt this preset. Use the desktop app or a secure connection.`]);
+  };
   const submit = async () => {
     if (!editor || pending || props.disabled || !developmentPresetsEnabled()) return;
     if (!editor.apply) {
@@ -411,11 +439,15 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
     );
     props.close();
   };
-  const title = editor?.apply
-    ? gt`Apply preset`
-    : editor
-      ? gt`Save preset`
-      : gt`Development presets`;
+  const exporting =
+    transfer && visible.some((item) => item.id === transfer.preset.id) ? transfer : null;
+  const title = exporting
+    ? gt`Transfer to phone`
+    : editor?.apply
+      ? gt`Apply preset`
+      : editor
+        ? gt`Save preset`
+        : gt`Development presets`;
   const existing = presets.find((item) => item.id === preset.id);
   const options = presetFields(preset, environments, providers, m);
   const rootBranches = presetWorktreeBranches(preset, targetRoots);
@@ -439,8 +471,47 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
-        {!editor ? (
+        {exporting ? (
+          <div className="grid gap-3 text-sm">
+            <strong data-privacy="title">
+              {exporting.preset.name} · {scope(exporting.preset)}
+            </strong>
+            <p>{gt`Copy the encrypted preset to your phone. Open Presets on the same server and choose Import from desktop. Enter the key separately. Anyone with both can read the preset and its prompt.`}</p>
+            <Textarea
+              readOnly
+              rows={3}
+              aria-label={gt`Encrypted preset`}
+              value={exporting.data}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+            <Button
+              variant="outline"
+              onClick={() =>
+                void navigator.clipboard.writeText(exporting.data).then(
+                  () => setErrors([]),
+                  () => setErrors([gt`Copy the encrypted text manually.`]),
+                )
+              }
+            >{gt`Copy encrypted preset`}</Button>
+            <details>
+              <summary className="cursor-pointer">{gt`Show transfer key`}</summary>
+              <code data-privacy="message" className="select-none break-words">
+                {exporting.key.match(/.{4}/g)?.join(" ")}
+              </code>
+            </details>
+            {errors.map((error) => (
+              <p role="alert" key={error}>
+                {error}
+              </p>
+            ))}
+          </div>
+        ) : !editor ? (
           <div className="grid gap-3">
+            {errors.map((error) => (
+              <p role="alert" key={error}>
+                {error}
+              </p>
+            ))}
             {session?.preset && draftId ? (
               <Button
                 variant="outline"
@@ -450,8 +521,8 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
               >{gt`Review preset settings`}</Button>
             ) : null}
             {visible.map((item) => (
-              <div key={item.id} className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
+              <div key={item.id} className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-[1_1_8rem]">
                   <Button
                     variant="ghost"
                     size="sm"
@@ -470,6 +541,12 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
                   size="sm"
                   onClick={() => choose({ preset: item, apply: false })}
                 >{gt`Edit`}</Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={pending || props.disabled}
+                  onClick={() => void prepareTransfer(item)}
+                >{gt`Transfer to phone`}</Button>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -653,8 +730,11 @@ function PresetPicker(props: Source & { owner: string; close: () => void }) {
         )}
       </DialogPanel>
       <DialogFooter>
-        <Button variant="outline" onClick={() => (editor ? choose(null) : props.close())}>
-          {editor ? gt`Back` : gt`Cancel`}
+        <Button
+          variant="outline"
+          onClick={() => (editor || exporting ? choose(null) : props.close())}
+        >
+          {editor || exporting ? gt`Back` : gt`Cancel`}
         </Button>
         {editor ? (
           <Button disabled={pending || blocked || props.disabled} onClick={() => void submit()}>

@@ -24,6 +24,9 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Schema from "effect/Schema";
+import * as Base64 from "effect/encoding/Base64";
+import * as Hex from "effect/encoding/Hex";
+import * as Result from "effect/Result";
 import { msg, type M } from "gt-i18n";
 import { managedRuntimeModeDenial, providerRuntimeModeLimitMessage } from "./contractLabels.ts";
 import { findUserInvocableProviderSkill } from "./providerSkills.ts";
@@ -47,6 +50,60 @@ export const DevelopmentPreset = Schema.Struct({
 });
 export type DevelopmentPreset = typeof DevelopmentPreset.Type;
 export const DevelopmentPresets = Schema.Array(DevelopmentPreset);
+
+const PresetTransfer = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.Literal(1),
+    host: EnvironmentId,
+    preset: DevelopmentPreset,
+  }),
+);
+
+const encodeTransfer = Schema.encodeSync(PresetTransfer);
+const decodeTransfer = Schema.decodeSync(PresetTransfer);
+
+export async function exportPresetToPhone(
+  source: { host: EnvironmentId; environmentId: EnvironmentId },
+  preset: DevelopmentPreset,
+) {
+  const host = preset.project === null ? source.host : source.environmentId;
+  const plaintext = encodeTransfer({ version: 1, host, preset });
+  const secret = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt"]);
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(plaintext),
+  );
+  const combined = new Uint8Array(iv.length + encrypted.byteLength);
+  combined.set(iv);
+  combined.set(new Uint8Array(encrypted), iv.length);
+  return { data: Base64.encode(combined), key: Hex.encode(secret) };
+}
+
+export async function importPresetFromDesktop(
+  data: string,
+  key: string,
+  host: EnvironmentId,
+  project: string,
+  newId: string,
+  decrypt: (combined: Uint8Array, key: Uint8Array) => Promise<Uint8Array>,
+): Promise<DevelopmentPreset | null> {
+  const combined = Result.getOrNull(Base64.decode(data.trim()));
+  const secret = Result.getOrNull(Hex.decode(key.replace(/\s/g, "")));
+  if (!combined || combined.length <= 28 || secret?.length !== 16) return null;
+  try {
+    const bytes = await decrypt(combined, secret);
+    const transfer = decodeTransfer(new TextDecoder().decode(bytes));
+    const preset = transfer.preset;
+    if (transfer.host !== host || (preset.project !== null && preset.project !== project))
+      return null;
+    return { ...preset, id: newId };
+  } catch {
+    return null;
+  }
+}
 
 export function presetProjectKey(environmentId: EnvironmentId, projectId: ProjectId) {
   return JSON.stringify([environmentId, projectId]);

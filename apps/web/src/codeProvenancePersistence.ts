@@ -1,3 +1,7 @@
+import { gcm } from "@noble/ciphers/aes.js";
+import { bytesToUtf8, managedNonce, utf8ToBytes } from "@noble/ciphers/utils.js";
+import * as Base64Url from "effect/encoding/Base64Url";
+import * as Result from "effect/Result";
 import type { CodeProvenanceInput } from "@t3tools/contracts";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 
@@ -279,5 +283,43 @@ export function writeStoredProvenanceQuotes(
       );
   } catch {
     // Storage full or unavailable: keep the in-memory draft citation usable.
+  }
+}
+
+// The server reissues the key only for a readable, matching turn and selection.
+// Bind each ciphertext to the owner as well, without persisting either session id.
+const summaryStorage = "t3code:code-provenance-summaries:v1";
+const summaryCipher = managedNonce(gcm);
+
+function storedSummaries(storage: Storage) {
+  const values: unknown = JSON.parse(storage.getItem(summaryStorage) ?? "{}");
+  return isObject(values) ? values : {};
+}
+
+export function storeProvenanceSummary(identity: string, key: string, summary: string) {
+  try {
+    const id = fileContentRevision(identity);
+    const cipher = summaryCipher(Result.getOrThrow(Base64Url.decode(key)), utf8ToBytes(id));
+    const entries = storedSummaries(sessionStorage);
+    delete entries[id];
+    entries[id] = Base64Url.encode(cipher.encrypt(utf8ToBytes(summary)));
+    sessionStorage.setItem(
+      summaryStorage,
+      JSON.stringify(Object.fromEntries(Object.entries(entries).slice(-32))),
+    );
+  } catch {
+    // A blocked or full cache leaves the live result available in memory.
+  }
+}
+
+export function readProvenanceSummary(identity: string, key: string) {
+  try {
+    const id = fileContentRevision(identity);
+    const entry = storedSummaries(sessionStorage)[id];
+    if (typeof entry !== "string") return;
+    const cipher = summaryCipher(Result.getOrThrow(Base64Url.decode(key)), utf8ToBytes(id));
+    return bytesToUtf8(cipher.decrypt(Result.getOrThrow(Base64Url.decode(entry))));
+  } catch {
+    return undefined;
   }
 }

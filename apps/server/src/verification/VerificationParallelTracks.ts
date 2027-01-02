@@ -400,6 +400,19 @@ export const make = Effect.fn("VerificationParallelTracks.make")(function* (
       yield* workspaces.reclaimPendingCleanups(run.id).pipe(Effect.ignore);
     return yield* changed(finished);
   });
+  const completedReason = Effect.fn("VerificationParallelTracks.completedReason")(function* (
+    run: Run,
+  ) {
+    const tracks = yield* store.listTracks(run.id);
+    if (tracks.some((track) => track.status === "passed")) return null;
+    const reasons = yield* Effect.forEach(tracks, (track) =>
+      track.latestAttemptId
+        ? store.getAttempt(track.latestAttemptId).pipe(Effect.map((attempt) => attempt?.reasonCode))
+        : Effect.succeed(null),
+    );
+    const reason = reasons[0];
+    return reason && reasons.every((entry) => entry === reason) ? reason : "budget_exhausted";
+  });
   const drive = Effect.fn("VerificationParallelTracks.drive")(function* (
     initial: Run,
     recovering: boolean,
@@ -436,11 +449,13 @@ export const make = Effect.fn("VerificationParallelTracks.make")(function* (
       if (run.status === "stopping" || run.status === "paused") return;
       if (run.status !== "finalizing") {
         const error = result._tag === "Failure" ? result.failure : null;
-        const latestReasonCode: VerificationReasonCode = recovering
+        const latestReasonCode: VerificationReasonCode | null = recovering
           ? "crash_during_check"
           : isVerificationError(error)
             ? (error.reasonCode ?? "infrastructure_error")
-            : "budget_exhausted";
+            : error || remaining <= 0
+              ? "budget_exhausted"
+              : yield* completedReason(run);
         run = yield* update(run.id, run.status, () =>
           Effect.succeed({ status: "finalizing" as const, latestReasonCode }),
         );

@@ -238,6 +238,7 @@ import {
   readableDelegatedTaskId,
   targetRequired,
   threadNotFound,
+  unavailable,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
@@ -5729,6 +5730,12 @@ const make = Effect.gen(function* () {
           const isCrossProject = targetProjectId !== parent.thread.projectId;
           const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
           const isRetryOfAcceptedDelegation = isRetryOfLocalDelegation;
+          if (!isRetryOfAcceptedDelegation && Option.isSome(taskBudgets)) {
+            const blocked = yield* taskBudgets.value
+              .check(parent.thread.id, "agents")
+              .pipe(Effect.mapError(unavailable));
+            if (blocked) return yield* failure("invalid_request", blocked);
+          }
           if (
             !isRetryOfAcceptedDelegation &&
             !isCrossProject &&
@@ -7268,7 +7275,11 @@ const make = Effect.gen(function* () {
           ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
           : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
       yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
-      const result = yield* threadManagement
+      const owner =
+        linkedTaskUsageVisible(scope, target.thread) && Option.isSome(taskBudgets)
+          ? taskBudgets.value
+          : undefined;
+      const wait = threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
           threadId: input.threadId,
@@ -7279,6 +7290,27 @@ const make = Effect.gen(function* () {
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
+      const result = yield* owner && scope.budgetAdmission !== undefined
+        ? Effect.raceFirst(
+            wait,
+            owner
+              .waitForAdmission(input.threadId, scope.budgetAdmission)
+              .pipe(Effect.map((budgetRequest) => ({ budgetRequest }))),
+          )
+        : wait;
+      const linkedTaskUsage = owner
+        ? yield* owner.linkedUsage(input.threadId).pipe(Effect.mapError(unavailable))
+        : undefined;
+      if ("budgetRequest" in result) {
+        return {
+          threadId: input.threadId,
+          runId: input.runId ?? null,
+          status: "starting" as const,
+          timedOut: true,
+          budgetRequest: result.budgetRequest,
+          ...(linkedTaskUsage ? { linkedTaskUsage } : {}),
+        };
+      }
       const status = result.run === null ? "idle" : runOutcome(result.run);
       // A task's first run carries no task id; the child's untagged runs continue that task
       // until it has a result.
@@ -7349,27 +7381,8 @@ const make = Effect.gen(function* () {
             .recoveredQuestionPending(input.threadId, taskResultRun, childRequests)
             .pipe(Effect.mapError(threadManagementFailure)));
       }
-      const budget =
-        linkedTaskUsageVisible(scope, target.thread) && Option.isSome(taskBudgets)
-          ? yield* taskBudgets.value.subscribe(input.threadId).pipe(
-              Stream.runHead,
-              Effect.map((rows) => Option.getOrUndefined(rows)?.[0]),
-              Effect.orElseSucceed(() => undefined),
-            )
-          : undefined;
       return {
-        ...(budget
-          ? {
-              linkedTaskUsage: {
-                tokens: budget.used.tokens,
-                usd: budget.used.usd,
-                incompleteTokens: budget.incompleteTokens,
-                incompleteCost: budget.incompleteCost,
-                agents: budget.used.agents,
-                retries: budget.used.retries,
-              },
-            }
-          : {}),
+        ...(linkedTaskUsage ? { linkedTaskUsage } : {}),
         threadId: input.threadId,
         runId: result.run?.id ?? null,
         status,

@@ -6,6 +6,7 @@ import {
   type MessageBookmarkInput,
   type MessageBookmarkResult,
   type MessageId,
+  type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { bookmarkBlocks } from "@t3tools/shared/bookmarkBlocks";
@@ -31,6 +32,7 @@ interface Snapshot {
   open: boolean;
   busy: boolean;
   key: string;
+  ownerId: string;
   items: readonly MessageBookmark[];
   focus: string;
   error: Failure | null;
@@ -48,6 +50,7 @@ const initial: Snapshot = {
   open: false,
   busy: false,
   key: "",
+  ownerId: "",
   items: [],
   focus: "",
   error: null,
@@ -163,8 +166,8 @@ export class BookmarkShelf {
     this.operation = new AbortController();
     this.target = null;
     this.pendingChoice = null;
-    const { items, status } = this.state;
-    this.set({ ...initial, open, items, status });
+    const { items, status, ownerId } = this.state;
+    this.set({ ...initial, open, items, status, ownerId });
   }
   close = () => this.reset(false);
   open = (id = "") => {
@@ -201,7 +204,12 @@ export class BookmarkShelf {
       this.proof = null;
       this.cursor = "";
       this.reset(this.state.open);
-      this.set({ status: "locked", items: [], error: input.type === "unlock" ? "invalid" : null });
+      this.set({
+        status: "locked",
+        ownerId: "",
+        items: [],
+        error: input.type === "unlock" ? "invalid" : null,
+      });
       clearBookmarkJumpFor(this.host.environmentId);
       await this.host.writeProof(null).catch(() => undefined);
     }
@@ -269,6 +277,15 @@ export class BookmarkShelf {
       this.scope.signal,
     );
     if (gen !== this.generation || reply?.type !== "list") return;
+    const pending = jump;
+    if (
+      pending?.environmentId === this.host.environmentId &&
+      pending.sessionId === this.host.sessionId &&
+      !reply.items.some(
+        (item) => item.id === pending.id && item.source?.version === pending.version,
+      )
+    )
+      clearBookmarkJump();
     const focused = reply.items.find((item) => item.id === this.state.focus);
     const previous = this.state.items.find((item) => item.id === this.state.focus);
     this.cursor = reply.cursor;
@@ -279,6 +296,7 @@ export class BookmarkShelf {
         : this.state.error;
     this.set({
       items: reply.items,
+      ownerId: reply.ownerId ?? this.state.ownerId,
       project: retainedProject(reply.items, this.state.project),
       status: "ready",
       ...(this.state.focus && !focused
@@ -300,13 +318,13 @@ export class BookmarkShelf {
       void this.refresh();
       return;
     }
-    clearBookmarkJumpFor(this.host.environmentId);
     this.hideOffline();
   }
   get canRequest() {
     return this.connected;
   }
   private hideOffline(error: Failure = "offline") {
+    clearBookmarkJumpFor(this.host.environmentId);
     this.operation.abort();
     this.operation = new AbortController();
     this.generation++;
@@ -371,13 +389,68 @@ export class BookmarkShelf {
     const result = await this.act({ type: "unlock", key: Redacted.make(this.state.key.trim()) });
     if (signal.aborted || result?.type !== "unlocked") return;
     this.proof = result.proof;
-    this.set({ key: "", status: "loading" });
+    this.set({ key: "", ownerId: result.ownerId ?? "", status: "loading" });
     await this.host.writeProof(Redacted.value(result.proof)).catch(() => undefined);
     if (!signal.aborted) await this.refresh();
   };
   lock = async () => {
     if (this.proof) await this.act({ type: "lock", proof: this.proof });
   };
+  setProjectAccess = async (ownerId: string, projectId: ProjectId, readable: boolean) => {
+    if (!this.state.open || this.state.busy || !this.connected || this.scope.signal.aborted)
+      return false;
+    const signal = this.operation.signal;
+    this.set({ busy: true, error: null });
+    const reply = await this.send(
+      { type: "setProjectAccess", ownerId, projectId, readable },
+      signal,
+    );
+    if (signal.aborted) return false;
+    this.set({ busy: false });
+    if (reply?.type !== "ok") return false;
+    if (this.state.ownerId === ownerId) this.accessChanged(projectId, readable);
+    for (const shelf of visible) {
+      if (
+        shelf !== this &&
+        shelf.host.environmentId === this.host.environmentId &&
+        shelf.state.ownerId === ownerId
+      )
+        shelf.accessChanged(projectId, readable);
+    }
+    return true;
+  };
+  private accessChanged(projectId: ProjectId, readable: boolean) {
+    if (!readable) {
+      this.generation++;
+      this.refreshing = null;
+      this.operation.abort();
+      this.operation = new AbortController();
+      const items = this.state.items.map((item) =>
+        item.source?.projectId === projectId ? withoutSource(item) : item,
+      );
+      if (this.state.choice) {
+        const { kind, index } = this.state.choice;
+        this.pendingChoice = { kind, index };
+      }
+      if (
+        jump?.environmentId === this.host.environmentId &&
+        items.some((item) => item.id === jump?.id && !item.source)
+      )
+        clearBookmarkJump();
+      this.cursor = "";
+      this.set({
+        items,
+        project: retainedProject(items, this.state.project),
+        busy: false,
+        preview: items.some((item) => item.id === this.state.focus && item.source)
+          ? this.state.preview
+          : "",
+        choices: [],
+        choice: null,
+      });
+    }
+    void this.refresh();
+  }
   prepare = async (
     target: Target,
     selection?: string,
@@ -455,27 +528,32 @@ export class BookmarkShelf {
     const latest = this.state.items.find((entry) => entry.id === item.id);
     if (
       !latest?.source ||
+      latest.kind !== reply.kind ||
+      latest.index !== reply.index ||
       reply.version !== latest.source.version ||
       reply.version !== item.source.version
     ) {
       this.set({ preview: "", error: "unavailable" });
       return this.refresh();
     }
-    const { text } = reply;
-    if (action === "preview") return this.set({ preview: text });
+    if (action === "preview") return this.set({ preview: reply.text });
     if (action === "jump") {
       this.close();
       this.host.jump(item);
       return;
     }
     if (action === "copy") {
-      const copied = await this.host.copy(text).catch(() => false);
+      const copied = await this.host.copy(reply.text).catch(() => false);
       if (!signal.aborted && !copied) this.set({ error: "copy" });
       return;
     }
+    const text = reply.kind === "code" ? reply.text.trimEnd() : reply.text;
     if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) return this.set({ error: "full" });
     this.set({ busy: true });
     const { messageId, threadId } = item.source;
+    if (reply.kind !== "message" && reply.citationStart === undefined)
+      return this.set({ busy: false, error: "unavailable" });
+    const start = reply.citationStart ?? 0;
     const ok = await this.host
       .quote(
         {
@@ -483,11 +561,12 @@ export class BookmarkShelf {
           environmentId: this.host.environmentId,
           threadId,
           messageId,
-          start: 0,
-          end: text.replace(/\s+/gu, " ").length,
+          start,
+          end: start + text.replace(/\s+/gu, " ").length,
           text,
           prefix: "",
           suffix: "",
+          ...(reply.bookmarkTextHash ? { bookmarkTextHash: reply.bookmarkTextHash } : {}),
         },
         signal,
       )
@@ -522,6 +601,8 @@ type Jump = Target &
   Pick<MessageBookmark, "kind" | "index"> & {
     environmentId: EnvironmentId;
     key: string;
+    id: string;
+    version: string;
     sessionId?: string | null;
     cancelJump: (() => void) | undefined;
   };
@@ -561,6 +642,8 @@ export function requestBookmarkJump(
     kind: item.kind,
     index: item.index,
     key: "bookmark-" + ++sequence,
+    id: item.id,
+    version: item.source.version,
     ...(sessionId === undefined ? {} : { sessionId }),
     cancelJump,
   };

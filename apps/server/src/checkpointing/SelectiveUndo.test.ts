@@ -602,3 +602,44 @@ it("relocates insertion and deletion anchors, preserving CRLF and refusing dupli
   assert.equal(plan(after + after)[0]?.status, "ambiguous");
   assert.equal(plan(before)[1]?.status, "unchanged");
 });
+
+it("undoes adjacent edits in one hunk using the original snapshot's line positions", () => {
+  const before = "a\nmiddle\nb\n";
+  const after = "A\nextra\nmiddle\nB\n";
+  const writes = [
+    { start: 0, before: "a\n", after: "A\nextra\n" },
+    { start: 3, before: "b\n", after: "B\n" },
+  ];
+  const head = { initialHead: before, index: before, during: [], later: [] };
+  const ranges = [
+    { start: 0, count: 2 },
+    { start: 3, count: 1 },
+  ];
+  for (const hunk of [undefined, ranges]) {
+    const { blocks } = planBlocks(
+      { before, after, writes },
+      { ...head, current: after },
+      hunk,
+      false,
+    );
+    assert.deepEqual(
+      blocks.map((block) => block.status),
+      ["ready", "ready"],
+    );
+    assert.equal(applyBlocks(after, blocks, false), before);
+  }
+  const { blocks } = planBlocks(
+    { before: after, after: before, writes: [] },
+    { ...head, current: before },
+    undefined,
+    true,
+  );
+  assert.equal(applyBlocks(before, blocks, false), after);
+  const staged = planBlocks(
+    { before, after, writes },
+    { ...head, current: after, index: "a\nmiddle\nB\n" },
+    ranges,
+    false,
+  );
+  assert.equal(staged.blocks[1]?.status, "staged");
+});

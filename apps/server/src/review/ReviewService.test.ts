@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import {
+  AuthSessionId,
   EventId,
   ProjectId,
   RunId,
@@ -20,6 +21,7 @@ import {
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -170,7 +172,9 @@ function layer(input: {
         previousWorktreesDirectories: [...(input.previousWorktreesDirectories ?? [])],
       }),
     ),
+    Layer.provide(ServerSecretStore.layer),
     Layer.provide(serverConfig),
+    Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(NodeServices.layer),
   );
 }
@@ -184,13 +188,13 @@ describe("ReviewService", () => {
         const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-provenance-" });
         const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-provenance-base-" });
         const path = "retry.ts";
-        const [first, second] = yield* Effect.gen(function* () {
+        const [first, second, rebased] = yield* Effect.gen(function* () {
           const git = yield* GitVcsDriver.GitVcsDriver;
           const run = (...args: string[]) =>
             git.execute({ operation: "ReviewService.test", cwd, args });
           yield* run("init", "-b", "main");
-          const commit = Effect.fn("test.commit")(function* (count: number) {
-            yield* fs.writeFileString(cwd + "/" + path, "limit=" + count + "\nwait()\n");
+          const commit = Effect.fn("test.commit")(function* (count: number, header = "") {
+            yield* fs.writeFileString(cwd + "/" + path, header + "limit=" + count + "\nwait()\n");
             yield* run("add", path);
             yield* run(
               "-c",
@@ -207,7 +211,11 @@ describe("ReviewService", () => {
           const second = yield* commit(3);
           yield* run("update-ref", "refs/t3/orchestration-v2/checkpoints/test/ordinal/0", first);
           yield* run("update-ref", "refs/t3/orchestration-v2/checkpoints/test/ordinal/1", second);
-          return [first, second] as const;
+          yield* run("switch", "-c", "rebased", first);
+          yield* commit(5, "header\n");
+          const rebased = yield* commit(3, "header\n");
+          yield* run("switch", "main");
+          return [first, second, rebased] as const;
         }).pipe(
           Effect.provide(
             GitVcsDriver.layer.pipe(
@@ -245,10 +253,9 @@ describe("ReviewService", () => {
           );
           assert.strictEqual(before.segments[0]?.sha, first);
           assert.isUndefined(before.verifiedLines);
-          const after = yield* service.codeProvenance(
-            { ...source, side: "new", lines: ["limit=3", "wait()"] },
-            true,
-          );
+          const selection = { ...source, side: "new", lines: ["limit=3", "wait()"] } as const;
+          const session = AuthSessionId.make("reader");
+          const after = yield* service.codeProvenance(selection, true, session);
           assert.deepEqual(
             after.segments.map((segment) => segment.sha),
             [second, first],
@@ -324,15 +331,51 @@ describe("ReviewService", () => {
           );
           const [candidate] = (yield* decodeEvidence(after)).turns;
           assert.isDefined(candidate);
+          const digest = fileContentRevision(JSON.stringify(candidate));
+          const key = after.summaryKeys?.[digest];
+          assert.isDefined(key);
+          assert.strictEqual(
+            (yield* service.codeProvenance(selection, true, session)).summaryKeys?.[digest],
+            key,
+          );
+          assert.notStrictEqual(
+            (yield* service.codeProvenance(selection, true, AuthSessionId.make("another")))
+              .summaryKeys?.[digest],
+            key,
+          );
+          assert.notStrictEqual(
+            (yield* service.codeProvenance({ ...selection, lines: ["limit=3"] }, true, session))
+              .summaryKeys?.[digest],
+            key,
+          );
+          assert.isUndefined(
+            (yield* service.codeProvenance(selection, false, session)).summaryKeys,
+          );
+          const movedCommit = yield* service.codeProvenance(
+            {
+              ...selection,
+              version: { kind: "commit", sha: rebased },
+              startLine: 2,
+            },
+            true,
+            session,
+          );
+          assert.strictEqual(movedCommit.segments[0]?.sha, rebased);
+          assert.deepEqual(
+            movedCommit.turns.map((turn) => [turn.patchLines, turn.lines]),
+            [[[1], [2]]],
+          );
+          assert.strictEqual(movedCommit.turns[0]?.messages[0]?.id, "m1");
+          assert.isUndefined(movedCommit.summaryKeys?.[digest]);
           const prompts: string[] = [];
           const instanceId = ProviderInstanceId.make("test-generator");
           const generate = service
             .summarizeCode({
-              selection: { ...source, side: "new", lines: ["limit=3", "wait()"] },
+              selection,
               revision: after.revision,
               threadId: candidate!.threadId,
               runId: candidate!.runId,
-              digest: fileContentRevision(JSON.stringify(candidate)),
+              digest,
               instanceId,
               model: "test",
             })
@@ -370,6 +413,9 @@ describe("ReviewService", () => {
           assert.notInclude(prompts[0]!, "wait()");
           yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE message_id='m1'`;
           assert.strictEqual((yield* generate.pipe(Effect.flip))._tag, "TextGeneratorError");
+          assert.isUndefined(
+            (yield* service.codeProvenance(selection, true, session)).summaryKeys?.[digest],
+          );
           assert.lengthOf(prompts, 1);
           const workspace = {
             ...source,
@@ -443,6 +489,25 @@ describe("ReviewService", () => {
           );
           yield* fs.writeFileString(cwd + "/" + path, contents + "extra");
           assert.isTrue((yield* service.codeProvenance(workspace, false)).stale);
+          const moved = Effect.fn("test.moved")(function* (text: string) {
+            yield* fs.writeFileString(cwd + "/" + path, text);
+            return yield* service.codeProvenance(
+              {
+                ...workspace,
+                version: { kind: "workspace", fingerprint: fileContentRevision(text) },
+                startLine: 2,
+                lines: ["limit=3"],
+              },
+              true,
+            );
+          });
+          const shifted = yield* moved("header\nlimit=3\nwait()\n");
+          assert.strictEqual(shifted.segments[0]?.sha, second);
+          assert.deepEqual(
+            shifted.turns.map((turn) => [turn.patchLines, turn.lines]),
+            [[[1], [2]]],
+          );
+          assert.deepEqual((yield* moved("header\nlimit=3\nwait()\nlimit=3\n")).turns, []);
           const rejected = yield* service
             .codeProvenance({ ...workspace, path: "../other" }, true)
             .pipe(Effect.flip);

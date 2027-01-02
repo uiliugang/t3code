@@ -1,3 +1,5 @@
+import { parse } from "@babel/parser";
+import { traverseFast } from "@babel/types";
 import { DebugAssessment, type DebugPlan, type RuntimeDebugSession } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { redactSensitiveText } from "../meituan/meituanSsoRedaction.ts";
@@ -288,6 +290,11 @@ export function buildMultiPlan(
     ...(input.kind === "probe" ? { fields: [...fieldsForPlan], runs: input.runs ?? 1 } : {}),
     edits,
   };
+  if (plan.kind === "probe") {
+    for (const [file, lines] of byFile) {
+      if (!safeProbeSites(file, lines, planEditsForFile(plan, file))) return null;
+    }
+  }
   return plan;
 }
 
@@ -303,10 +310,51 @@ function planEditsForFile(plan: DebugPlan, file: string) {
   return plan.edits.filter((edit) => (edit.file ?? plan.file) === file);
 }
 
+function safeProbeSites(file: string, lines: readonly string[], edits: readonly PlanEdit[]) {
+  if (edits.length === 0) return true;
+  const pending = new Set<number>();
+  const instrumented = [...lines];
+  for (const { line, after } of edits) {
+    const target = lines[line - 1];
+    if (!target?.trim()) return false;
+    const offset = lines.slice(0, line - 1).reduce((sum, text) => sum + text.length + 1, 0);
+    pending.add(offset + target.search(/\S/));
+    instrumented[line - 1] = `${after}\n${target}`;
+  }
+  const parseSource = (source: string) =>
+    parse(source, {
+      sourceType: "unambiguous",
+      attachComment: false,
+      plugins: /\.[cm]?ts$/.test(file) ? ["typescript"] : ["typescript", "jsx"],
+    });
+  try {
+    // Only list members can gain a preceding sibling without taking over an unbraced body.
+    traverseFast(parseSource(lines.join("\n")), (node) => {
+      if (
+        node.type !== "Program" &&
+        node.type !== "BlockStatement" &&
+        node.type !== "StaticBlock" &&
+        node.type !== "SwitchCase"
+      )
+        return;
+      for (const statement of node.type === "SwitchCase" ? node.consequent : node.body) {
+        if (statement.start != null) pending.delete(statement.start);
+      }
+      if (!pending.size) return traverseFast.stop;
+    });
+    if (pending.size) return false;
+    parseSource(instrumented.join("\n"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function applyPlanToFile(text: string, plan: DebugPlan, file: string) {
   const lines = text.split("\n");
   const edits = planEditsForFile(plan, file);
   if (edits.length === 0) return text;
+  if (plan.kind === "probe" && !safeProbeSites(file, lines, edits)) return null;
   for (const { line, before, after } of edits) {
     const original = lines[line - 1];
     if (!original || original.replace(/\r$/, "") !== before) return null;

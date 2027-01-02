@@ -13,6 +13,9 @@ import {
 } from "@t3tools/contracts";
 import {
   capturePreset,
+  exportPresetToPhone,
+  importPresetFromDesktop,
+  presetProjectKey,
   makeAppliedPreset,
   presetBaseRefByRootId,
   presetDraftContent,
@@ -93,6 +96,42 @@ const source = {
 const preset = { ...capturePreset(source), skills: ["K1", "K2"], prompt: "检查风险\n  列出证据" };
 
 describe("development presets", () => {
+  it("transfers only the selected preset and rejects another key, server or project", async () => {
+    const desktop = { host: EnvironmentId.make("E1"), environmentId };
+    const project = presetProjectKey(environmentId, ProjectId.make("p"));
+    const scoped = { ...preset, name: "Review", project, environmentId: null };
+    const sourceWithApproval = { ...scoped, approval: "secret" };
+    const exported = await exportPresetToPhone(desktop, sourceWithApproval);
+    const read = (
+      key = exported.key,
+      host = environmentId,
+      scope = project,
+      data = exported.data,
+    ) =>
+      importPresetFromDesktop(data, key, host, scope, "copy", async (combined, secret) => {
+        const aes = await crypto.subtle.importKey("raw", secret.slice(), "AES-GCM", false, [
+          "decrypt",
+        ]);
+        const bytes = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: combined.slice(0, 12) },
+          aes,
+          combined.slice(12),
+        );
+        return new Uint8Array(bytes);
+      });
+    expect(await read()).toEqual({ ...scoped, id: "copy" });
+    expect(await read("0".repeat(32))).toBeNull();
+    expect(await read(exported.key, desktop.host)).toBeNull();
+    expect(await read(exported.key, environmentId, "another-project")).toBeNull();
+    expect(await read(exported.key, environmentId, project, exported.data.slice(4))).toBeNull();
+    const personal = await exportPresetToPhone(desktop, preset);
+    expect(await read(personal.key, environmentId, project, personal.data)).toBeNull();
+    expect(await read(personal.key, desktop.host, "another-project", personal.data)).toEqual({
+      ...preset,
+      id: "copy",
+    });
+  });
+
   it("copies only reasoning and never inherits an unreviewed agent mode or a checkout branch", () => {
     const copy = capturePreset({ ...source, newWorktreeBase: null });
     expect(copy.branch).toBe("");

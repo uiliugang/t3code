@@ -323,18 +323,19 @@ export function decideWorkItem(input: {
     }
     case "update": {
       const changed =
+        item.title !== command.title ||
         JSON.stringify([
           item.description,
           item.constraints,
           item.acceptanceCriteria,
           item.sources,
         ]) !==
-        JSON.stringify([
-          command.description,
-          command.constraints,
-          command.acceptanceCriteria,
-          command.sources,
-        ]);
+          JSON.stringify([
+            command.description,
+            command.constraints,
+            command.acceptanceCriteria,
+            command.sources,
+          ]);
       if (changed && item.status === "done")
         invalid("Reopen this task before changing its requirements.");
       return {
@@ -348,6 +349,9 @@ export function decideWorkItem(input: {
         specRevision: item.specRevision + Number(changed),
         status: changed && item.status === "in_review" ? "in_progress" : item.status,
         submission: changed ? null : item.submission,
+        ...(changed && item.delivery && verificationBlocksCompletion(item, input.verificationActive)
+          ? { deliveryAcceptanceRequired: true }
+          : {}),
         reviewFeedback: changed ? "" : item.reviewFeedback,
         version: item.version + 1,
         updatedAt: now,

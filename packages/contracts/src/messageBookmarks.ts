@@ -12,10 +12,17 @@ const position = {
 };
 const target = { threadId: ThreadId, messageId: MessageId };
 const proof = Schema.RedactedFromValue(Schema.String.check(Schema.isMaxLength(128)));
+const ownerId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const edit = { id: Schema.NonEmptyString, revision: NonNegativeInt };
 export const MessageBookmarkInput = Schema.Union([
   Schema.Struct({ type: Schema.Literal("register") }),
   Schema.Struct({ type: Schema.Literal("unlock"), key: proof }),
+  Schema.Struct({
+    type: Schema.Literal("setProjectAccess"),
+    ownerId,
+    projectId: ProjectId,
+    readable: Schema.Boolean,
+  }),
   Schema.Struct({ type: Schema.Literal("lock"), proof }),
   Schema.Struct({ type: Schema.Literal("list"), proof, cursor: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ type: Schema.Literal("inspect"), proof, ...target }),
@@ -57,9 +64,10 @@ export const MessageBookmarkResult = Schema.Union([
     type: Schema.Literals(["locked", "unavailable", "removed", "conflict", "unchanged", "ok"]),
   }),
   Schema.Struct({ type: Schema.Literal("registered"), key: proof }),
-  Schema.Struct({ type: Schema.Literal("unlocked"), proof }),
+  Schema.Struct({ type: Schema.Literal("unlocked"), proof, ownerId: Schema.optionalKey(ownerId) }),
   Schema.Struct({
     type: Schema.Literal("list"),
+    ownerId: Schema.optionalKey(ownerId),
     items: Schema.Array(MessageBookmark),
     cursor: Schema.String,
   }),
@@ -67,6 +75,8 @@ export const MessageBookmarkResult = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("content"),
     text: Schema.String,
+    citationStart: Schema.optionalKey(NonNegativeInt),
+    bookmarkTextHash: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
     version: Schema.String,
     ...position,
   }),

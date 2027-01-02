@@ -34,7 +34,8 @@ describe("terminal command blocks", () => {
         " --password 'DEMO_2 spaces' --api-key=DEMO_3 --user alice:DEMO_6 -u bob:DEMO_7 AUTH_TOKEN=pre,DEMO_8",
       output:
         block.output +
-        "https://name:DEMO_4@example.org\n-----BEGIN PRIVATE KEY-----\nDEMO_5\n-----END PRIVATE KEY-----\n",
+        "https://name:DEMO_4@example.org\n-----BEGIN PRIVATE KEY-----\nDEMO_5\n-----END PRIVATE KEY-----\n" +
+        "password='DEMO_9\nDEMO_10'\ncurl --user \"alice:\nDEMO_11\"\nerror E13\n",
     });
     const text = commandExcerpt(source);
     expect(text).toContain("API_TOKEN=[REDACTED]");
@@ -43,6 +44,9 @@ describe("terminal command blocks", () => {
     expect(JSON.stringify(source)).not.toContain("DEMO_");
     expect(commandExcerpt(source, 2, 2)).toContain("password=[REDACTED]");
     expect(commandExcerpt(source, 2, 2)).not.toContain("E12");
+    expect(source.lines.slice(4, 7)).toEqual(["[REDACTED]", "[REDACTED]", "[REDACTED]"]);
+    expect(commandExcerpt(source, 12, 12)).toContain("lines 12–12 of 12, omitted 11 before");
+    expect(commandExcerpt(source, 12, 12)).toContain("> error E13");
   });
 
   it("reports the exact retained ranges without leaking outside lines or hidden history", () => {
@@ -66,7 +70,7 @@ describe("terminal command blocks", () => {
         partial: true,
       }),
     );
-    expect(partial).toContain("total unknown");
+    expect(partial).toContain("total unknown, available lines 1–4 of 4");
     expect(partial).not.toContain("DEMO_");
     expect(partial).toContain("error");
   });

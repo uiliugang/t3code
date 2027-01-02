@@ -21484,7 +21484,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? "retries"
             : undefined;
       const blocked = yield* budgets
-        .check(commandThreadId(command), action)
+        .check(
+          commandThreadId(command),
+          action,
+          command.type === "message.dispatch" &&
+            command.createdBy === "user" &&
+            !command.linkedSender &&
+            !command.senderThreadId &&
+            !command.scheduledTaskId &&
+            !command.guestMessageId &&
+            !command.notification,
+        )
         .pipe(mapDispatchError(command));
       if (blocked)
         return yield* new OrchestratorDispatchError({

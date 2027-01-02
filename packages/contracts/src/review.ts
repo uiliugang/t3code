@@ -203,6 +203,7 @@ const ProvenanceTurn = Schema.Struct({
   ordinal: Schema.Int,
   title: Schema.String,
   lines: Schema.Array(Schema.Int),
+  patchLines: Schema.optionalKey(Schema.Array(Schema.Int)),
   patch: Schema.String,
   messages: Schema.Array(
     Schema.Struct({
@@ -221,6 +222,8 @@ export const CodeProvenanceResult = Schema.Struct({
   incomplete: Schema.Boolean,
   segments: Schema.Array(ProvenanceSegment),
   turns: Schema.Array(ProvenanceTurn),
+  // Per-evidence keys for local summary ciphertext. Never part of a citation or evidence digest.
+  summaryKeys: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   // Returned only in recovery mode, after the recovered lines cover the complete requested range
   // and match the locator digest.
   verifiedLines: Schema.optionalKey(

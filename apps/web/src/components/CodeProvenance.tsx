@@ -25,6 +25,8 @@ import { createPortal } from "react-dom";
 
 import {
   rememberSummary,
+  summaryIdentity,
+  summaryReadable,
   useProvenanceLifetime,
   canReadSource,
   closeTrace,
@@ -64,7 +66,7 @@ import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
-import { useLinkedIssueDetail } from "~/state/issues";
+import { useLinkedIssueQuery } from "~/state/issues";
 import {
   linkedPullRequestDetailAtom,
   linkedThreadPullRequestReference,
@@ -178,12 +180,20 @@ function Quote({
 }
 
 function LinkedIssue({ trace, link }: { trace: Trace; link: ThreadIssueLink }) {
-  const detail = useLinkedIssueDetail(trace.ref.environmentId, link, "linked-items");
-  if (!detail) return null;
+  const gt = useGT();
+  const query = useLinkedIssueQuery(trace.ref.environmentId, link);
+  if (query.isPending) return null;
+  if (!query.isSuccess || !query.data)
+    return (
+      <p role="status">
+        {gt`Issues unavailable`} · {gt`Only part of the history could be verified.`}
+      </p>
+    );
   return (
     <ThreadDetailsIssueRows
       threadRef={trace.ref}
       links={[link]}
+      mountScope="linked-items"
       compact={false}
       onOpen={() => updateTrace(trace, { minimized: true })}
     />
@@ -208,7 +218,13 @@ function LinkedRequest({
     reference ? linkedPullRequestDetailAtom({ environmentId, input: reference }) : null,
   );
   const detail = query.data;
-  if (query.error || !detail) return null;
+  if (query.isPending) return null;
+  if (!query.isSuccess || !detail)
+    return (
+      <p role="status">
+        {gt`Pull requests unavailable`} · {gt`Only part of the history could be verified.`}
+      </p>
+    );
   const sha = trace.result?.segments.find(
     (segment) =>
       segment.sha && (segment.sha === detail.headSha || segment.sha === detail.mergeCommitSha),
@@ -298,23 +314,13 @@ function TurnEvidence({
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
-  const summaryKey = JSON.stringify([
-    ref.environmentId,
-    trace.session,
-    trace.input.cwd,
-    trace.input.path,
-    trace.input.side,
-    trace.input.startLine,
-    trace.input.version,
-    trace.result?.revision,
-    evidenceDigest(turn),
-  ]);
-  const summary = useProvenance((state) => state.summaries.get(summaryKey));
-  const setSummary = (value: string) => rememberSummary(summaryKey, value);
+  const { identity } = summaryIdentity(trace, turn);
+  const summary = useProvenance((state) => state.summaries.get(identity));
+  const setSummary = (value: string) => rememberSummary(trace, turn, value);
   const verifySource = useVerifySource();
   const candidate = gt`Candidate · ${{ title: turn.title }} · Turn ${{ number: turn.ordinal }} · L${{ lines: turn.lines.join(", ") }}`;
   const source = scopeThreadRef(ref.environmentId, turn.threadId);
-  const live = () => provenanceEnabled() && !controller.signal.aborted && canReadSource(ref, true);
+  const live = () => summaryReadable(trace);
   const verify = async () => {
     if (!live()) return false;
     if (
@@ -403,7 +409,18 @@ function TurnEvidence({
       <h3 className="font-medium" data-privacy="title">
         {candidate}
       </h3>
-      <p className="text-muted-foreground">{gt`This patch added the same lines at the same positions. A unique link to the commit is unconfirmed.`}</p>
+      <p className="text-muted-foreground">
+        {turn.patchLines ? (
+          <>
+            {turn.patchLines
+              .map((line, index) => "L" + line + " → L" + turn.lines[index])
+              .join(", ")}{" "}
+            · {gt`Unconfirmed`}
+          </>
+        ) : (
+          gt`This patch added the same lines at the same positions. A unique link to the commit is unconfirmed.`
+        )}
+      </p>
       <pre className="max-h-40 overflow-auto rounded bg-muted p-2">{turn.patch}</pre>
       <Button
         size="sm"

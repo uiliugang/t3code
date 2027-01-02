@@ -1,11 +1,24 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+  WS_METHODS,
+  WsRpcGroup,
+} from "@t3tools/contracts";
+import { findAssistantCitationText } from "@t3tools/shared/assistantCitations";
+import { bookmarkPassage } from "@t3tools/shared/bookmarkBlocks";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Redacted from "effect/Redacted";
+import * as RpcTest from "effect/rpc/RpcTest";
+import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ServerConfig from "./config.ts";
@@ -42,7 +55,9 @@ it.effect(
       const second = yield* execute(phone, { type: "unlock", key: key.key });
       if (first.type !== "unlocked" || second.type !== "unlocked")
         return assert.fail("unlock failed");
-      const { proof } = first;
+      const { proof, ownerId } = first;
+      if (!ownerId) return assert.fail("missing bookmark owner");
+      assert.equal(second.ownerId, ownerId);
       assert.equal((yield* execute(phone, { type: "list", proof })).type, "locked");
       assert.equal(
         (yield* execute(phone, { type: "unlock", key: Redacted.make("invalid") })).type,
@@ -50,7 +65,9 @@ it.effect(
       );
       const block = "    private_code()\n    next()";
       const code = "~~~ts\n" + block + "\n~~~";
-      const body = "first\n\n" + code + "\n\nsecond\n\n" + code;
+      const firstParagraph = "long introduction ".repeat(200).trim();
+      const before = firstParagraph + "\n\n" + code + "\n\nsecond\n\n";
+      const body = before + code + "\n\nlast";
       yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
     VALUES ('p','Private','/project','[]','0','0')`;
       yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,provider_instance_id,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
@@ -79,17 +96,43 @@ it.effect(
         saved,
       );
       const read = { type: "read", id, proof: second.proof } as const;
-      assert.deepEqual(yield* execute(phone, read), {
+      const citation = yield* execute(phone, read);
+      if (citation.type !== "content" || !citation.bookmarkTextHash)
+        return assert.fail("missing bookmark text hash");
+      const start = firstParagraph.length + " private_code() next() second".length;
+      const end = start + " private_code() next()".length;
+      assert.deepEqual(
+        findAssistantCitationText([firstParagraph, block, "second", block, "last"].join("\n"), {
+          start,
+          end,
+          text: citation.text,
+          prefix: "",
+          suffix: "",
+          bookmarkTextHash: citation.bookmarkTextHash,
+        }),
+        { start, end },
+      );
+      assert.deepEqual(citation, {
         type: "content",
         text: block,
+        citationStart: start,
+        bookmarkTextHash: citation.bookmarkTextHash,
         index: 2,
         kind: "code",
         version: source.version,
       });
+      const position = { kind: "code", index: 2, version: source.version } as const;
+      assert.deepEqual(bookmarkPassage(body, position), {
+        before,
+        selected: code,
+        after: "\n\nlast",
+      });
+      assert.equal(bookmarkPassage(before, position), null);
       const [record] = yield* sql`SELECT * FROM message_bookmarks`;
       assert.isFalse(Object.values(record!).join(" ").includes("private_code"));
       const list = yield* execute(phone, { type: "list", proof: second.proof });
       if (list.type !== "list") return assert.fail("list failed");
+      assert.equal(list.ownerId, ownerId);
       assert.equal(list.items.length, 1);
       assert.equal(list.items[0]?.note, "note");
       assert.equal(list.items[0]?.source?.project, "Private");
@@ -106,7 +149,64 @@ it.effect(
         (yield* execute(phone, { type: "remove", id, revision: 1, proof: foreign.proof })).type,
         "removed",
       );
-      yield* sql`INSERT INTO message_bookmark_restrictions SELECT owner,project_id FROM message_bookmarks`;
+      const access = {
+        type: "setProjectAccess",
+        ownerId,
+        projectId: ProjectId.make("p"),
+        readable: false,
+      } as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.messageBookmarks
+          > => tag !== WS_METHODS.messageBookmarks,
+        ),
+      );
+      const manager = yield* sessions.issue({
+        scopes: [AuthOrchestrationReadScope, AuthAccessWriteScope],
+      });
+      const handler = group.toLayerHandler(WS_METHODS.messageBookmarks, (input) =>
+        execute(manager.sessionId, input),
+      );
+      const reader = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+      );
+      const rejected = yield* reader[WS_METHODS.messageBookmarks](access).pipe(Effect.flip);
+      assert.equal(rejected._tag, "EnvironmentAuthorizationError");
+      const admin = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(manager.scopes))),
+      );
+      const manage = admin[WS_METHODS.messageBookmarks];
+      assert.equal((yield* manage(access)).type, "ok");
+      assert.equal((yield* manage(access)).type, "ok");
+      const narrow = yield* sessions.issue({ scopes: [AuthOrchestrationReadScope] });
+      assert.equal(
+        (yield* execute(narrow.sessionId, { ...access, readable: true })).type,
+        "unavailable",
+      );
+      assert.equal((yield* execute(session, create)).type, "unavailable");
+      assert.equal(
+        (yield* execute(phone, { type: "inspect", ...target, proof: foreign.proof })).type,
+        "content",
+      );
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES ('q','Other','/other','[]','0','0')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,provider_instance_id,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES ('u','q','Other','test','test','test','test','0','0','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES ('n','u','assistant',0,'0','0',json_object('text',${body}))`;
+      assert.equal(
+        (yield* execute(session, {
+          type: "inspect",
+          threadId: ThreadId.make("u"),
+          messageId: MessageId.make("n"),
+          proof,
+        })).type,
+        "content",
+      );
       const denied = yield* execute(session, { type: "list", proof, cursor: list.cursor });
       if (denied.type !== "list") return assert.fail("access change ignored");
       assert.isNull(denied.items[0]?.source);
@@ -122,7 +222,7 @@ it.effect(
       } as const;
       assert.equal((yield* execute(session, edit)).type, "ok");
       assert.equal((yield* execute(phone, { ...edit, proof: second.proof })).type, "conflict");
-      yield* sql`DELETE FROM message_bookmark_restrictions`;
+      assert.equal((yield* manage({ ...access, readable: true })).type, "ok");
       assert.equal((yield* execute(phone, read)).type, "content");
       const whole = yield* execute(session, { ...create, kind: "message", index: 0 });
       if (whole.type !== "saved") return assert.fail("whole message missing");
@@ -134,6 +234,7 @@ it.effect(
         index: 2,
         version: source.version,
         text: "second",
+        citationStart: firstParagraph.length + " private_code() next() ".length,
       });
       yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text',${code}),updated_at='1'`;
       assert.equal((yield* execute(phone, read)).type, "unavailable");
@@ -224,7 +325,14 @@ it.effect(
       if (renamedThread.type !== "list") return assert.fail("thread rename ignored");
       assert.equal(renamedThread.items[0]?.source?.thread, "T2");
 
-      yield* sql`INSERT INTO message_bookmark_restrictions SELECT owner, project_id FROM message_bookmarks`;
+      if (!webLogin.ownerId) return assert.fail("missing bookmark owner");
+      const access = {
+        type: "setProjectAccess",
+        ownerId: webLogin.ownerId,
+        projectId: ProjectId.make("p"),
+        readable: false,
+      } as const;
+      assert.equal((yield* execute(web, access)).type, "ok");
       const restricted = yield* execute(web, {
         type: "list",
         proof,
@@ -268,7 +376,7 @@ it.effect(
       assert.equal(editedList.items[0]?.title, "回滚检查");
       assert.isNull(editedList.items[0]?.source);
 
-      yield* sql`DELETE FROM message_bookmark_restrictions`;
+      assert.equal((yield* execute(web, { ...access, readable: true })).type, "ok");
       const restored = yield* execute(web, { type: "list", proof, cursor: editedList.cursor });
       if (restored.type !== "list") return assert.fail("restored access ignored");
       assert.equal(restored.items[0]?.source?.project, "HiddenProject");

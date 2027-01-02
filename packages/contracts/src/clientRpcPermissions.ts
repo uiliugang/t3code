@@ -250,6 +250,14 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.messageBookmarks &&
+    typeof input === "object" &&
+    input !== null &&
+    "type" in input &&
+    input.type === "setProjectAccess"
+  )
+    return [AuthOrchestrationReadScope, AuthAccessWriteScope];
   if (method === WS_METHODS.previewTests) {
     const action =
       typeof input === "object" && input !== null && "action" in input ? input.action : null;

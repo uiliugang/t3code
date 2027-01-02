@@ -14,8 +14,15 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import type { AuthSessionId } from "@t3tools/contracts";
 import { sanitize } from "./debugPlan.ts";
 
-function readSelection(href: string, selector: string) {
-  return `location.href === ${JSON.stringify(href)} ? document.querySelector(${JSON.stringify(selector)})?.innerText?.slice(0,2000) : null`;
+const truncated = "[truncated]\n";
+const selectionLimit = 2000;
+
+export function readSelection(href: string, selector: string) {
+  return `(() => {
+    if (location.href !== ${JSON.stringify(href)}) return null;
+    const text = document.querySelector(${JSON.stringify(selector)})?.innerText;
+    return text?.length > ${selectionLimit} ? ${JSON.stringify(truncated)} + text.slice(0,${selectionLimit}) : text;
+  })()`;
 }
 const blocked = new RuntimeDebugError({
   message:
@@ -171,7 +178,7 @@ export const makeBrowserReplay = Effect.gen(function* () {
           );
         if (step.action === "read") {
           if (typeof result !== "string") return yield* blocked;
-          evidence.push(selector + " → " + sanitize(result, 2000));
+          evidence.push(selector + " → " + sanitize(result, selectionLimit + truncated.length));
         }
       }
       if (plan) {
@@ -197,15 +204,20 @@ export const makeBrowserReplay = Effect.gen(function* () {
 });
 
 // A disconnected host may never receive the final clear. The page also expires the sink itself.
-function browserCollector(key: string, url: string, deadline: number) {
+export function browserCollector(key: string, url: string, deadline: number) {
   return `(() => {
     const key=${JSON.stringify(key)};
     if (location.href!==${JSON.stringify(url)} || Object.hasOwn(globalThis,key)) return false;
     const stop=Math.min(Date.now()+30000,${deadline});
     const rows=[];
+    let incomplete=false;
     const sink={
-      push(row){ if(Date.now()<stop && rows.length<32 && typeof row==="string") rows.push(row.slice(0,512)); },
-      take(){ const text=rows.join("\\n"); sink.clear(); return text; },
+      push(row){
+        if(Date.now()>=stop || typeof row!=="string") return;
+        if(rows.length>=32 || row.length>512) incomplete=true;
+        if(rows.length<32) rows.push(row.slice(0,512));
+      },
+      take(){ const text=(incomplete ? ${JSON.stringify(truncated)} : "")+rows.join("\\n"); sink.clear(); return text; },
       clear(){ rows.length=0; if(globalThis[key]===sink) delete globalThis[key]; }
     };
     globalThis[key]=sink;

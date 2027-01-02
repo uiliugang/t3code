@@ -38,7 +38,16 @@ export function TaskBudgetNotice({
       : null,
   );
   const notices = data?.filter(
-    (budget) => budget.status !== "open" || budget.exhausted.length || budget.warning.length,
+    (budget) =>
+      budget.status !== "open" ||
+      budget.exhausted.length ||
+      budget.warning.length ||
+      (threadId &&
+        taskBudgetMetrics.some((metric) => {
+          const limit = { ...budget.defaults, ...budget.overrides }[metric];
+          const used = metric === "minutes" ? budget.used.seconds / 60 : budget.used[metric];
+          return limit != null && used > 0 && used >= limit;
+        })),
   );
   if (!notices?.length) return null;
   return (

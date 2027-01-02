@@ -247,6 +247,8 @@ const routingCredential = Context.Reference<{
 const credentialNamespace = Symbol("pullRequestCredentialNamespace");
 const checksAskedAt = Symbol("pullRequestChecksAskedAt");
 const refillFailed = Symbol("pullRequestListRefillFailed");
+export const truncatedWithoutCursor = Symbol("pullRequestListTruncatedWithoutCursor");
+export type ListResult = PullRequestListResult & { readonly [truncatedWithoutCursor]?: boolean };
 export const checkoutRoot = Symbol("pullRequestCheckoutRoot");
 export type CheckoutRef = PullRequestRef & { readonly [checkoutRoot]?: string };
 type CredentialRef = CheckoutRef & { readonly [credentialNamespace]?: string };
@@ -260,7 +262,7 @@ export class PullRequestService extends Context.Service<
         readonly brief?: boolean;
       },
       workspaceRoot?: string,
-    ) => Effect.Effect<PullRequestListResult, PullRequestError>;
+    ) => Effect.Effect<ListResult, PullRequestError>;
     readonly listStats: (
       input: PullRequestListStatsInput,
     ) => Effect.Effect<PullRequestListStatsResult, PullRequestError>;
@@ -3033,8 +3035,10 @@ const make = Effect.gen(function* () {
     }
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();
 
+    let incomplete = false;
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
+      else if (batch.truncated) incomplete = true;
     }
     const entries = batches
       .flatMap((batch) => batch.entries)
@@ -3070,7 +3074,8 @@ const make = Effect.gen(function* () {
         providers,
         entries,
         errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-        truncated: batches.some((batch) => batch.truncated) || Object.keys(nextCursors).length > 0,
+        truncated: incomplete || Object.keys(nextCursors).length > 0,
+        ...(incomplete && { [truncatedWithoutCursor]: true }),
         nextCursors,
       },
       expiresAt,

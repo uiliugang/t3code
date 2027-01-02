@@ -12,6 +12,7 @@ import * as Path from "effect/Path";
 import {
   VcsRepositoryDetectionError,
   VcsUnsupportedOperationError,
+  type AuthSessionId,
   type CodeProvenanceSummaryInput,
   TextGeneratorError,
   type CodeProvenanceInput,
@@ -26,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 
 import { makeCodeProvenance } from "./CodeProvenance.ts";
+import * as PayloadSigner from "../auth/PayloadSigner.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -53,6 +55,7 @@ export class ReviewService extends Context.Service<
     readonly codeProvenance: (
       input: CodeProvenanceInput,
       readHistory: boolean,
+      sessionId?: AuthSessionId,
     ) => Effect.Effect<CodeProvenanceResult, ReviewDiffPreviewError>;
     readonly getBranchCommits: (
       input: ReviewBranchCommitsInput,
@@ -168,11 +171,38 @@ export const make = Effect.gen(function* () {
   });
 
   const trace = yield* makeCodeProvenance;
+  const summarySigner = yield* PayloadSigner.make("code-provenance-summaries");
   const codeProvenance: ReviewService["Service"]["codeProvenance"] = Effect.fn(
     "ReviewService.codeProvenance",
-  )(function* (input, readHistory) {
+  )(function* (input, readHistory, sessionId) {
     yield* assertWorkspaceBoundCwd("ReviewService.codeProvenance", input.cwd);
-    return yield* trace(input, readHistory);
+    const result = yield* trace(input, readHistory);
+    if (!sessionId || !readHistory || result.stale || !result.turns.length) return result;
+    // Only a fresh authorized match can unlock a locally cached summary, including on-device output.
+    return yield* Effect.gen(function* () {
+      const selection = fileContentRevision(
+        yield* encodeEvidence([
+          sessionId,
+          result.root,
+          result.revision,
+          input.cwd,
+          input.repositoryTarget,
+          input.path,
+          input.version,
+          input.side,
+          input.blob,
+          input.startLine,
+          result.verifiedLines ?? input.lines,
+        ]),
+      );
+      const summaryKeys: Record<string, string> = {};
+      for (const turn of result.turns) {
+        if (!turn.messages.length) continue;
+        const digest = fileContentRevision(yield* encodeEvidence(turn));
+        summaryKeys[digest] = yield* summarySigner.sign(selection + "/" + digest);
+      }
+      return { ...result, summaryKeys };
+    }).pipe(Effect.orElseSucceed(() => result));
   });
   return ReviewService.of({
     codeProvenance,

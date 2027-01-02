@@ -474,6 +474,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
+      budgetAdmission:
+        limited.client?.linked === true && limited.client.access !== "read-only"
+          ? request.headers[McpInvocationContext.BUDGET_ADMISSION_HEADER]
+          : undefined,
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]

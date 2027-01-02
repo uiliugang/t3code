@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -164,6 +165,57 @@ const readFromRestart = Effect.fn("test.readFromRestart")(function* () {
     return yield* read(yield* TaskBudgets.TaskBudgets);
   }).pipe(Effect.provide(Layer.fresh(TaskBudgets.layer)));
 });
+
+it.effect("retains the final overage without asking for more budget when the root finishes", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("final");
+    yield* budgets.begin(a.admission);
+    yield* budgets.record([a.report(1000)]);
+    assert.equal((yield* read(budgets)).status, "draining");
+    yield* budgets.record([a.done, a.report(1150)]);
+    const final = yield* readFromRestart();
+    assert.equal(final.status, "open");
+    assert.deepEqual(final.exhausted, []);
+    assert.deepEqual(final.warning, []);
+    assert.equal(final.used.tokens, 1150);
+    assert.equal(final.defaults.tokens, 1000);
+    assert.deepEqual(Option.getOrThrow(yield* Stream.runHead(budgets.subscribe())), []);
+    const next = request("next");
+    assert.isNotNull(yield* budgets.begin(next.admission));
+    const extended = yield* budgets.change({
+      threadId: root,
+      revision: final.revision,
+      action: { type: "extend", amounts: { tokens: 500 } },
+    });
+    assert.equal(extended.overrides.tokens, 1500);
+    assert.equal(extended.used.tokens, 1150);
+    assert.isNull(yield* budgets.begin(next.admission));
+  }).pipe(Effect.provide(layerWith({ tokens: 1000 }))),
+);
+
+it.effect("keeps queued work paused after a draining extension is overtaken by final usage", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const sql = yield* SqlClient.SqlClient;
+    const a = request("in-flight");
+    yield* budgets.begin(a.admission);
+    yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+      VALUES ('queued',${root},2,'codex','queued','2026-01-01T00:00:00.000Z','{}')`;
+    yield* budgets.record([a.report(1000)]);
+    yield* budgets.change({
+      threadId: root,
+      revision: 0,
+      action: { type: "extend", amounts: { tokens: 100 } },
+    });
+    yield* budgets.record([a.report(1150), a.done]);
+    const view = yield* readFromRestart();
+    assert.equal(view.status, "paused");
+    assert.equal(view.used.tokens, 1150);
+    assert.equal(view.overrides.tokens, 1100);
+  }).pipe(Effect.provide(layerWith({ tokens: 1000 }))),
+);
 
 it.effect(
   "counts overlapping execution once, and gates starts on the clock without a usage report",
@@ -387,8 +439,277 @@ it.effect(
       assert.isTrue(result.incompleteCost);
       assert.equal(result.used.tokens, 1000);
       assert.equal(result.used.usd, 1);
+      assert.deepEqual(result.members, [
+        { threadId: root, tokens: 600, usd: 0.6 },
+        { ...child, tokens: 400, usd: 0.4 },
+      ]);
       assert.equal(result.status, "draining");
+      const independent = request("same-id", child.threadId);
+      assert.isNull(yield* budgets.begin(independent.admission));
+      yield* budgets.record([independent.report(50)]);
+      assert.equal((yield* read(budgets, child.threadId)).used.tokens, 50);
+      assert.deepEqual((yield* readFromRestart()).members, result.members);
     }).pipe(Effect.provide(layerWith({ tokens: 1000, agents: 1 }))),
+);
+
+it.effect("keeps other reservations when the second grant starts before the first is refused", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const child = { environmentId: EnvironmentId.make("box"), threadId: ThreadId.make("child") };
+    const grant = (id: string) =>
+      budgets.admitRemote(root, child, { id, action: "agents", reserve: true });
+    const release = (id: string) =>
+      budgets.admitRemote(root, child, {
+        id: "release-" + id,
+        action: "agents",
+        reserve: false,
+        releaseGrantId: id,
+      });
+    const usage = { tokens: 0, usd: 0, incompleteTokens: false, incompleteCost: false };
+    assert.isNull(yield* budgets.begin(request("owner").admission));
+    yield* budgets.reportRemote(root, child, usage);
+    assert.isTrue(yield* grant("a"));
+    assert.isTrue(yield* grant("b"));
+    yield* budgets.reportRemote(root, child, { ...usage, agents: 1 });
+    assert.isFalse(yield* grant("c"));
+    assert.isTrue(yield* release("a"));
+    assert.isTrue(yield* grant("c"));
+    yield* budgets.reportRemote(root, child, { ...usage, agents: 1, tokens: 10 });
+    assert.isTrue(yield* release("a"));
+    assert.isFalse(yield* grant("d"));
+    assert.isTrue(yield* release("c"));
+    assert.isTrue(yield* grant("d"));
+    assert.equal((yield* read(budgets)).used.agents, 2);
+  }).pipe(Effect.provide(layerWith({ agents: 3 }))),
+);
+
+it.effect("returns only a refused nested launch's grant to its owner", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const child = { environmentId: EnvironmentId.make("box"), threadId: ThreadId.make("b") };
+    assert.isNull(yield* budgets.begin(request("owner").admission));
+    yield* budgets.reportRemote(root, child, {
+      tokens: 0,
+      usd: 0,
+      incompleteTokens: false,
+      incompleteCost: false,
+    });
+    const answer = Effect.fnUntraced(function* () {
+      const admission = yield* budgets.waitForAdmission(child.threadId, undefined);
+      assert.isTrue(yield* budgets.admitRemote(root, child, admission));
+      yield* budgets
+        .waitForAdmission(child.threadId, "allow:" + admission.id)
+        .pipe(Effect.forkScoped);
+      return admission;
+    });
+    const b = request("b", child.threadId).admission;
+    const start = yield* budgets
+      .begin({
+        ...b,
+        thread: {
+          ...b.thread,
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("owner"),
+            threadId: root,
+            title: "Owner",
+            budgetAdmission: true,
+          },
+        },
+      })
+      .pipe(Effect.forkChild);
+    yield* answer();
+    assert.isNull(yield* Fiber.join(start));
+    const race = request("lost-race", ThreadId.make("lost-race"), child.threadId);
+    const racing = yield* budgets.begin(race.admission).pipe(Effect.forkChild);
+    const reserved = yield* budgets.waitForAdmission(child.threadId, undefined);
+    assert.isTrue(yield* budgets.admitRemote(root, child, reserved));
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO task_budget_requests(id, root_id, usage) SELECT ${race.admission.attempt.id}, root_id, usage FROM task_budget_requests WHERE id = ${b.attempt.id}`;
+    const returned = yield* budgets.waitForAdmission(child.threadId, "allow:" + reserved.id);
+    assert.equal(returned.releaseGrantId, reserved.id);
+    assert.isTrue(yield* budgets.admitRemote(root, child, returned));
+    yield* budgets.waitForAdmission(child.threadId, "allow:" + returned.id).pipe(Effect.forkScoped);
+    assert.isNotNull(yield* Fiber.join(racing));
+    const reserve = yield* budgets.reserveRemote(child.threadId, "c").pipe(Effect.forkChild);
+    const grant = yield* answer();
+    assert.isNull(yield* Fiber.join(reserve));
+    const nested = request("nested", ThreadId.make("nested"), child.threadId);
+    const launch = yield* budgets.begin(nested.admission).pipe(Effect.forkChild);
+    const started = yield* answer();
+    assert.isNull(yield* Fiber.join(launch));
+    const usage = yield* budgets.linkedUsage(child.threadId);
+    assert.deepEqual(usage?.agentGrantIds, [started.id]);
+    yield* budgets.reportRemote(root, child, usage!);
+    assert.isTrue(
+      yield* budgets.admitRemote(root, child, {
+        id: "late-release",
+        action: "agents",
+        reserve: false,
+        releaseGrantId: started.id,
+      }),
+    );
+    assert.isNotNull(yield* budgets.check(root, "agents"));
+    const lost = yield* budgets.reserveRemote(child.threadId, "c", true).pipe(Effect.forkChild);
+    const first = yield* budgets.waitForAdmission(child.threadId, undefined);
+    assert.isTrue(
+      yield* budgets.admitRemote(root, { ...child, threadId: ThreadId.make("other") }, first),
+    );
+    assert.isNotNull(yield* budgets.check(root, "agents"));
+    assert.isTrue(yield* budgets.admitRemote(root, child, first));
+    yield* TestClock.adjust("15 seconds");
+    assert.isNotNull(yield* Fiber.join(lost));
+    assert.isTrue((yield* read(budgets, child.threadId)).remotePending);
+    const release = yield* budgets.reserveRemote(child.threadId, "c", true).pipe(Effect.forkChild);
+    const receipt = yield* answer();
+    assert.equal(receipt.releaseGrantId, grant.id);
+    assert.isNull(yield* Fiber.join(release));
+    assert.isFalse((yield* read(budgets, child.threadId)).remotePending);
+    assert.isNull(yield* budgets.check(root, "agents"));
+    assert.equal((yield* read(budgets)).used.agents, 2);
+    const retry = yield* budgets.reserveRemote(child.threadId, "c").pipe(Effect.forkChild);
+    const replacement = yield* answer();
+    assert.isNull(yield* Fiber.join(retry));
+    assert.notEqual(replacement.id, grant.id);
+    yield* budgets.markRemoteUncertain(child.threadId, "c");
+    assert.isTrue(yield* budgets.admitRemote(root, child, receipt));
+    assert.isTrue((yield* read(budgets, child.threadId)).uncertain);
+    yield* budgets.reportRemote(root, child, { ...usage!, agents: 2 });
+    assert.isNotNull(yield* budgets.check(root, "agents"));
+    yield* budgets.change({
+      threadId: root,
+      revision: 0,
+      action: { type: "extend", amounts: { agents: 1 } },
+    });
+    assert.isNotNull(yield* budgets.check(root, "agents"));
+  }).pipe(Effect.provide(layerWith({ agents: 3 }))),
+);
+
+it.effect("lets a user take over a drained delegation but still verifies peer follow-ups", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const sql = yield* SqlClient.SqlClient;
+    const delegatedFrom = {
+      environmentId: EnvironmentId.make("owner"),
+      threadId: ThreadId.make("parent"),
+      title: "Parent",
+      budgetAdmission: true as const,
+    };
+    const start = request("managed");
+    const managed = (input: typeof start.admission) => ({
+      ...input,
+      thread: { ...input.thread, delegatedFrom },
+    });
+    const first = yield* budgets.begin(managed(start.admission)).pipe(Effect.forkChild);
+    const admission = yield* budgets.waitForAdmission(root, undefined);
+    const follower = yield* budgets
+      .waitForAdmission(root, "allow:" + admission.id)
+      .pipe(Effect.forkScoped);
+    assert.isNull(yield* Fiber.join(first));
+    yield* Fiber.interrupt(follower);
+    yield* budgets.record([start.report(10), start.done]);
+    assert.isNull(yield* budgets.check(root, undefined, true));
+    const user = request("user");
+    const peer = request("peer");
+    for (const {
+      admission: { run },
+    } of [user, peer]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${run.userMessageId}, ${root}, ${run.id}, 'user', 0, '2026-01-01', '2026-01-01',
+          ${JSON.stringify(run === user.admission.run ? { createdBy: "user" } : { createdBy: "agent", linkedSender: delegatedFrom })})`;
+    }
+    assert.isNull(yield* budgets.begin(managed(user.admission)));
+    assert.isNull(yield* budgets.check(root));
+    assert.isNull(yield* budgets.begin({ ...managed(user.admission), retryOrdinal: 2 }));
+    const wake = request("local-wake");
+    assert.isNull(yield* budgets.begin(managed(wake.admission)));
+    yield* budgets.record([user.done, wake.done]);
+    const continuation = request("continuation");
+    assert.isNull(
+      yield* budgets.begin({ ...managed(continuation.admission), automaticRetry: true }),
+    );
+    yield* budgets.record([continuation.done]);
+    const followUp = yield* budgets.begin(managed(peer.admission)).pipe(Effect.forkChild);
+    const next = yield* budgets.waitForAdmission(root, undefined);
+    yield* budgets.waitForAdmission(root, "deny:" + next.id).pipe(Effect.forkScoped);
+    assert.isNotNull(yield* Fiber.join(followUp));
+  }).pipe(Effect.provide(layerWith({}, false))),
+);
+
+it.effect("retires only the settled child's unused retries on a verified final receipt", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const child = { environmentId: EnvironmentId.make("box"), threadId: ThreadId.make("child") };
+    const other = { ...child, threadId: ThreadId.make("other") };
+    const usage = { tokens: 10, usd: 0, incompleteTokens: false, incompleteCost: false };
+    const receipt = { ...usage, retries: 0 };
+    assert.isNull(yield* budgets.begin(request("owner").admission));
+    for (const remote of [child, other]) {
+      yield* budgets.reportRemote(root, remote, receipt);
+      assert.isTrue(
+        yield* budgets.admitRemote(root, remote, {
+          id: remote.threadId,
+          action: "retries",
+          reserve: true,
+        }),
+      );
+    }
+    yield* budgets.reportRemote(root, child, receipt);
+    yield* budgets.reportRemote(root, child, usage, "finished-task");
+    yield* budgets.reportRemote(root, child, { ...receipt, tokens: 9 }, "finished-task");
+    assert.isNotNull(yield* budgets.check(root, "retries"));
+    const sql = yield* SqlClient.SqlClient;
+    for (const id of ["finished-task", "other-task"]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+        VALUES (${id}, ${root}, 'node', 'codex', 'app_owned', 'running', '2026-01-01',
+          ${JSON.stringify({ remoteChild: child, status: "running", result: null })})`;
+    }
+    for (const id of ["finished-task", "other-task"])
+      yield* budgets.reportRemote(root, child, receipt, id);
+    assert.isTrue(yield* budgets.hasRemoteRetry(root, child));
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'interrupted',
+        payload_json = ${JSON.stringify({ remoteChild: child, status: "interrupted", result: "Stopped" })}`;
+    yield* budgets.reportRemote(root, child, receipt, "finished-task");
+    assert.isTrue(yield* budgets.hasRemoteRetry(root, child));
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET
+        payload_json = json_set(payload_json, '$.remoteChild.stoppedThere', json('true'))`;
+    yield* budgets.reportRemote(root, child, receipt, "finished-task");
+    assert.isNull(yield* budgets.check(root, "retries"));
+    assert.isNull(yield* budgets.begin({ ...request("owner").admission, retryOrdinal: 2 }));
+    assert.isNotNull(yield* budgets.check(root, "retries"));
+    yield* budgets.reportRemote(root, other, { ...receipt, retries: 1 }, "finished-task");
+    assert.equal((yield* read(budgets)).used.retries, 2);
+    assert.isNotNull(yield* budgets.check(root, "retries"));
+  }).pipe(Effect.provide(layerWith({ retries: 2 }))),
+);
+
+it.effect("fails closed when the owner cannot confirm a linked start", () =>
+  Effect.gen(function* () {
+    const budgets = yield* TaskBudgets.TaskBudgets;
+    const a = request("disconnected");
+    const start = yield* budgets
+      .begin({
+        ...a.admission,
+        thread: {
+          ...a.admission.thread,
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("owner"),
+            threadId: ThreadId.make("parent"),
+            title: "Parent",
+            budgetAdmission: true,
+          },
+        },
+      })
+      .pipe(Effect.forkChild);
+    const requestForOwner = yield* budgets.waitForAdmission(root, undefined);
+    yield* budgets
+      .waitForAdmission(ThreadId.make("different"), "allow:" + requestForOwner.id)
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("15 seconds");
+    assert.isNotNull(yield* Fiber.join(start));
+    assert.deepEqual(Option.getOrThrow(yield* Stream.runHead(budgets.subscribe(root))), []);
+  }).pipe(Effect.provide(layerWith({}, false))),
 );
 
 it.effect(
@@ -645,9 +966,9 @@ it.effect("marks an unresolved remote reservation uncertain until manually relea
     assert.isNull(yield* budgets.begin(a.admission));
     yield* budgets.record([a.report(0, 0, 0), a.done]);
     const first = yield* budgets.reserveRemoteSlot(root, "remote-slot");
-    assert.deepEqual(first, { blocked: null, existing: false });
+    assert.deepEqual(first, { blocked: null, existing: false, tracked: true });
     const again = yield* budgets.reserveRemoteSlot(root, "remote-slot");
-    assert.deepEqual(again, { blocked: null, existing: true });
+    assert.deepEqual(again, { blocked: null, existing: true, tracked: true });
     yield* budgets.markRemoteUncertain(root, "remote-slot");
     const held = yield* read(budgets);
     assert.isTrue(held.uncertain);

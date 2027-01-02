@@ -94,6 +94,9 @@ const Review = Schema.Struct({
   model: ModelSelection,
   status: Schema.Literals(["running", "completed", "failed"]),
   report: Schema.String,
+  usage: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  estimate: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  rate: Schema.optionalKey(Schema.String),
   version: Schema.String,
   durationMs: Schema.NullOr(Schema.Number),
 });
@@ -135,6 +138,7 @@ export const ModelComparison = Schema.Struct({
   baselines: Schema.Array(ComparisonBaseline),
   candidates: Schema.Array(ComparisonCandidate),
   review: Schema.NullOr(Review),
+  reviewRates: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   version: Schema.String,
 });
 export type ModelComparison = typeof ModelComparison.Type;

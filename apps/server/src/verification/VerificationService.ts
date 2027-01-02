@@ -93,6 +93,10 @@ const isStartInput = Schema.is(VerificationStartInput);
 const terminal = (run: Run) => ["passed", "failed", "cancelled"].includes(run.status);
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const attemptId = (run: Run, n: number) => VerificationAttemptId.make(run.id + "-" + n);
+const pausedWithoutCandidate = (attempt: VerificationAttempt | undefined) =>
+  attempt?.decision === "pause" &&
+  attempt.reasonCode === "candidate_incomplete" &&
+  !attempt.manifest;
 const clampMessage = (message: string | null | undefined) =>
   message && message.trim() ? message.trim().slice(0, 1000) : null;
 const make = Effect.gen(function* () {
@@ -338,6 +342,8 @@ const make = Effect.gen(function* () {
     decided: VerificationAttempt,
     lastAttempt?: VerificationAttempt,
   ) {
+    if (decided.decision === "accept_for_review")
+      yield* checks.authorize(run.projectId, run.frozenSpec);
     const finished = yield* items
       .finishVerification({
         workItemId: run.workItemId,
@@ -394,19 +400,33 @@ const make = Effect.gen(function* () {
       deadline,
       budget.attemptTimeoutMinutes,
     );
-    if (!kept) {
-      if (!attempt.manifest)
+    if (!attempt.manifest) {
+      // Without a candidate we cannot distinguish user edits from the executor's changes.
+      if (!pausedWithoutCandidate(attempt))
         return yield* new VerificationError({
           code: "execution",
           reasonCode: "candidate_incomplete",
-          message: "No candidate snapshot was captured. Automatic rollback was skipped.",
+          message:
+            "No candidate snapshot was captured. Restore the best snapshot or baseline before resuming. Otherwise the run will fail and keep your edits.",
         });
+      const expected = best ?? { ...attempt, manifest: baselineManifest };
+      if ((yield* executor.driftedRepositories(run, expected)).length)
+        return yield* finish(run, {
+          ...attempt,
+          decision: "stop",
+          decisionMessage:
+            "The workspace differs from the last kept tree or baseline. Edits were preserved.",
+          finishedAt: iso(yield* Clock.currentTimeMillis),
+        });
+    } else if (!kept) {
       yield* executor.restoreBest(run, best?.manifest ?? baselineManifest, attempt.manifest);
     }
     const finishedAt = yield* Clock.currentTimeMillis;
     const done = attempt.sequence >= budget.maxAttempts || finishedAt >= deadline || targetReached;
     const decisionMessage = clampMessage(
-      `${kept ? "Keep" : "Revert"}: metric ${value ?? "unavailable"}, previous best ${bestMetricValue}. ${reasonCode ?? (kept ? "Improved." : "Insufficient improvement.")} ${attempt.decisionMessage ?? ""}`,
+      attempt.manifest
+        ? `${kept ? "Keep" : "Revert"}: metric ${value ?? "unavailable"}, previous best ${bestMetricValue}. ${reasonCode ?? (kept ? "Improved." : "Insufficient improvement.")} ${attempt.decisionMessage ?? ""}`
+        : "No candidate snapshot was captured. The workspace matches the last kept tree or baseline.",
     );
     const decided: VerificationAttempt = {
       ...attempt,
@@ -422,8 +442,6 @@ const make = Effect.gen(function* () {
     if (done) {
       const winner = kept ? decided : best;
       if (!winner) return yield* finish(run, { ...decided, reasonCode: "budget_exhausted" });
-      // Finalizing verified the candidate, or restoreBest re-snapshotted every checkout under lease.
-      yield* checks.authorize(run.projectId, run.frozenSpec);
       return yield* finish(
         run,
         { ...winner, decision: "accept_for_review" },
@@ -464,6 +482,7 @@ const make = Effect.gen(function* () {
       run.mode === "optimize" &&
       run.baselineMetricValue !== undefined &&
       (attempt.reasonCode === null ||
+        (run.status === "finalizing" && pausedWithoutCandidate(attempt)) ||
         [
           "budget_exhausted",
           "check_timed_out",
@@ -1268,6 +1287,16 @@ const make = Effect.gen(function* () {
             }
             yield* restore(tracks.interrupt(run));
             const previous = yield* store.getAttempt(attemptId(run, run.attemptCount + 1));
+            if (
+              run.mode === "optimize" &&
+              run.baselineMetricValue !== undefined &&
+              pausedWithoutCandidate(previous)
+            ) {
+              const next = yield* transition(run, { status: "finalizing", pauseMessage: null });
+              yield* FiberMap.remove(fibers, run.id);
+              yield* schedule(next);
+              return { run: next };
+            }
             const reworkProtectedPath =
               run.mode === "agent_loop" &&
               run.baselineManifest !== null &&

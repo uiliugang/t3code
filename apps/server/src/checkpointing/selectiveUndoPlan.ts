@@ -140,20 +140,22 @@ function changedRanges(before: Text, after: Text) {
   const changes = diffArrays(lines(before), lines(after), { maxEditLength: 4096 });
   if (!changes) return [];
   let start = 0;
-  let edit: Edit | undefined;
-  const edits: Edit[] = [];
+  let beforeStart = 0;
+  const edits: Array<Edit & { beforeStart: number }> = [];
+  let edit: (typeof edits)[number] | undefined;
   for (const change of changes) {
     if (!change.added && !change.removed) {
       edit = undefined;
     } else {
       if (!edit) {
-        edit = { start, before: "", after: "" };
+        edit = { start, beforeStart, before: "", after: "" };
         edits.push(edit);
       }
       if (change.added) edit.after += change.value.join("");
       else edit.before += change.value.join("");
     }
     if (!change.removed) start += change.value.length;
+    if (!change.added) beforeStart += change.value.length;
   }
   return edits;
 }
@@ -194,7 +196,12 @@ export function planBlocks(
   const whole = source.before === null || source.after === null;
   const head = snapshot.during.length ? snapshot.during.at(-1)! : snapshot.initialHead;
   const blocks = edits.map((edit): SelectiveUndoBlock => {
-    const at = (text: Text) => (whole ? { value: text ?? "", start: 0 } : locate(base, edit, text));
+    const at = (text: Text) => {
+      if (whole) return { value: text ?? "", start: 0 };
+      // Neighbouring edits can change the anchors in the other snapshot.
+      if (text === source.before) return { value: edit.before, start: edit.beforeStart };
+      return locate(base, edit, text);
+    };
     const current = at(snapshot.current);
     const original = (current.start ?? edit.start) + 1;
     const committed = at(head);

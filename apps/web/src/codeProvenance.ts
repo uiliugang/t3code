@@ -42,6 +42,8 @@ import {
   provenanceLinesFingerprint,
   provenanceScopeFingerprint,
   readStoredProvenanceQuotes,
+  storeProvenanceSummary,
+  readProvenanceSummary,
   storedQuoteIdentityKey,
   writeStoredProvenanceQuotes,
   type PersistedOrigin,
@@ -122,13 +124,72 @@ export function useProvenanceLifetime() {
     [],
   );
 }
-export function rememberSummary(key: string, summary: string) {
+export function summaryIdentity(trace: Trace, turn: ProvenanceTurn) {
+  const { input, result } = trace;
+  const digest = evidenceDigest(turn);
+  const key = result?.summaryKeys?.[digest];
+  const identity = JSON.stringify([
+    trace.ref.environmentId,
+    trace.session,
+    trace.owner.environmentId,
+    trace.ownerSession,
+    input.cwd,
+    input.repositoryTarget,
+    input.path,
+    input.side,
+    input.startLine,
+    input.version,
+    input.blob,
+    provenanceLinesFingerprint(result?.verifiedLines ?? input.lines),
+    result?.revision,
+    digest,
+    key && fileContentRevision(key),
+  ]);
+  return { identity, key };
+}
+
+function cacheSummary(key: string, summary: string) {
   useProvenance.setState((state) => {
     const summaries = new Map(state.summaries);
     summaries.set(key, summary);
     if (summaries.size > 32) summaries.delete(summaries.keys().next().value!);
     return { summaries };
   });
+}
+
+export function summaryReadable(trace: Trace) {
+  const source = readSessionSnapshot(trace.ref.environmentId);
+  const owner = readSessionSnapshot(trace.owner.environmentId);
+  const shell = readShell(trace.ref);
+  return (
+    provenanceEnabled() &&
+    !trace.controller.signal.aborted &&
+    source.kind === "ready" &&
+    source.sessionId === trace.session &&
+    source.files &&
+    source.history &&
+    owner.kind === "ready" &&
+    owner.sessionId === trace.ownerSession &&
+    shell.generation === trace.generation &&
+    lastRemoval(trace, shell) <= trace.sequence
+  );
+}
+
+export function rememberSummary(trace: Trace, turn: ProvenanceTurn, summary: string) {
+  if (!summaryReadable(trace)) return;
+  const { identity, key } = summaryIdentity(trace, turn);
+  cacheSummary(identity, summary);
+  if (key) storeProvenanceSummary(identity, key, summary);
+}
+
+function restoreSummaries(trace: Trace) {
+  if (!trace.result?.summaryKeys || trace.result.stale || !summaryReadable(trace)) return;
+  for (const turn of trace.result.turns) {
+    const { identity, key } = summaryIdentity(trace, turn);
+    if (!key || useProvenance.getState().summaries.has(identity)) continue;
+    const summary = readProvenanceSummary(identity, key);
+    if (summary) cacheSummary(identity, summary);
+  }
 }
 
 /** Drops cached model summaries for revoked material, without generating anything. */
@@ -697,6 +758,7 @@ export function useTraceCode(ref: ScopedThreadRef | null, owner = ref) {
       { environmentId: ref.environmentId, input },
       { signal: trace.controller.signal },
     );
+    if (response._tag === "Success") restoreSummaries({ ...trace, result: response.value });
     updateTrace(trace, response._tag === "Success" ? { result: response.value } : { error: true });
   };
 }

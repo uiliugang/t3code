@@ -6,6 +6,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2StoredEvent,
+  type OrchestratorMcpThreadWaitResult,
   type ServerSettings,
   type TaskBudgetChange,
   type TaskBudgetMetric,
@@ -21,6 +22,8 @@ import {
 import * as BigDecimal from "effect/BigDecimal";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -37,6 +40,7 @@ import {
   priceUsage,
   type RateTable,
 } from "../usage/usagePricing.ts";
+import { OPEN_REMOTE_DELEGATED_TASK } from "./remoteDelegatedTask.ts";
 
 const Budget = Schema.Struct({
   view: TaskBudgetSnapshot,
@@ -55,10 +59,27 @@ const Budget = Schema.Struct({
   missingCosts: Schema.Number,
   remote: Schema.Array(Schema.String),
   pending: Schema.Array(Schema.String),
+  pendingGrants: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ slot: Schema.String, id: Schema.String })),
+  ),
   resumeAfterDrain: Schema.Boolean,
   blockedByFailure: Schema.Boolean,
   started: Schema.Boolean,
   linked: Schema.optionalKey(Schema.Boolean),
+  ownerAdmission: Schema.optionalKey(Schema.Boolean),
+  agentGrantIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  unattributedAgents: Schema.optionalKey(Schema.Record(Schema.String, Schema.Number)),
+  completed: Schema.optionalKey(Schema.Boolean),
+  grants: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        child: Schema.String,
+        id: Schema.String,
+        action: Schema.Literals(["agents", "retries"]),
+        ownerId: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
   ownershipVerified: Schema.optionalKey(Schema.Boolean),
   uncertainPending: Schema.optionalKey(Schema.Array(Schema.String)),
 });
@@ -200,7 +221,7 @@ function deadline(budget: Budget) {
   return runningSince + Math.max(0, minutes * threshold - budget.elapsedMs);
 }
 
-function denial(view: TaskBudgetSnapshot, action?: TaskBudgetMetric) {
+function denial({ view }: Budget, action?: TaskBudgetMetric) {
   if (view.status === "ended") return "This task has ended.";
   if (view.status !== "open") return "Task budget exhausted. Add budget to continue.";
   if (action && view.exhausted.includes(action)) {
@@ -265,6 +286,20 @@ function updateUsd(total: number, previous: number, current: number) {
 type RemoteChild = Pick<OrchestrationV2RemoteTaskChild, "environmentId" | "threadId">;
 const remoteRequest = (root: ThreadId, child: RemoteChild) =>
   "remote:" + JSON.stringify([root, child.environmentId, child.threadId]);
+type BudgetRequest = NonNullable<OrchestratorMcpThreadWaitResult["budgetRequest"]>;
+function withRemoteMember(view: TaskBudgetSnapshot, child: RemoteChild, usage: LinkedTaskUsage) {
+  const match = (member: TaskBudgetSnapshot["members"][number]) =>
+    member.environmentId === child.environmentId && member.threadId === child.threadId;
+  const entry = {
+    environmentId: child.environmentId,
+    threadId: child.threadId,
+    tokens: usage.tokens,
+    usd: usage.usd,
+  };
+  return view.members.some(match)
+    ? view.members.map((member) => (match(member) ? entry : member))
+    : [...view.members, entry];
+}
 const unknownRemote = { tokens: 0, usd: 0, incompleteTokens: true, incompleteCost: true };
 const retryRequest = (attempt: string, ordinal: number) => `retry:${ordinal}:${attempt}`;
 
@@ -273,7 +308,10 @@ interface Admission {
     OrchestrationV2AppThread,
     "id" | "projectId" | "title" | "lineage" | "delegatedFrom"
   >;
-  readonly run: Pick<OrchestrationV2Run, "id" | "ordinal" | "modelSelection" | "rootNodeId">;
+  readonly run: Pick<
+    OrchestrationV2Run,
+    "id" | "ordinal" | "modelSelection" | "rootNodeId" | "userMessageId"
+  >;
   readonly attempt: Pick<OrchestrationV2RunAttempt, "id" | "reason">;
   readonly automaticRetry: boolean;
   readonly retryOrdinal?: number;
@@ -292,6 +330,7 @@ export class TaskBudgets extends Context.Service<
     readonly check: (
       threadId: ThreadId,
       action?: "agents" | "retries",
+      incomingUserTurn?: boolean,
     ) => Effect.Effect<string | null, TaskBudgetError>;
     readonly reserveRemote: (
       threadId: ThreadId,
@@ -302,17 +341,34 @@ export class TaskBudgets extends Context.Service<
       threadId: ThreadId,
       id: string,
     ) => Effect.Effect<
-      { readonly blocked: string | null; readonly existing: boolean },
+      { readonly blocked: string | null; readonly existing: boolean; readonly tracked?: boolean },
       TaskBudgetError
     >;
     readonly markRemoteUncertain: (
       threadId: ThreadId,
       id: string,
     ) => Effect.Effect<void, TaskBudgetError>;
+    readonly waitForAdmission: (
+      threadId: ThreadId,
+      decision: string | undefined,
+    ) => Effect.Effect<BudgetRequest>;
+    readonly admitRemote: (
+      threadId: ThreadId,
+      child: RemoteChild,
+      request: BudgetRequest,
+    ) => Effect.Effect<boolean, TaskBudgetError>;
+    readonly linkedUsage: (
+      threadId: ThreadId,
+    ) => Effect.Effect<LinkedTaskUsage | undefined, TaskBudgetError>;
+    readonly hasRemoteRetry: (
+      threadId: ThreadId,
+      child: RemoteChild,
+    ) => Effect.Effect<boolean, TaskBudgetError>;
     readonly reportRemote: (
       threadId: ThreadId,
       child: RemoteChild,
       usage: LinkedTaskUsage,
+      settledTaskId?: string,
     ) => Effect.Effect<void, TaskBudgetError>;
     readonly begin: (input: Admission) => Effect.Effect<string | null, TaskBudgetError>;
     readonly record: (
@@ -345,8 +401,8 @@ const make = Effect.gen(function* () {
   });
 
   // A thread delegated from a linked environment belongs to its parent's budget. This
-  // environment only meters its subtree for the parent to enforce, even when local task
-  // budgets are off or its own project defaults would otherwise apply.
+  // environment meters its subtree even when local budgets are off or its own project
+  // defaults would otherwise apply.
   const isLinkedDelegated = Effect.fnUntraced(function* (threadId: ThreadId) {
     const [row] = yield* sql<{ linked: number }>`
       SELECT CASE WHEN EXISTS (
@@ -412,6 +468,7 @@ const make = Effect.gen(function* () {
     const budget = evaluate(next, now, confirmed);
     const { view } = budget;
     const notice =
+      !budget.completed &&
       view.status !== "ended" &&
       (view.noticeId > 0 || view.status !== "open") &&
       (view.warning.length > 0 || view.exhausted.length > 0 || view.status !== "open");
@@ -428,6 +485,7 @@ const make = Effect.gen(function* () {
       for (const member of view.members.slice(
         previous.started ? previous.view.members.length : 0,
       )) {
+        if (member.environmentId !== undefined) continue;
         yield* sql`INSERT OR IGNORE INTO task_budget_members(thread_id,root_id) VALUES (${member.threadId},${view.threadId})`;
       }
     }
@@ -437,7 +495,9 @@ const make = Effect.gen(function* () {
     if (previous.view.status !== "open" && view.status === "open" && !view.uncertain) {
       yield* PubSub.publish(
         resumptions,
-        view.members.map((member) => member.threadId),
+        view.members
+          .filter((member) => member.environmentId === undefined)
+          .map((member) => member.threadId),
       );
     }
     return view;
@@ -540,7 +600,16 @@ const make = Effect.gen(function* () {
           before,
           {
             ...before,
-            ...(action.type === "release" ? { pending: [], uncertainPending: [] } : {}),
+            completed: false,
+            ...(action.type === "release"
+              ? {
+                  pending: [],
+                  pendingGrants: [],
+                  uncertainPending: [],
+                  grants: [],
+                  unattributedAgents: {},
+                }
+              : {}),
             view: {
               ...view,
               defaults,
@@ -555,45 +624,312 @@ const make = Effect.gen(function* () {
     );
   }, Effect.mapError(storageError));
 
+  // Links are one-way. Wake the authenticated parent's long poll and accept an answer
+  // only for this pending start. No SQLite transaction spans the round trip.
+  const admissions = new Map<
+    string,
+    {
+      root: ThreadId;
+      request: BudgetRequest;
+      answer: Deferred.Deferred<boolean>;
+    }
+  >();
+  const requested = yield* PubSub.sliding<ThreadId>(256);
+  const askOwner = Effect.fn("TaskBudgets.askOwner")(function* (
+    root: ThreadId,
+    action: BudgetRequest["action"],
+    reserve = false,
+    options: { id?: string; releaseGrantId?: string } = {},
+  ) {
+    const id = options.id ?? SecureRandom.uuidV4Unsafe();
+    if (admissions.has(id)) return "Cannot verify the parent task budget.";
+    const answer = yield* Deferred.make<boolean>();
+    admissions.set(id, { root, request: { ...options, id, action, reserve }, answer });
+    const allowed = yield* PubSub.publish(requested, root).pipe(
+      Effect.andThen(Deferred.await(answer)),
+      Effect.timeoutOption("15 seconds"),
+      Effect.ensuring(Effect.sync(() => admissions.delete(id))),
+    );
+    if (Option.isNone(allowed)) return "Cannot verify the parent task budget.";
+    return allowed.value ? null : "Parent task budget exhausted.";
+  });
+  const waitForAdmission = Effect.fn("TaskBudgets.waitForAdmission")(function* (
+    root: ThreadId,
+    decision: string | undefined,
+  ) {
+    if (decision) {
+      const [result, id] = decision.split(":");
+      const entry = id && admissions.get(id);
+      if (entry && entry.root === root && (result === "allow" || result === "deny")) {
+        admissions.delete(id);
+        yield* Deferred.succeed(entry.answer, result === "allow");
+      }
+    }
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(requested);
+        while (true) {
+          for (const entry of admissions.values()) {
+            if (entry.root === root) return entry.request;
+          }
+          yield* PubSub.take(subscription);
+        }
+      }),
+    );
+  });
+
+  function actionFull(budget: Budget, action: "agents" | "retries") {
+    const limit = { ...budget.view.defaults, ...budget.view.overrides }[action];
+    let held = budget.grants?.filter((grant) => grant.action === action).length ?? 0;
+    if (action === "agents") {
+      for (const reported of Object.values(budget.unattributedAgents ?? {})) held -= reported;
+    }
+    return (
+      limit != null &&
+      budget.view.used[action] + held + (action === "agents" ? budget.pending.length : 0) >= limit
+    );
+  }
+
+  function reconcileGrants(
+    budget: Budget,
+    child: string,
+    receipt: {
+      agents?: number;
+      retries?: number;
+      settled?: boolean;
+      agentGrantIds?: readonly string[];
+      releaseId?: string;
+    },
+  ) {
+    if (!budget.grants?.length) return {};
+    const consumed = new Set(receipt.agentGrantIds);
+    const unattributedAgents = { ...budget.unattributedAgents };
+    let agents = receipt.agents ?? 0;
+    let retries = receipt.retries ?? 0;
+    const forwarded: string[] = [];
+    const grants = [];
+    const pending = [];
+    for (const grant of budget.grants) {
+      if (grant.child !== child) {
+        grants.push(grant);
+      } else if (grant.action === "retries") {
+        if (retries > 0) retries--;
+        else if (!receipt.settled) grants.push(grant);
+      } else if (grant.id !== receipt.releaseId) {
+        if (agents > 0 && consumed.has(grant.id)) {
+          agents--;
+          if (grant.ownerId) forwarded.push(grant.ownerId);
+        } else {
+          pending.push(grant);
+        }
+      }
+    }
+    // A count-only peer cannot identify the launch. Keep every possible ID for a later
+    // refusal, discounting the reported count until all remaining grants are accounted for.
+    const reported = (unattributedAgents[child] ?? 0) + (receipt.agentGrantIds ? 0 : agents);
+    if (reported >= pending.length) {
+      delete unattributedAgents[child];
+      for (const grant of pending) {
+        if (grant.ownerId) forwarded.push(grant.ownerId);
+      }
+    } else {
+      if (reported) unattributedAgents[child] = reported;
+      grants.push(...pending);
+    }
+    return {
+      grants,
+      unattributedAgents,
+      ...(forwarded.length
+        ? { agentGrantIds: [...(budget.agentGrantIds ?? []), ...forwarded] }
+        : {}),
+    };
+  }
+
+  const admitRemote = Effect.fn("TaskBudgets.admitRemote")(function* (
+    threadId: ThreadId,
+    child: RemoteChild,
+    request: BudgetRequest,
+  ) {
+    const parent = yield* read(threadId);
+    if (!parent) return false;
+    const root = parent.view.threadId;
+    const key = remoteRequest(root, child);
+    if (request.releaseGrantId) {
+      if (request.action !== "agents" || request.reserve) return false;
+      const matches = (grant: NonNullable<Budget["grants"]>[number]) =>
+        grant.child === key && grant.id === request.releaseGrantId && grant.action === "agents";
+      const grant = parent.grants?.find(matches);
+      if (!grant) return true;
+      if (
+        grant.ownerId &&
+        (yield* askOwner(root, "agents", false, { releaseGrantId: grant.ownerId }))
+      )
+        return false;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const known = yield* read(root);
+          if (known?.grants?.some(matches))
+            yield* save(known, {
+              ...known,
+              ...reconcileGrants(known, key, { releaseId: grant.id }),
+            });
+          return true;
+        }),
+      );
+    }
+    const previous = parent.grants?.find(
+      (grant) => grant.child === key && grant.id === request.id && grant.action === "agents",
+    );
+    const ownerId =
+      parent.ownerAdmission &&
+      request.reserve &&
+      (request.action === "agents" || request.action === "both")
+        ? (previous?.ownerId ?? SecureRandom.uuidV4Unsafe())
+        : undefined;
+    if (
+      parent.ownerAdmission &&
+      (yield* askOwner(root, request.action, request.reserve, ownerId ? { id: ownerId } : {}))
+    )
+      return false;
+    const allowed = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const known = yield* read(threadId);
+        if (!known || denial(evaluate(known, yield* Clock.currentTimeMillis))) return false;
+        const { action, id } = request;
+        if (action === "turn") return true;
+        const grants = known.grants ?? [];
+        const actions = action === "both" ? (["agents", "retries"] as const) : [action];
+        const needed = actions.filter(
+          (metric) =>
+            !grants.some(
+              (grant) => grant.id === id && grant.child === key && grant.action === metric,
+            ),
+        );
+        if (needed.some((metric) => actionFull(known, metric))) return false;
+        if (request.reserve && needed.length) {
+          yield* save(known, {
+            ...known,
+            grants: [
+              ...grants,
+              ...needed.map((metric) => ({
+                id,
+                action: metric,
+                child: key,
+                ...(ownerId && metric === "agents" ? { ownerId } : {}),
+              })),
+            ],
+          });
+        }
+        return true;
+      }),
+    );
+    if (!allowed && ownerId && !previous)
+      yield* askOwner(root, "agents", false, { releaseGrantId: ownerId });
+    return allowed;
+  }, Effect.mapError(storageError));
+
+  const drained = (budget: Budget) =>
+    budget.started &&
+    !budget.active.length &&
+    !budget.remote.length &&
+    !budget.pending.length &&
+    !budget.grants?.length;
+
+  // A fresh user message can take over a finished delegation. Peer follow-ups
+  // have role "user" too, so require the persisted author, even after restart.
+  const localTurn = Effect.fn("TaskBudgets.localTurn")(function* (
+    threadId: ThreadId,
+    run?: Admission["run"],
+  ) {
+    const rows = yield* sql`
+      SELECT 1 FROM orchestration_v2_projection_messages AS message
+      WHERE message.thread_id = ${threadId}
+        AND ${
+          run
+            ? sql`message.message_id = ${run.userMessageId} AND message.run_id = ${run.id}`
+            : sql`message.run_id IN (SELECT run_id FROM orchestration_v2_projection_runs
+              WHERE thread_id = ${threadId} AND status = 'queued')`
+        }
+        AND message.role = 'user' AND json_extract(message.payload_json, '$.createdBy') = 'user'
+        LIMIT 1
+    `;
+    return rows.length > 0;
+  });
+
   const check = Effect.fn("TaskBudgets.check")(function* (
     threadId: ThreadId,
     action?: "agents" | "retries",
+    incomingUserTurn = false,
   ) {
     const known = yield* read(threadId);
     if (!known) return null;
-    const blocked = denial(evaluate(known, yield* Clock.currentTimeMillis).view, action);
+    const blocked = denial(evaluate(known, yield* Clock.currentTimeMillis), action);
     if (blocked) return blocked;
-    if (action === "agents" && agentSlotFull(known)) return "Task subagent limit reached.";
-    return null;
+    if (action && actionFull(known, action))
+      return action === "agents"
+        ? "Task subagent limit reached."
+        : "Task automatic retry limit reached.";
+    if (!known.ownerAdmission) return null;
+    if (
+      !action &&
+      threadId === known.view.threadId &&
+      drained(known) &&
+      (incomingUserTurn || (yield* localTurn(threadId)))
+    )
+      return null;
+    return yield* askOwner(known.view.threadId, action ?? "turn");
   }, Effect.mapError(storageError));
-
-  function agentSlotFull(budget: Budget) {
-    const limit = { ...budget.view.defaults, ...budget.view.overrides }.agents;
-    return limit != null && budget.view.used.agents + budget.pending.length >= limit;
-  }
 
   const reserveRemoteSlot = Effect.fn("TaskBudgets.reserveRemoteSlot")(function* (
     threadId: ThreadId,
     id: string,
   ) {
     if (!tracking) return { blocked: null, existing: false };
-    return yield* sql.withTransaction(
+    const parent = yield* read(threadId);
+    const held = parent?.pendingGrants?.find((entry) => entry.slot === id);
+    const grantId =
+      held?.id ??
+      (parent?.ownerAdmission && !parent.pending.includes(id)
+        ? SecureRandom.uuidV4Unsafe()
+        : undefined);
+    if (parent?.ownerAdmission) {
+      const blocked = yield* askOwner(
+        parent.view.threadId,
+        "agents",
+        !!grantId,
+        grantId ? { id: grantId } : {},
+      );
+      if (blocked) return { blocked, existing: parent.pending.includes(id) };
+    }
+    let acquired = false;
+    const claim = yield* sql.withTransaction(
       Effect.gen(function* () {
         const known = yield* read(threadId);
         if (!known) return { blocked: null, existing: false };
         const seen = known.pending.includes(id);
         const current = evaluate(known, yield* Clock.currentTimeMillis);
-        const blocked = denial(current.view);
+        const blocked = denial(current);
         if (blocked) return { blocked, existing: seen };
-        if (seen) return { blocked: null, existing: true };
+        if (seen) return { blocked: null, existing: true, tracked: true };
+        if (held) return { blocked: "This reservation changed. Try again.", existing: false };
         const recorded = yield* sql`SELECT 1 FROM task_budget_requests WHERE id = ${"agent:" + id}`;
-        if (recorded.length) return { blocked: null, existing: false };
-        if (agentSlotFull(current))
+        if (recorded.length) return { blocked: null, existing: false, tracked: true };
+        if (actionFull(current, "agents"))
           return { blocked: "Task subagent limit reached.", existing: false };
-        yield* save(known, { ...current, pending: [...current.pending, id] });
-        return { blocked: null, existing: false };
+        yield* save(known, {
+          ...current,
+          pending: [...current.pending, id],
+          ...(grantId
+            ? { pendingGrants: [...(current.pendingGrants ?? []), { slot: id, id: grantId }] }
+            : {}),
+        });
+        acquired = true;
+        return { blocked: null, existing: false, tracked: true };
       }),
     );
+    if (parent && grantId && !held && !acquired)
+      yield* askOwner(parent.view.threadId, "agents", false, { releaseGrantId: grantId });
+    return claim;
   }, Effect.mapError(storageError));
 
   const reserveRemote = Effect.fn("TaskBudgets.reserveRemote")(function* (
@@ -603,17 +939,27 @@ const make = Effect.gen(function* () {
   ) {
     if (!tracking) return null;
     if (!release) return (yield* reserveRemoteSlot(threadId, id)).blocked;
+    const parent = yield* read(threadId);
+    if (!parent?.pending.includes(id)) return null;
+    const grant = parent.pendingGrants?.find((entry) => entry.slot === id);
+    // Keep the grant available for replay if its release acknowledgement is lost.
+    if (grant) {
+      const blocked = yield* askOwner(parent.view.threadId, "agents", false, {
+        releaseGrantId: grant.id,
+      });
+      if (blocked) return blocked;
+    }
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const known = yield* read(threadId);
-        if (!known) return null;
-        const uncertain = known.uncertainPending ?? [];
-        if (known.pending.includes(id) || uncertain.includes(id))
-          yield* save(known, {
-            ...known,
-            pending: known.pending.filter((key) => key !== id),
-            uncertainPending: uncertain.filter((key) => key !== id),
-          });
+        if (!known?.pending.includes(id)) return null;
+        if (known.pendingGrants?.find((entry) => entry.slot === id)?.id !== grant?.id) return null;
+        yield* save(known, {
+          ...known,
+          pending: known.pending.filter((key) => key !== id),
+          pendingGrants: (known.pendingGrants ?? []).filter((entry) => entry.slot !== id),
+          uncertainPending: (known.uncertainPending ?? []).filter((key) => key !== id),
+        });
         return null;
       }),
     );
@@ -635,10 +981,41 @@ const make = Effect.gen(function* () {
     );
   }, Effect.mapError(storageError));
 
+  const linkedUsage = Effect.fn("TaskBudgets.linkedUsage")(function* (threadId: ThreadId) {
+    const budget = yield* snapshot(threadId, yield* settings.getSettings);
+    if (!budget) return;
+    const { used, incompleteTokens, incompleteCost } = budget.view;
+    return {
+      tokens: used.tokens,
+      usd: used.usd,
+      incompleteTokens,
+      incompleteCost,
+      agents: used.agents,
+      retries: used.retries,
+      ...(Object.keys(budget.unattributedAgents ?? {}).length
+        ? {}
+        : { agentGrantIds: budget.agentGrantIds ?? [] }),
+    };
+  }, Effect.mapError(storageError));
+
+  const hasRemoteRetry = Effect.fn("TaskBudgets.hasRemoteRetry")(function* (
+    threadId: ThreadId,
+    child: RemoteChild,
+  ) {
+    if (!tracking) return false;
+    const budget = yield* read(threadId);
+    if (!budget) return false;
+    const key = remoteRequest(budget.view.threadId, child);
+    return (
+      budget.grants?.some((grant) => grant.child === key && grant.action === "retries") === true
+    );
+  }, Effect.mapError(storageError));
+
   const reportRemote = Effect.fn("TaskBudgets.reportRemote")(function* (
     threadId: ThreadId,
     child: RemoteChild,
     usage: LinkedTaskUsage,
+    settledTaskId?: string,
   ) {
     if (!tracking) return;
     yield* sql.withTransaction(
@@ -673,8 +1050,28 @@ const make = Effect.gen(function* () {
           retries < lastRetries
         )
           return;
+        // A terminal receipt can repeat the last counters when Stop won the race
+        // between the owner's approval and the executor committing its retry.
+        const settleRetries =
+          settledTaskId !== undefined &&
+          usage.retries !== undefined &&
+          before.grants?.some((grant) => grant.child === request && grant.action === "retries") ===
+            true &&
+          !(yield* sql`
+            SELECT 1 FROM orchestration_v2_projection_subagents
+            WHERE thread_id = ${threadId} AND subagent_id != ${settledTaskId}
+              AND ${sql.literal(OPEN_REMOTE_DELEGATED_TASK)} = 1
+              AND json_extract(payload_json, '$.remoteChild.environmentId') = ${child.environmentId}
+              AND json_extract(payload_json, '$.remoteChild.threadId') = ${child.threadId}
+            LIMIT 1
+          `).length;
         if (
           row &&
+          !settleRetries &&
+          view.members.some(
+            (member) =>
+              member.environmentId === child.environmentId && member.threadId === child.threadId,
+          ) &&
           usage.tokens === last.tokens &&
           usage.usd === last.usd &&
           usage.incompleteTokens === last.incompleteTokens &&
@@ -695,12 +1092,19 @@ const make = Effect.gen(function* () {
         ON CONFLICT(id) DO UPDATE SET usage=excluded.usage`;
         yield* save(before, {
           ...before,
+          ...reconcileGrants(before, request, {
+            agents: agents - lastAgents,
+            retries: retries - lastRetries,
+            settled: settleRetries,
+            ...(usage.agentGrantIds ? { agentGrantIds: usage.agentGrantIds } : {}),
+          }),
           missingTokens:
             before.missingTokens + Number(usage.incompleteTokens) - Number(last.incompleteTokens),
           missingCosts:
             before.missingCosts + Number(usage.incompleteCost) - Number(last.incompleteCost),
           view: {
             ...view,
+            members: withRemoteMember(view, child, usage),
             used: {
               ...view.used,
               agents: view.used.agents + Number(!row) + (agents - lastAgents),
@@ -724,14 +1128,75 @@ const make = Effect.gen(function* () {
     const preferences = yield* settings.getSettings;
     const linked = thread.delegatedFrom != null;
     if (!tracking && !preferences.taskBudgetsEnabled && !linked) return null;
+    const parent =
+      thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+    const retry = retryOrdinal !== undefined || automaticRetry || attempt.reason === "retry";
     if (pricing) rates = yield* pricing.cachedRates;
     overrides = createOverrideRateTable(preferences.usagePriceOverrides);
-    return yield* sql.withTransaction(
+    const prior = (yield* read(thread.id)) ?? (parent ? yield* read(parent) : undefined);
+    // delegatedFrom survives a local takeover. Only a new message from the
+    // linked parent restores its authority, not a local wake-up or continuation.
+    const from = thread.delegatedFrom;
+    const ownerFollowUp =
+      from?.budgetAdmission === true &&
+      prior?.ownerAdmission === false &&
+      !retry &&
+      (yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${thread.id} AND message_id = ${run.userMessageId} AND run_id = ${run.id}
+          AND json_extract(payload_json, '$.linkedSender.environmentId') = ${from.environmentId}
+          AND json_extract(payload_json, '$.linkedSender.threadId') = ${from.threadId}
+        LIMIT 1
+      `).length > 0;
+    const managed = ownerFollowUp || (prior?.ownerAdmission ?? from?.budgetAdmission === true);
+    const takeover =
+      managed &&
+      prior?.ownerAdmission === true &&
+      prior.linked &&
+      prior.view.threadId === thread.id &&
+      !retry &&
+      attempt.reason === "initial" &&
+      drained(prior) &&
+      (yield* localTurn(thread.id, run));
+    const ownerAdmission = managed && !takeover;
+    let agentGrantId: string | undefined;
+    if (ownerAdmission) {
+      if (prior) {
+        const denied = denial(
+          evaluate(prior, yield* Clock.currentTimeMillis),
+          retry ? "retries" : undefined,
+        );
+        if (denied) return denied;
+        if (
+          retryOrdinal !== undefined &&
+          !prior.active.some((entry) => entry.attempt === attempt.id)
+        )
+          return "This attempt is no longer active.";
+        const requestId =
+          retryOrdinal === undefined ? attempt.id : retryRequest(attempt.id, retryOrdinal);
+        if ((yield* sql`SELECT 1 FROM task_budget_requests WHERE id = ${requestId}`).length)
+          return "This request may already have started. Check its result before retrying.";
+      }
+      const child =
+        parent &&
+        !prior?.view.members.some(
+          (member) => member.environmentId === undefined && member.threadId === thread.id,
+        );
+      if (child) agentGrantId = SecureRandom.uuidV4Unsafe();
+      const blocked = yield* askOwner(
+        prior?.view.threadId ?? thread.id,
+        child ? (retry ? "both" : "agents") : retry ? "retries" : "turn",
+        true,
+        agentGrantId ? { id: agentGrantId } : {},
+      );
+      if (blocked) return blocked;
+    }
+    const admission = sql.withTransaction(
       Effect.gen(function* () {
-        const parent =
-          thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
         const known = (yield* read(thread.id)) ?? (parent ? yield* read(parent) : undefined);
         if (!known && ((!preferences.taskBudgetsEnabled && !linked) || parent)) return null;
+        if (takeover && (!known || !drained(known))) return "Cannot verify the parent task budget.";
+        if (!managed && known?.ownerAdmission) return "Cannot verify the parent task budget.";
         const defaults = linked ? {} : projectDefaults(preferences, thread.projectId);
         const before =
           known ??
@@ -744,12 +1209,15 @@ const make = Effect.gen(function* () {
           );
         const current = evaluate(before, yield* Clock.currentTimeMillis);
         const view = current.view;
-        const child = !view.members.some((member) => member.threadId === thread.id);
-        const retry = retryOrdinal !== undefined || automaticRetry || attempt.reason === "retry";
+        const child = !view.members.some(
+          (member) => member.environmentId === undefined && member.threadId === thread.id,
+        );
         const reason =
-          denial(view, child ? "agents" : undefined) ?? (retry ? denial(view, "retries") : null);
+          denial(current, child ? "agents" : undefined) ??
+          (retry ? denial(current, "retries") : null);
         if (reason) return reason;
-        if (child && agentSlotFull(current)) return "Task subagent limit reached.";
+        if (child && actionFull(current, "agents")) return "Task subagent limit reached.";
+        if (retry && actionFull(current, "retries")) return "Task automatic retry limit reached.";
         if (
           retryOrdinal !== undefined &&
           !current.active.some((entry) => entry.attempt === attempt.id)
@@ -775,6 +1243,10 @@ const make = Effect.gen(function* () {
         yield* save(before, {
           ...current,
           started: true,
+          ownerAdmission: !takeover && (ownerAdmission || current.ownerAdmission === true),
+          ...(child && agentGrantId
+            ? { agentGrantIds: [...(current.agentGrantIds ?? []), agentGrantId] }
+            : {}),
           blockedByFailure: false,
           missingTokens: current.missingTokens + 1,
           missingCosts: current.missingCosts + 1,
@@ -804,7 +1276,41 @@ const make = Effect.gen(function* () {
         return null;
       }),
     );
+    if (!agentGrantId) return yield* admission;
+    const grantId = agentGrantId;
+    const root = prior?.view.threadId ?? thread.id;
+    // The local insert can lose a race after the owner reserved a slot. Check the
+    // committed receipt even on interruption, before returning an unused grant.
+    return yield* admission.pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          const final = yield* read(root);
+          if (final && !final.agentGrantIds?.includes(grantId))
+            yield* askOwner(root, "agents", false, { releaseGrantId: grantId });
+        }).pipe(Effect.ignore),
+      ),
+    );
   }, Effect.mapError(storageError));
+
+  // EventSink has projected the entire batch, including any queued successor or pending
+  // delivery. Only the successful root can finish the task, never exhaustion on its own.
+  const hasRemainingWork = Effect.fn("TaskBudgets.hasRemainingWork")(function* (root: ThreadId) {
+    const rows = yield* sql`
+      SELECT 1 FROM task_budget_members AS member
+      WHERE member.root_id = ${root} AND (
+        EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run
+          WHERE run.thread_id = member.thread_id
+            AND run.status IN ('preparing','queued','starting','running','waiting'))
+        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests AS request
+          WHERE request.thread_id = member.thread_id AND request.status = 'pending')
+        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents AS agent
+          WHERE agent.thread_id = member.thread_id
+            AND (agent.status IN ('pending','running','waiting')
+              OR agent.completion_delivery_state IN ('pending','claimed')))
+      ) LIMIT 1
+    `;
+    return rows.length > 0;
+  });
 
   const record = Effect.fn("TaskBudgets.record")(function* (
     events: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -851,7 +1357,7 @@ const make = Effect.gen(function* () {
         yield* sql`UPDATE task_budget_requests SET usage = ${encodeRequest(actual)} WHERE id = ${row.id}`;
         const view = before.view;
         const members = view.members.map((member) =>
-          member.threadId === threadId
+          member.environmentId === undefined && member.threadId === threadId
             ? {
                 ...member,
                 tokens: member.tokens + delta,
@@ -885,8 +1391,21 @@ const make = Effect.gen(function* () {
         if (!before) continue;
         const active = before.active.filter((entry) => entry.run !== event.payload.id);
         if (active.length === before.active.length) continue;
+        const finished =
+          event.payload.status === "completed" &&
+          threadId === before.view.threadId &&
+          !before.linked &&
+          !before.blockedByFailure &&
+          !active.length &&
+          !before.remote.length &&
+          !before.pending.length &&
+          evaluate(before, yield* Clock.currentTimeMillis).view.status === "draining" &&
+          !before.resumeAfterDrain &&
+          !before.grants?.length &&
+          !(yield* hasRemainingWork(threadId));
         yield* save(before, {
           ...before,
+          completed: finished,
           active,
           blockedByFailure: before.blockedByFailure || event.payload.status !== "completed",
         });
@@ -925,6 +1444,7 @@ const make = Effect.gen(function* () {
           yield* save(before, {
             ...before,
             pending: before.pending.filter((id) => id !== agent.id),
+            pendingGrants: (before.pendingGrants ?? []).filter((entry) => entry.slot !== agent.id),
             uncertainPending: (before.uncertainPending ?? []).filter((id) => id !== agent.id),
           });
           continue;
@@ -949,14 +1469,24 @@ const make = Effect.gen(function* () {
               VALUES (${remoteRequest(view.threadId, agent.remoteChild)},${view.threadId},${encodeRemote(unknownRemote)}) RETURNING id`)
                 .length
             : inserted.length;
+        const grant = before.pendingGrants?.find((entry) => entry.slot === agent.id);
         yield* save(before, {
           ...before,
           remote,
+          ...(grant && added ? { agentGrantIds: [...(before.agentGrantIds ?? []), grant.id] } : {}),
           pending: before.pending.filter((id) => id !== agent.id),
+          pendingGrants: (before.pendingGrants ?? []).filter((entry) => entry.slot !== agent.id),
           uncertainPending: (before.uncertainPending ?? []).filter((id) => id !== agent.id),
           missingTokens: before.missingTokens + (agent.remoteChild ? added : 0),
           missingCosts: before.missingCosts + (agent.remoteChild ? added : 0),
-          view: { ...view, used: { ...view.used, agents: view.used.agents + added } },
+          view: {
+            ...view,
+            members:
+              agent.remoteChild && added
+                ? withRemoteMember(view, agent.remoteChild, unknownRemote)
+                : view.members,
+            used: { ...view.used, agents: view.used.agents + added },
+          },
         });
       }
     }
@@ -966,7 +1496,12 @@ const make = Effect.gen(function* () {
     const preferences = yield* settings.getSettings;
     if (threadId) {
       const current = yield* snapshot(threadId, preferences);
-      return current ? [current.view] : [];
+      if (!current) return [];
+      // Both clients use status and thresholds to display reminders. Keep the overage
+      // editable in details while admission still checks the persisted paused budget.
+      return current.completed
+        ? [{ ...current.view, status: "open" as const, warning: [], exhausted: [] }]
+        : [current.view];
     }
     const now = yield* Clock.currentTimeMillis;
     const rows = yield* sql<{ state: string }>`
@@ -984,7 +1519,11 @@ const make = Effect.gen(function* () {
         const preferences = yield* settings.subscribeChanges;
         const updates = Stream.fromSubscription(subscription).pipe(
           Stream.filter(
-            (members) => !threadId || members.some((member) => member.threadId === threadId),
+            (members) =>
+              !threadId ||
+              members.some(
+                (member) => member.environmentId === undefined && member.threadId === threadId,
+              ),
           ),
           Stream.merge(preferences),
         );
@@ -1038,10 +1577,14 @@ const make = Effect.gen(function* () {
 
   return TaskBudgets.of({
     metered,
+    waitForAdmission,
+    admitRemote,
     check,
     reserveRemote,
     reserveRemoteSlot,
     markRemoteUncertain,
+    linkedUsage,
+    hasRemoteRetry,
     reportRemote,
     begin,
     record,

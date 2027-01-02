@@ -228,6 +228,7 @@ function ComparisonActions({
   const reviewModel =
     reviewers.find((model) => JSON.stringify([model.instanceId, model.model]) === chosenReviewer) ??
     defaultReviewer;
+  const reviewRate = batch.reviewRates?.[reviewModel.model];
   const canAct = useAtomValue(threadEnvironment.actOnModelComparison.permissionAtom(environmentId));
   const canRun = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const act = useAtomCommand(threadEnvironment.actOnModelComparison, { reportFailure: false });
@@ -272,8 +273,16 @@ function ComparisonActions({
       {review && (
         <div>
           <p className="text-muted-foreground">
-            {review.model.instanceId} · {review.model.model} · {elapsed(review.durationMs)} ·{" "}
-            {gt`Cannot estimate`}
+            {review.model.instanceId} · {review.model.model} · {elapsed(review.durationMs)}
+          </p>
+          {review.usage && (
+            <p className="text-muted-foreground">
+              {gt`Tokens`} · {review.usage}
+            </p>
+          )}
+          <p className="text-muted-foreground">
+            {gt`Estimated cost`} · {review.estimate ?? gt`Cannot estimate`}
+            {!review.estimate && review.rate && <> · {review.rate}</>}
           </p>
           <p className="text-muted-foreground">
             {gt`Version`} · {review.version.slice(0, 12)}
@@ -362,6 +371,11 @@ function ComparisonActions({
                 })}
               </div>
               <p>{gt`Send the task, baselines, candidate summaries, diffs and test logs to a separate read-only reviewer. The cost cannot be estimated.`}</p>
+              {reviewRate && (
+                <p>
+                  {reviewModel.model} · {reviewRate}
+                </p>
+              )}
             </>
           )}
           {error && <p className="text-destructive">{error}</p>}

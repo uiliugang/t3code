@@ -1,4 +1,6 @@
 import {
+  AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
   type AuthSessionId,
   type MessageBookmark,
   type MessageBookmarkInput,
@@ -13,12 +15,14 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous fingerprints keep block resolution inside the projection read transaction.
 import * as NodeCrypto from "node:crypto";
 import * as SessionStore from "./auth/SessionStore.ts";
+import * as AuthSessions from "./persistence/AuthSessions.ts";
 
 const encodeVersions = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
@@ -40,10 +44,10 @@ type Row = Pick<
   body: string | null;
 };
 
-function resolve(row: Row) {
+function resolve(row: Row, withCitationHash = false) {
   if (!row.body) return null;
-  if (row.kind === "message") return { text: row.body, index: 0 };
-  const matches = bookmarkBlocks(row.body).filter(
+  if (row.kind === "message") return { text: row.body, index: 0, citationStart: 0 };
+  const matches = bookmarkBlocks(row.body, withCitationHash).filter(
     (block) => block.kind === row.kind && digest(block.text) === row.digest,
   );
   // If one identical block disappears, the survivor cannot prove which occurrence it was.
@@ -63,11 +67,34 @@ export class MessageBookmarks extends Context.Service<
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const sessions = yield* SessionStore.SessionStore;
+  const grants = yield* AuthSessions.AuthSessionRepository;
 
   const run = Effect.fnUntraced(function* (session: AuthSessionId, input: MessageBookmarkInput) {
     if (!(yield* sessions.isSessionActive(session))) {
       yield* sql`DELETE FROM message_bookmark_logins WHERE session = ${session}`;
       return locked;
+    }
+    if (input.type === "setProjectAccess") {
+      const grant = yield* grants.getById({ sessionId: session });
+      if (
+        Option.isNone(grant) ||
+        !grant.value.scopes.includes(AuthAccessWriteScope) ||
+        !grant.value.scopes.includes(AuthOrchestrationReadScope)
+      )
+        return unavailable;
+      const { ownerId, projectId } = input;
+      const [target] = yield* sql`SELECT 1 FROM message_bookmark_owners o
+        JOIN projection_projects p ON p.project_id = ${projectId}
+        WHERE o.owner = ${ownerId} AND p.deleted_at IS NULL`;
+      if (!target) return unavailable;
+      if (input.readable) {
+        yield* sql`DELETE FROM message_bookmark_restrictions
+          WHERE owner = ${ownerId} AND project_id = ${projectId}`;
+      } else {
+        yield* sql`INSERT INTO message_bookmark_restrictions (owner, project_id)
+          VALUES (${ownerId}, ${projectId}) ON CONFLICT DO NOTHING`;
+      }
+      return { type: "ok" } as const;
     }
     if (input.type === "register") {
       const key = secret();
@@ -76,13 +103,13 @@ const make = Effect.gen(function* () {
     }
     if (input.type === "unlock") {
       const proof = secret();
-      const inserted = yield* sql`
+      const [login] = yield* sql<{ owner: string }>`
         INSERT INTO message_bookmark_logins (proof, session, owner)
         SELECT ${digest(proof)}, ${session}, owner FROM message_bookmark_owners
-        WHERE owner = ${digest(Redacted.value(input.key))} RETURNING 1
+        WHERE owner = ${digest(Redacted.value(input.key))} RETURNING owner
       `;
-      return inserted.length
-        ? ({ type: "unlocked", proof: Redacted.make(proof) } as const)
+      return login
+        ? ({ type: "unlocked", proof: Redacted.make(proof), ownerId: login.owner } as const)
         : locked;
     }
     const proof = digest(Redacted.value(input.proof));
@@ -190,7 +217,7 @@ const make = Effect.gen(function* () {
     if (input.type === "read") {
       const row = rows[0];
       if (!row?.body) return unavailable;
-      const block = resolve(row);
+      const block = resolve(row, row.kind === "code");
       return block
         ? ({
             type: "content",
@@ -198,6 +225,10 @@ const make = Effect.gen(function* () {
             kind: row.kind,
             index: block.index,
             text: block.text,
+            citationStart: block.citationStart,
+            ...("bookmarkTextHash" in block && block.bookmarkTextHash
+              ? { bookmarkTextHash: block.bookmarkTextHash }
+              : {}),
           } as const)
         : unavailable;
     }
@@ -233,7 +264,7 @@ const make = Effect.gen(function* () {
             : null,
       };
     });
-    return { type: "list", items, cursor } as const;
+    return { type: "list", ownerId: owner, items, cursor } as const;
   });
   const execute = Effect.fn("MessageBookmarks.execute")(function* (
     session: AuthSessionId,
@@ -246,4 +277,4 @@ const make = Effect.gen(function* () {
   });
   return MessageBookmarks.of({ execute });
 });
-export const layer = Layer.effect(MessageBookmarks, make);
+export const layer = Layer.effect(MessageBookmarks, make).pipe(Layer.provide(AuthSessions.layer));

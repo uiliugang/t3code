@@ -73,6 +73,8 @@ import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionMana
 import * as TerminalManager from "../terminal/Manager.ts";
 import { verificationGit } from "../verification/git.ts";
 import * as WorkItems from "./WorkItemService.ts";
+import { decideWorkItem } from "./decide.ts";
+import { resolveDeliveryWorkItemStatus } from "./deliveryDecision.ts";
 import * as AttachmentTransfer from "../assets/AttachmentTransfer.ts";
 import * as AttachmentUpload from "../assets/AttachmentUpload.ts";
 import { parseThreadSegmentFromAttachmentId } from "../attachmentStore.ts";
@@ -5436,6 +5438,29 @@ it.live.each(["github", "meituan"] as const)(
       assert.equal(review.status, "in_review");
       assert.deepEqual(review.submission, submitted.submission);
       assert.equal(review.specRevision, item.specRevision);
+      for (const edit of [{ title: "Revised title" }, { description: "Revised requirements" }]) {
+        const revised = decideWorkItem({
+          item: review,
+          command: {
+            type: "update",
+            id: review.id,
+            commandId: command("edit"),
+            expectedVersion: review.version,
+            title: review.title,
+            description: review.description,
+            constraints: review.constraints,
+            acceptanceCriteria: review.acceptanceCriteria,
+            sources: review.sources,
+            priority: review.priority,
+            ...edit,
+          },
+          now: review.updatedAt,
+        });
+        assert.equal(revised.specRevision, review.specRevision + 1);
+        assert.isNull(revised.submission);
+        assert.isTrue(revised.deliveryAcceptanceRequired);
+        assert.equal(resolveDeliveryWorkItemStatus(revised, review.delivery!), "in_progress");
+      }
       const parentRunId = review.submission!.verificationEvidence!.runId;
       assert.equal(parentRunId, provider === "github" ? "after-rejection" : run.id);
       yield* checkVerificationExclusion(service, review);
@@ -5579,14 +5604,30 @@ it.effect(
   },
 );
 describe("verification execution", () => {
-  type Race = "revoked" | "all_complete" | "first_pass" | "cancel" | "spec_changed" | "budget";
-  type Mode = "single" | "combined" | "split" | "blind";
-  type Scenario = "target" | "budget" | "none" | "blocked" | "wall" | "drift";
+  type Race =
+    | "revoked"
+    | "all_complete"
+    | "first_pass"
+    | "cancel"
+    | "spec_changed"
+    | "budget"
+    | "blocked";
+  type Mode = "single" | "combined" | "split" | "blind" | "revoked";
+  type Scenario =
+    | "target"
+    | "budget"
+    | "none"
+    | "blocked"
+    | "wall"
+    | "restored"
+    | "timeout"
+    | "drift";
   const runVerificationFixture = (mode: Mode, optimize?: Scenario, race?: Race) => () =>
     Effect.gen(function* () {
       const combined = mode === "combined" || mode === "split";
       const split = mode === "split";
       const blind = mode === "blind";
+      const expireWall = optimize === "wall" || optimize === "restored";
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
       const source = root + "/project";
@@ -5695,6 +5736,7 @@ describe("verification execution", () => {
       const reviewStarted = yield* Queue.unbounded<void>();
       let reviewMode: "normal" | "block" | "invalid" | "offline" = "normal";
       let aborted = 0;
+      let timeoutPending = optimize === "timeout";
       const threads = Layer.succeed(ThreadManagement.ThreadManagementService, {
         ...(yield* ThreadManagement.ThreadManagementService),
         getThreadProjection: (id) => Effect.succeed(sessions.get(id) ?? deletedSessions.get(id)!),
@@ -5755,7 +5797,7 @@ describe("verification execution", () => {
                   .readFileString(agent + "/score")
                   .pipe(Effect.orElseSucceed(() => "baseline")),
               );
-              if (optimize === "wall" && messages.length === 2) {
+              if (expireWall && messages.length === 2) {
                 yield* database`UPDATE verification_runs SET deadline_at = '2000-01-01T00:00:00.000Z' WHERE id = ${current.thread.verificationRun!.runId}`;
               }
               const values =
@@ -5770,15 +5812,17 @@ describe("verification execution", () => {
                 (other ? second : agent) + "/new.test.ts",
                 race === "cancel" || race === "spec_changed" || (race === "first_pass" && other)
                   ? "cancel"
-                  : race === "budget"
-                    ? "empty"
-                    : race
-                      ? other
-                        ? "other"
-                        : "passed"
-                      : messages.length === 1
-                        ? "empty"
-                        : "passed",
+                  : race === "blocked"
+                    ? "blocked"
+                    : race === "budget"
+                      ? "empty"
+                      : race
+                        ? other
+                          ? "other"
+                          : "passed"
+                        : messages.length === 1
+                          ? "empty"
+                          : "passed",
               );
             sessions.set(input.threadId, {
               ...current,
@@ -5822,12 +5866,15 @@ describe("verification execution", () => {
               dispatch: { sequence: 1, storedEvents: [] },
             } satisfies ThreadManagement.ThreadManagementSendResult;
           }).pipe(Effect.orDie),
-        waitForThread: (input) =>
-          Effect.succeed({
+        waitForThread: (input) => {
+          const timedOut = timeoutPending && messages.length === 2;
+          if (timedOut) timeoutPending = false;
+          return Effect.succeed({
             threadId: input.threadId,
             run: sessions.get(input.threadId)!.runs.find((r) => r.id === input.runId) ?? null,
-            timedOut: false,
-          }),
+            timedOut,
+          });
+        },
         interruptThread: () => Effect.succeed({ type: "no_active_run" }),
         stopDelegatedTasks: () => Effect.void,
       });
@@ -5930,7 +5977,7 @@ describe("verification execution", () => {
         }),
         Layer.succeed(Approvals.VerificationCommandApprovals, {
           isApproved: () =>
-            race !== "revoked"
+            race !== "revoked" && mode !== "revoked"
               ? Effect.succeed(true)
               : database`SELECT id FROM verification_runs WHERE status = 'finalizing'`.pipe(
                   Effect.map((rows) => rows.length === 0),
@@ -6189,7 +6236,7 @@ describe("verification execution", () => {
             },
             budget: {
               ...DEFAULT_VERIFICATION_BUDGET,
-              maxAttempts: optimize === "target" || optimize === "wall" ? 5 : 2,
+              maxAttempts: optimize === "target" || expireWall || optimize === "timeout" ? 5 : 2,
             },
           };
           const started = yield* verification.start({
@@ -6214,7 +6261,7 @@ describe("verification execution", () => {
           const { attempts } = yield* verification.listAttempts({ runId: result.id });
           const review = yield* service.get(item.id);
           assert.isFalse(yield* fs.exists(source + "/score"));
-          if (optimize === "drift" || optimize === "wall") {
+          if (optimize === "drift" || expireWall || optimize === "timeout") {
             const reason = optimize === "drift" ? "workspace_changed" : "candidate_incomplete";
             assert.deepEqual([result.status, result.latestReasonCode], ["paused", reason]);
             assert.deepEqual([attempts[1]!.decision, attempts[1]!.reasonCode], ["pause", reason]);
@@ -6223,6 +6270,36 @@ describe("verification execution", () => {
             assert.equal(result.bestAttemptId, attempts[0]!.id);
             assert.equal(yield* fs.readFileString(agent + "/score"), "95");
             assert.isNull(review.submission);
+            if (optimize === "drift") return;
+            const restored = optimize !== "wall";
+            yield* fs.writeFileString(agent + "/score", restored ? "90" : "user edit");
+            yield* verification.resume({
+              runId: result.id,
+              expectedVersion: result.version,
+              action: "resume",
+            });
+            const ended = yield* settled(result.id);
+            assert.deepEqual(
+              [ended.status, ended.latestReasonCode],
+              restored ? ["passed", null] : ["failed", "candidate_incomplete"],
+            );
+            assert.equal(ended.deadlineAt, result.deadlineAt);
+            if (optimize === "timeout") {
+              assert.equal(ended.attemptCount, 3);
+              assert.deepEqual(previousFiles, ["baseline", "90", "90"]);
+              const history = (yield* verification.listAttempts({ runId: ended.id })).attempts;
+              assert.equal(history[1]!.reasonCode, "candidate_incomplete");
+              assert.equal(history[1]!.startedAt, attempts[1]!.startedAt);
+              assert.equal(ended.verifiedAttemptId, history[2]!.id);
+              return;
+            }
+            assert.equal(ended.attemptCount, 2);
+            assert.lengthOf(messages, 2);
+            assert.equal(yield* fs.readFileString(agent + "/score"), restored ? "90" : "user edit");
+            const submitted = (yield* service.get(item.id)).submission;
+            if (restored) assert.equal(submitted?.verificationEvidence?.attemptId, attempts[0]!.id);
+            else assert.isNull(submitted);
+            assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
             return;
           }
           if (optimize === "none") {
@@ -6604,6 +6681,19 @@ describe("verification execution", () => {
             yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND kind = 'temp_check_dir'`,
           );
           assert.isUndefined(yield* store.getActiveRunForWorkItem(item.id));
+          if (race === "blocked") {
+            assert.deepEqual(
+              attempts.map((a) => a.checks[0]?.exitCode),
+              [127, 127],
+            );
+            assert.deepEqual(
+              [result.status, result.latestReasonCode],
+              ["failed", "environment_blocked"],
+            );
+            assert.isNull((yield* service.get(item.id)).submission);
+            assert.isEmpty([...sessions.keys()]);
+            return;
+          }
           if (race === "revoked") {
             assert.equal(result.status, "failed");
             assert.equal(result.latestReasonCode, "approval_revoked");
@@ -6692,6 +6782,16 @@ describe("verification execution", () => {
           participant,
         });
         const result = yield* settled(started.run.id);
+        if (mode === "revoked") {
+          const attempts = (yield* verification.listAttempts({ runId: result.id })).attempts;
+          assert.isTrue(attempts.at(-1)?.checks[0]?.passed);
+          assert.deepEqual(
+            [result.status, result.latestReasonCode],
+            ["failed", "approval_revoked"],
+          );
+          assert.isNull((yield* service.get(item.id)).submission);
+          return;
+        }
         assert.deepEqual([result.status, result.latestReasonCode], ["passed", null]);
         if (blind) {
           assert.equal(messages.length, 3);
@@ -7010,11 +7110,16 @@ describe("verification execution", () => {
     "first_pass",
     "all_complete",
     "revoked",
+    "blocked",
     "budget",
     "cancel",
     "spec_changed",
   ] as const)("parallel verification %s", (race) =>
     runVerificationFixture("single", undefined, race)(),
+  );
+  it.live(
+    "rejects a single agent submission when approval is revoked after the last check",
+    runVerificationFixture("revoked"),
   );
   it.live(
     "isolates blind reviews, reworks findings, rechecks and interrupts an outstanding review",
@@ -7035,6 +7140,14 @@ describe("verification execution", () => {
   it.live(
     "preserves edits when the wall budget expires before the candidate is captured",
     runVerificationFixture("single", "wall"),
+  );
+  it.live(
+    "submits only the restored best snapshot on resume after the wall budget expires",
+    runVerificationFixture("single", "restored"),
+  );
+  it.live(
+    "counts an uncaptured timed out attempt before continuing from the restored best tree",
+    runVerificationFixture("single", "timeout"),
   );
   it.live(
     "restores baseline and fails the budget without a strict improvement",

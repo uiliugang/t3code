@@ -1,6 +1,7 @@
 import { TestClock } from "effect/testing";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
-import { browserSteps } from "./browserReplay.ts";
+import { browserCollector, browserSteps, readSelection } from "./browserReplay.ts";
+import * as NodeVM from "node:vm";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -354,6 +355,89 @@ it("rejects expressions or private fields and preserves independent edits and mi
     sanitize('Authorization: Bearer SECRET_X\n{"api_key":"SECRET_X"}\nCookie: sid=SECRET_X'),
     "SECRET_X",
   );
+});
+
+it("refuses probes that would detach a statement from its control flow or split an expression", () => {
+  const input = {
+    kind: "probe" as const,
+    file,
+    browser: false,
+    id: "debug-control",
+    deadline: 1234,
+    appliedAt: null,
+    command,
+    fingerprint: "test",
+  };
+  const request = { ...answer, edits: [{ ...answer.edits[0]!, line: 4, fields: ["seq"] }] };
+  const render = (body: string) =>
+    `function render(seq) {\n let count=0;\n ${body}\n return count;\n}`;
+  const braced = render("if (seq>0) {\n   count++;\n }");
+  const plan = buildPlan(request, braced, input)!;
+  const applied = applyPlan(braced, plan)!;
+  assert.equal(NodeVM.runInNewContext(applied + "\nrender(0)"), 0);
+  assert.equal(NodeVM.runInNewContext(applied + "\nrender(1)"), 1);
+  assert.equal(removeProbes(applied, plan).text, braced);
+  for (const extension of ["jsx", "tsx"]) {
+    const componentInput = { ...input, file: `Counter.${extension}`, browser: true };
+    const props = extension === "tsx" ? "{ seq }: { seq: number }" : "{ seq }";
+    const component = (body: string) =>
+      `export function Counter(${props}) {\n let count = 0;\n ${body}\n return <span>{count}</span>;\n}`;
+    const original = component("if (seq) {\n   count++;\n }");
+    const componentPlan = buildPlan(request, original, componentInput);
+    assert.isNotNull(componentPlan);
+    const instrumented = applyPlan(original, componentPlan!);
+    assert.include(instrumented, "T3_DEBUG_");
+    assert.equal(removeProbes(instrumented!, componentPlan!).text, original);
+    for (const unsafe of [
+      component("if (seq) // condition;\n   count++;"),
+      component("const label = <span>text;\n   count++;\n </span>;"),
+    ]) {
+      assert.isNull(buildPlan(request, unsafe, componentInput));
+      assert.isNull(applyPlan(unsafe, componentPlan!));
+    }
+  }
+  for (const body of [
+    "if (seq>0)\n   count++;",
+    "if (seq>0) {} else\n   count++;",
+    "while (seq-- > 0) // loop;\n   count++;",
+    "for (; seq>0; seq--)\n   count++;",
+    "label:\n   count++;",
+    "const inc = () =>\n   count++;",
+    "const value = `text;\n   count++;\n`;",
+    "/* comment;\n   count++;\n */",
+  ]) {
+    const unsafe = render(body);
+    assert.isNull(buildPlan(request, unsafe, input), body);
+    assert.isNull(applyPlan(unsafe, plan), body);
+  }
+});
+
+it("marks incomplete browser evidence only when a collection limit is exceeded", () => {
+  const href = "https://example.test/";
+  const collect = (rows: string[]) => {
+    const page = NodeVM.createContext({ location: { href }, setTimeout: () => {} });
+    assert.isTrue(
+      NodeVM.runInContext(browserCollector("probe", href, Number.MAX_SAFE_INTEGER), page),
+    );
+    for (const row of rows) page.probe.push(row);
+    const text: string = page.probe.take();
+    assert.isUndefined(page.probe);
+    return text;
+  };
+  const rows = Array.from({ length: 32 }, (_, i) => `row-${i}`);
+  assert.equal(collect(rows), rows.join("\n"));
+  assert.equal(collect([...rows, "discarded"]), "[truncated]\n" + rows.join("\n"));
+  const full = "x".repeat(512);
+  assert.equal(collect([full]), full);
+  assert.equal(collect([full + "discarded"]), "[truncated]\n" + full);
+  const read = (innerText: string) =>
+    NodeVM.runInNewContext(readSelection(href, "#result"), {
+      location: { href },
+      document: { querySelector: () => ({ innerText }) },
+    });
+  const selection = "y".repeat(2000);
+  assert.equal(read(selection), selection);
+  assert.equal(read(selection + "discarded"), "[truncated]\n" + selection);
 });
 
 it("restricts preview steps to explicit element actions ending in a targeted observation", () => {

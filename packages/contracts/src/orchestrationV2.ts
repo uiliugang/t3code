@@ -163,6 +163,7 @@ export const isMovedThreadId = (threadId: string) => threadId.startsWith("thread
  * this thread is that parent's subagent, run here instead of there.
  */
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  budgetAdmission: Schema.optionalKey(Schema.Literal(true)),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,

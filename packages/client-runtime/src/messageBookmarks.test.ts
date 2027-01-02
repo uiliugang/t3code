@@ -6,6 +6,14 @@ import {
   type MessageBookmark,
   type MessageBookmarkResult,
 } from "@t3tools/contracts";
+import { bookmarkBlocks } from "@t3tools/shared/bookmarkBlocks";
+import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
+import {
+  serializeAssistantCitation,
+  collectAssistantCitations,
+  findAssistantCitationText,
+  expandAssistantCitationsForProvider,
+} from "@t3tools/shared/assistantCitations";
 import { expect, it, vi } from "vite-plus/test";
 import {
   pendingThreadMessageJump,
@@ -14,6 +22,7 @@ import {
 } from "./threadMessageJump.ts";
 import {
   BookmarkShelf,
+  attachShelf,
   bookmarkControls,
   bookmarkMatches,
   clearBookmarkJump,
@@ -51,7 +60,7 @@ const content = {
   index: 2,
 } as const;
 async function setup(request: BookmarkHost["request"]) {
-  const quote = vi.fn(async () => true);
+  const quote = vi.fn<BookmarkHost["quote"]>(async () => true);
   const copy = vi.fn(async () => true);
   const shelf = new BookmarkShelf({
     environmentId: EnvironmentId.make("e"),
@@ -66,12 +75,136 @@ async function setup(request: BookmarkHost["request"]) {
   const unsubscribe = shelf.subscribe(() => {
     if (shelf.snapshot().status === "ready") ready.resolve();
   });
-  const stop = shelf.start();
+  const stop = attachShelf(shelf);
   await ready.promise;
   unsubscribe();
   shelf.open(item.id);
   return { shelf, quote, copy, stop };
 }
+
+async function quoteCodeBlocks(markdown: string) {
+  const blocks = bookmarkBlocks(markdown, true).filter((block) => block.kind === "code");
+  const items = blocks.map(({ index }) => ({ ...item, id: "K" + index, index }));
+  const { shelf, quote, stop } = await setup(async (input) => {
+    if (input.type !== "read") return { ...list, items };
+    const block = blocks[items.findIndex((entry) => entry.id === input.id)]!;
+    return {
+      ...content,
+      index: block.index,
+      text: block.text,
+      citationStart: block.citationStart,
+      ...(block.bookmarkTextHash ? { bookmarkTextHash: block.bookmarkTextHash } : {}),
+    };
+  });
+  try {
+    for (const entry of items) {
+      shelf.open(entry.id);
+      await shelf.use(entry, "quote");
+    }
+    return quote.mock.calls.map(([citation]) => citation);
+  } finally {
+    stop();
+  }
+}
+
+it("distinguishes a final fenced block from inline code even when rendering trims its trailing whitespace", async () => {
+  const code = "retry(37)";
+  const fence = "~~~ts\n" + code + "  \n\n~~~";
+  const markdown = "Use `retry(37)` here.\n\n" + fence;
+  const [quoted] = await quoteCodeBlocks(markdown);
+  const { citation } = collectAssistantCitations(serializeAssistantCitation(quoted!))[0]!;
+  const rendered = searchableMessageSegments({
+    role: "assistant",
+    text: markdown,
+    streaming: false,
+  })!.join("\n");
+  const start = "Use retry(37) here. ".length;
+  const end = start + code.length;
+  expect(findAssistantCitationText(rendered.trimEnd(), citation)).toEqual({ start, end });
+  expect(findAssistantCitationText(rendered, citation)).toEqual({ start, end });
+  expect(citation.bookmarkTextHash).toBeDefined();
+  expect(findAssistantCitationText("Use retry(37) here.", citation)).toBeNull();
+
+  const [unique] = await quoteCodeBlocks("~~~ts\n    retry(37)  \n\n~~~");
+  expect(unique!.bookmarkTextHash).toBeUndefined();
+  expect(unique!.text).toBe("    retry(37)");
+  expect(findAssistantCitationText("Moved.\n    retry(37)", unique!)).toEqual({
+    start: "Moved.".length,
+    end: "Moved. retry(37)".length,
+  });
+});
+
+it("keeps identical bookmarked code on either side of a GFM table distinct without sharing its cells", async () => {
+  const code = "if ready:\n    retry(37)";
+  const fence = "~~~py\n" + code + "\n~~~";
+  const table = "| 条件 | 动作 |\n| :--- | ---: |\n| **再次**失败 | `告警` |";
+  const markdown = ["首次失败后重试", fence, table, fence].join("\n\n");
+  const render = (text: string) =>
+    searchableMessageSegments({ role: "assistant", text, streaming: false })!.join("\n");
+  const rendered = render(markdown);
+  const changed = render(markdown.replace("再次", "另行"));
+  const citations = await quoteCodeBlocks(markdown);
+  expect(citations.map(({ start }) => start)).toEqual([
+    "首次失败后重试 ".length,
+    "首次失败后重试 if ready: retry(37) 条件 动作 再次失败 告警 ".length,
+  ]);
+  for (const citation of citations) {
+    expect(citation).toMatchObject({ text: code, prefix: "", suffix: "" });
+    expect(citation.end - citation.start).toBe("if ready: retry(37)".length);
+  }
+  const draft = citations.map(serializeAssistantCitation).join(" ");
+  const expanded = expandAssistantCitationsForProvider(draft);
+  expect(expanded).toContain('"id": "assistant-quote-2"');
+  expect(expanded).not.toMatch(/首次失败后重试|条件|动作|再次|告警|bookmarkTextHash/u);
+  const parsed = collectAssistantCitations(draft);
+  expect(parsed.map(({ citation }) => findAssistantCitationText(rendered, citation))).toEqual(
+    citations.map(({ start, end }) => ({ start, end })),
+  );
+  for (const { citation } of parsed) {
+    expect(findAssistantCitationText(changed, citation)).toBeNull();
+  }
+});
+
+it("invalidates another open shelf immediately on project revocation and reloads it on restore", async () => {
+  const ownerId = "a".repeat(64);
+  let readable = true;
+  const owner = await setup(async (input) =>
+    input.type === "read"
+      ? content
+      : {
+          ...list,
+          ownerId,
+          items: readable ? [item] : [{ ...item, source: null }],
+        },
+  );
+  const admin = await setup(async (input) => {
+    if (input.type !== "setProjectAccess") return list;
+    if (input.ownerId !== ownerId || input.projectId !== item.source?.projectId)
+      return { type: "unavailable" };
+    readable = input.readable;
+    return { type: "ok" };
+  });
+  try {
+    const { shelf } = owner;
+    expect(shelf.snapshot().ownerId).toBe(ownerId);
+    await shelf.use(item, "preview");
+    expect(shelf.snapshot().preview).toBe(content.text);
+    requestBookmarkJump(shelf.host.environmentId, item);
+    const projectId = item.source!.projectId;
+    expect(await admin.shelf.setProjectAccess(ownerId, projectId, false)).toBe(true);
+    expect(shelf.snapshot().preview).toBe("");
+    expect(shelf.snapshot().items[0]).toMatchObject({ note: "first", source: null });
+    expect(getBookmarkJump()).toBeNull();
+    expect(actionTexts(shelf)).not.toContain("quote");
+    expect(await admin.shelf.setProjectAccess(ownerId, projectId, true)).toBe(true);
+    await shelf.refresh();
+    expect(shelf.snapshot().items[0]?.source).toEqual(item.source);
+    expect(shelf.snapshot().preview).toBe("");
+  } finally {
+    owner.stop();
+    admin.stop();
+  }
+});
 
 it("drops a delayed quote and stale menu actions when the authenticated screen closes", async () => {
   const pending = Promise.withResolvers<MessageBookmarkResult>();
@@ -274,7 +407,7 @@ it("keeps the owner's fields while hiding source and original actions during a d
     expect(shelf.snapshot()).toMatchObject({ status: "offline", focus: "", error: "offline" });
     expect(shelf.snapshot().items[0]).toMatchObject({ title: "Review", source: null });
     expect(actionTexts(shelf)).toContain("retry");
-    expect(getBookmarkJump()?.messageId).toBe(item.source!.messageId);
+    expect(getBookmarkJump()).toBeNull();
     shelf.setConnected(false);
     expect(getBookmarkJump()).toBeNull();
     const offlineRows = bookmarkControls(shelf, shelf.snapshot(), labels);
@@ -315,10 +448,12 @@ it("drops a delayed preview after access is revoked and keeps personal fields ed
   });
   const { shelf, copy, quote, stop } = await setup(request);
   try {
+    requestBookmarkJump(shelf.host.environmentId, item);
     const preview = shelf.use(item, "preview");
     revoked = true;
     gate.resolve(content);
     await preview;
+    expect(getBookmarkJump()).toBeNull();
     expect(shelf.snapshot()).toMatchObject({ preview: "", error: "unavailable" });
     expect(shelf.snapshot().items[0]).toMatchObject({
       title: "Review",

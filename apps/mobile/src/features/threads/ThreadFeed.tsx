@@ -1,4 +1,5 @@
-import { BookmarkActions, MobileBookmarkSource } from "./MessageBookmarks";
+import { BookmarkActions, BookmarkViewport, MobileBookmarkSource } from "./MessageBookmarks";
+import { getBookmarkJump } from "@t3tools/client-runtime/messageBookmarks";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
@@ -3005,27 +3006,29 @@ function renderFeedEntry(
                         threadId={props.threadId}
                         text={presentation.text}
                       >
-                        <CollapsibleUserMessageBody
-                          collapsible={foldRowId === null}
-                          expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
-                          onToggle={() =>
-                            props.onToggleUserMessage(`message:${message.id}`, entry.id)
-                          }
-                          bubbleColor={userBubbleColor}
-                        >
-                          <UserMessageContent
-                            text={presentation.text}
-                            environmentId={props.environmentId}
-                            context={message.context}
-                            markdownStyles={styles}
-                            reviewCommentColors={props.reviewCommentColors}
-                            skills={props.skills}
-                            linkHandlers={props.markdownLinkHandlers}
-                            renderImage={props.renderMarkdownImage}
-                            onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
-                            reply={message.projectedItem}
-                          />
-                        </CollapsibleUserMessageBody>
+                        {(markdown, expanded) => (
+                          <CollapsibleUserMessageBody
+                            collapsible={!expanded && foldRowId === null}
+                            expanded={props.expandedWorkRows[`message:${message.id}`] ?? false}
+                            onToggle={() =>
+                              props.onToggleUserMessage(`message:${message.id}`, entry.id)
+                            }
+                            bubbleColor={userBubbleColor}
+                          >
+                            <UserMessageContent
+                              text={markdown}
+                              environmentId={props.environmentId}
+                              context={message.context}
+                              markdownStyles={styles}
+                              reviewCommentColors={props.reviewCommentColors}
+                              skills={props.skills}
+                              linkHandlers={props.markdownLinkHandlers}
+                              renderImage={props.renderMarkdownImage}
+                              onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+                              reply={message.projectedItem}
+                            />
+                          </CollapsibleUserMessageBody>
+                        )}
                       </MobileBookmarkSource>
                     </MarkdownImageAvailableWidthContext>
                   ) : null}
@@ -3136,20 +3139,22 @@ function renderFeedEntry(
               threadId={props.threadId}
               text={renderedText}
             >
-              <AssistantMarkdownContent
-                markdown={blankCodexQuestionFences(renderedText)}
-                environmentId={props.environmentId}
-                citationSource={{ threadId: props.threadId, messageId: message.id }}
-                onCiteAssistantText={props.onCiteAssistantText}
-                markdownStyles={styles}
-                linkHandlers={props.markdownLinkHandlers}
-                reply={message.projectedItem}
-                onUseArtifactTemplate={props.onUseArtifactTemplate}
-                renderImage={props.renderMarkdownImage}
-                skills={props.skills}
-                citeFormulas={!message.streaming}
-                streaming={message.streaming}
-              />
+              {(markdown) => (
+                <AssistantMarkdownContent
+                  markdown={blankCodexQuestionFences(markdown)}
+                  environmentId={props.environmentId}
+                  citationSource={{ threadId: props.threadId, messageId: message.id }}
+                  onCiteAssistantText={props.onCiteAssistantText}
+                  markdownStyles={styles}
+                  linkHandlers={props.markdownLinkHandlers}
+                  reply={message.projectedItem}
+                  onUseArtifactTemplate={props.onUseArtifactTemplate}
+                  renderImage={props.renderMarkdownImage}
+                  skills={props.skills}
+                  citeFormulas={!message.streaming}
+                  streaming={message.streaming}
+                />
+              )}
             </MobileBookmarkSource>
           </MarkdownImageAvailableWidthContext>
         ) : null}
@@ -4908,7 +4913,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpIndex = jumpReady
     ? presentedFeed.findIndex((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
     : null;
+  const dismissedBookmark = useRef<string | null>(null);
   const landJump = useEffectEvent((index: number) => {
+    const bookmark = getBookmarkJump();
+    if (bookmark && bookmark.messageId !== jumpToMessageId)
+      dismissedBookmark.current = bookmark.key;
     const list = listRef.current;
     if (!list) return;
     let cancelled = false;
@@ -4946,6 +4955,23 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   }, [jumpToMessageId, jumpIndex]);
 
   const viewportRef = useRef<ViewInstance>(null);
+  const revealBookmark = useStableCallback((view: ViewInstance) => {
+    const list = listRef.current;
+    const viewport = viewportRef.current;
+    const bookmark = getBookmarkJump();
+    if (
+      !list ||
+      !viewport ||
+      !view.isConnected ||
+      !bookmark ||
+      dismissedBookmark.current === bookmark.key
+    )
+      return;
+    const y = view.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    const delta = y - anchorTopInset - CHAT_LIST_ANCHOR_OFFSET;
+    if (Math.abs(delta) > 1)
+      void list.scrollToOffset({ offset: list.getState().scroll + delta, animated: false });
+  });
 
   const handleViewportLayout = (event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -5761,6 +5787,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onItemSizeChanged={handleItemSizeChanged}
             onScroll={handleScroll}
             onScrollBeginDrag={(event) => {
+              dismissedBookmark.current = getBookmarkJump()?.key ?? null;
               isDraggingRef.current = true;
               keyboardDismissDragOriginRef.current =
                 Platform.OS === "ios" && KeyboardController.isVisible()
@@ -5919,7 +5946,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }
       }
     >
-      {feedContent}
+      <BookmarkViewport value={jumpToMessageId ? null : revealBookmark}>
+        {feedContent}
+      </BookmarkViewport>
     </RunningOutputSpeedContext>
   );
 });

@@ -51,7 +51,10 @@ ${emit}
       entry=$(builtin history 1)
       [[ "$entry" =~ ^[[:blank:]]*[0-9]+[[:blank:]*][[:blank:]](.*)$ ]] || return 0
       local submitted="${"$"}{BASH_REMATCH[1]}"
-      [[ "$entry" != "$__t3_last" || "$submitted" == "$BASH_COMMAND" ]] || return 0
+      # DEBUG sees only the first simple command. Unchanged history is conclusive
+      # for a compound command only when duplicates are the sole exclusion.
+      [[ "$entry" != "$__t3_last" || "$submitted" == "$BASH_COMMAND" ||
+         ( -o history && ${"$"}{HISTCONTROL-} == ignoredups && -z ${"$"}{HISTIGNORE-} ) ]] || return 0
       __t3_mark C "$submitted"
     }
     shopt -s lithist
@@ -63,6 +66,7 @@ fi
 
 const MAX_FRAME = 48 * 1024;
 const MAX_MARKS = 128;
+const MAX_PENDING_DIGESTS = 128;
 
 function quote(value: string) {
   return (
@@ -85,7 +89,9 @@ export class CommandBlocks {
   private nextId = 0;
   private ready = false;
   private pendingLines = 0;
-  private partialLine = false;
+  private pendingAtPrompt = 0;
+  private readonly submissions: (string | null)[] = [];
+  private partialLine: NodeCrypto.Hash | "opaque" | undefined;
   private inputHash: NodeCrypto.Hash | undefined;
   private interrupted = false;
   private replay: { line: string; original: TerminalCommandMark } | undefined;
@@ -118,13 +124,31 @@ export class CommandBlocks {
         .replaceAll(TERMINAL_BRACKETED_PASTE_END, "")
         .replaceAll("\r", "\n"),
     );
-    for (const char of data) {
-      if (char === "\r" || char === "\n") {
-        if (this.partialLine) this.pendingLines++;
-        this.partialLine = false;
-      } else {
-        this.partialLine = true;
+    let from = 0;
+    for (let i = 0; i <= data.length; i++) {
+      if (i < data.length && data[i] !== "\r" && data[i] !== "\n") continue;
+      if (i > from && this.partialLine !== "opaque") {
+        const part = data.slice(from, i);
+        if (this.pendingLines >= MAX_PENDING_DIGESTS || /[\x00-\x1f\x7f!^]/.test(part)) {
+          this.partialLine = "opaque";
+        } else {
+          this.partialLine ??= NodeCrypto.createHash("sha256");
+          this.partialLine.update(part);
+        }
       }
+      if (i < data.length && this.partialLine) {
+        if (
+          this.pendingLines === this.submissions.length &&
+          this.pendingLines < MAX_PENDING_DIGESTS
+        ) {
+          this.submissions.push(
+            this.partialLine === "opaque" ? null : this.partialLine.digest("hex"),
+          );
+        }
+        this.pendingLines++;
+        this.partialLine = undefined;
+      }
+      from = i + 1;
     }
     if (data.includes("\x03")) this.interrupted = true;
   }
@@ -151,8 +175,7 @@ export class CommandBlocks {
   }
 
   commitRerun(replay: { line: string; original: TerminalCommandMark }) {
-    this.ready = false;
-    this.pendingLines++;
+    this.input(replay.line + "\r");
     this.replay = replay;
   }
 
@@ -206,9 +229,21 @@ export class CommandBlocks {
         this.pendingLines > 1 &&
         !this.partialLine &&
         this.inputHash?.digest("hex") === NodeCrypto.hash("sha256", data + "\n");
-      this.pendingLines = wholeBatch ? 0 : this.pendingLines - 1;
+      // A foreground program can consume lines without a command mark. Match the first
+      // verbatim submission, stopping at edits/history recall that could mean the same command.
+      let consumed = wholeBatch ? this.pendingLines : 1;
+      if (!wholeBatch && this.pendingAtPrompt && this.pendingLines > 1) {
+        const digest = NodeCrypto.hash("sha256", data);
+        const match = this.submissions.findIndex((line) => line === null || line === digest);
+        if (match > 0 && match <= this.pendingAtPrompt && this.submissions[match] === digest) {
+          consumed = match + 1;
+        }
+      }
+      this.submissions.splice(0, consumed);
+      this.pendingLines -= consumed;
       this.inputHash = undefined;
     }
+    this.pendingAtPrompt = !start && previous?.command ? this.pendingLines : 0;
     this.ready = !start && !this.partialLine && this.pendingLines === 0;
     this.interrupted = false;
     this.marks.push({ ...mark, offset: this.position });

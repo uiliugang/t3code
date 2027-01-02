@@ -48,6 +48,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
+import { makeRun, makeThread, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -111,6 +112,7 @@ interface TimelineEntry {
 }
 
 interface BoxThread {
+  readonly budgets: Deferred.Deferred<TaskBudgets.TaskBudgets["Service"]>;
   readonly timeline: Ref.Ref<ReadonlyArray<TimelineEntry> | null>;
   readonly pageSize: Ref.Ref<number>;
   readonly holdRefill: Ref.Ref<boolean>;
@@ -172,6 +174,7 @@ interface BoxThread {
 
 const makeBoxThread = Effect.gen(function* () {
   return {
+    budgets: yield* Deferred.make<TaskBudgets.TaskBudgets["Service"]>(),
     timeline: yield* Ref.make<ReadonlyArray<TimelineEntry> | null>(null),
     pageSize: yield* Ref.make(1),
     holdRefill: yield* Ref.make(false),
@@ -308,6 +311,7 @@ const boxToolkitLayer = (
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
       const launchedWith = yield* Ref.get(thread.launchedWith);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
@@ -319,6 +323,7 @@ const boxToolkitLayer = (
               modelSelection: launchedWith.modelSelection,
             }),
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...(delegatedFrom == null ? {} : { delegatedFrom }),
       };
     });
   const runOf = (
@@ -904,6 +909,11 @@ const boxToolkitLayer = (
   );
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
+    Layer.effectDiscard(
+      Effect.flatMap(TaskBudgets.TaskBudgets, (budgets) =>
+        Deferred.succeed(thread.budgets, budgets),
+      ),
+    ),
     McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
   ).pipe(
@@ -2910,6 +2920,142 @@ it.effect("stopping the parent stops follow-up work on a task there that has its
       expect(yield* Ref.get(thread.interrupted)).toBe(4);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "checks every linked start against reconciled owner usage without interrupting the live turn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const owner = a.budgets;
+        const executor = yield* Deferred.await(thread.budgets);
+        const now = yield* DateTime.now;
+        const request = (id: ThreadId, name: string) => ({
+          thread: makeThread(id, now),
+          run: makeRun(id, RunId.make(name), now, { rootNodeId: NodeId.make("node:" + name) }),
+          attempt: { id: RunAttemptId.make("attempt:" + name), reason: "initial" as const },
+          automaticRetry: false,
+        });
+        const usage = (input: ReturnType<typeof request>, tokens: number) => ({
+          sequence: 1,
+          commandId: null,
+          event: {
+            ...runEvent("usage", "run.updated", input.run),
+            type: "provider-turn.updated" as const,
+            payload: {
+              id: ProviderTurnId.make("turn:" + input.run.id),
+              nodeId: input.run.rootNodeId!,
+              providerThreadId: ProviderThreadId.make("provider:" + input.run.id),
+              runAttemptId: input.attempt.id,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running" as const,
+              startedAt: now,
+              completedAt: null,
+              turnTokenUsage: {
+                usageScope: "main_agent" as const,
+                usageStatus: "complete" as const,
+                hasSubagents: false,
+                inputTokens: tokens,
+                outputTokens: 0,
+                reportedCostUsd: tokens / 1000,
+              },
+            },
+          },
+        });
+        yield* owner.change({
+          threadId: parentThreadId,
+          revision: 0,
+          action: { type: "set", overrides: { tokens: 1000, agents: 2, retries: 1 }, restore: [] },
+        });
+        const parent = request(parentThreadId, "parent");
+        expect(yield* owner.begin(parent)).toBeNull();
+        yield* owner.record([usage(parent, 600)]);
+        const delegated = yield* delegateToBox(a);
+        const id = delegated.remoteChild.threadId;
+        const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
+        expect(delegatedFrom?.budgetAdmission).toBe(true);
+        const child = request(id, "child");
+        expect(
+          yield* executor.begin({
+            ...child,
+            thread: { ...child.thread, delegatedFrom: delegatedFrom! },
+          }),
+        ).toBeNull();
+        expect(yield* executor.begin({ ...child, retryOrdinal: 2 })).toBeNull();
+        expect(yield* owner.begin({ ...parent, retryOrdinal: 2 })).not.toBeNull();
+        expect(yield* executor.begin({ ...child, retryOrdinal: 3 })).not.toBeNull();
+        yield* owner.change({
+          threadId: parentThreadId,
+          revision: 1,
+          action: { type: "extend", amounts: { retries: 1 } },
+        });
+        expect(
+          yield* owner.admitRemote(
+            parentThreadId,
+            { environmentId: box.environmentId, threadId: id },
+            {
+              id: "interrupted-before-commit",
+              action: "retries",
+              reserve: true,
+            },
+          ),
+        ).toBe(true);
+        expect(yield* owner.check(parentThreadId, "retries")).not.toBeNull();
+        for (const tokens of [100, 250, 400]) {
+          yield* executor.record([usage(child, tokens)]);
+          expect((yield* executor.check(id)) === null).toBe(tokens < 400);
+          expect((yield* budgetSnapshot(a)).used.tokens).toBe(600 + tokens);
+        }
+        expect(yield* executor.begin(request(id, "later"))).not.toBeNull();
+        expect(yield* executor.reserveRemote(id, "another")).not.toBeNull();
+        const nested = request(ThreadId.make("grandchild"), "nested");
+        expect(
+          yield* executor.begin({
+            ...nested,
+            thread: {
+              ...nested.thread,
+              lineage: {
+                parentThreadId: id,
+                rootThreadId: id,
+                relationshipToParent: "subagent",
+              },
+            },
+          }),
+        ).not.toBeNull();
+        expect(yield* Ref.get(thread.interrupted)).toBe(0);
+        yield* executor.record([
+          usage(child, 450),
+          { sequence: 2, commandId: null, event: runEvent("done", "run.updated", child.run) },
+        ]);
+        yield* Ref.set(thread.reply, "Finished.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+          status: "completed",
+          result: "Finished.",
+        });
+        expect(yield* budgetSnapshot(a)).toMatchObject({
+          status: "draining",
+          inFlight: 1,
+          used: { tokens: 1050, usd: 1.05, retries: 1, agents: 1 },
+          members: [
+            { threadId: parentThreadId, tokens: 600 },
+            { environmentId: box.environmentId, threadId: id, tokens: 450 },
+          ],
+        });
+        yield* owner.change({
+          threadId: parentThreadId,
+          revision: 2,
+          action: { type: "extend", amounts: { tokens: 100 } },
+        });
+        yield* owner.record([
+          { sequence: 3, commandId: null, event: runEvent("done", "run.updated", parent.run) },
+        ]);
+        expect(yield* owner.check(parentThreadId, "retries")).toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(

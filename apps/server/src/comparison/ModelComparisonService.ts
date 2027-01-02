@@ -28,11 +28,23 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as UsageService from "../usage/UsageService.ts";
+import type { RateTable } from "../usage/usagePricing.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { worktreeDependencyEnvironment } from "../workspace/worktreeDependencyEnvironment.ts";
 import { makeComparisonLoader, matchesBaselines, StoredComparison } from "./comparisonStore.ts";
-import { executionStatus, modelUsage, readChanges, selfTests, versionOf } from "./evidence.ts";
+import {
+  captureReviewUsage,
+  comparisonRate,
+  rateLabel,
+  executionStatus,
+  modelUsage,
+  readChanges,
+  selfTests,
+  verificationStatus,
+  versionOf,
+} from "./evidence.ts";
 import * as FileSystem from "effect/FileSystem";
 
 export class ModelComparisonService extends Context.Service<
@@ -226,6 +238,7 @@ const make = Effect.gen(function* () {
   const processes = yield* ProcessRunner.ProcessRunner;
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const generators = yield* TextGenerators.TextGenerators;
+  const pricing = yield* UsageService.UsageService;
   const scope = yield* Effect.scope;
   // A server restart cannot resume a shell or a paid invocation. Never replay it on read.
   const inFlight = new Set<string>();
@@ -335,6 +348,7 @@ const make = Effect.gen(function* () {
     candidate: ComparisonCandidate,
     evidence: boolean,
     prices: Readonly<Record<string, UsageModelPriceOverride>>,
+    rates: RateTable | undefined,
   ) {
     const { threadId, messageId } = candidate;
     const shell = yield* projections.getThreadShell(threadId);
@@ -410,6 +424,7 @@ const make = Effect.gen(function* () {
         providerTurns.filter((turn) => turn.nodeId === run.rootNodeId),
         candidate.selection.model,
         prices,
+        rates,
       ),
     };
     if (!worktree || !worktreeAvailable || base.status === "preparing")
@@ -472,10 +487,11 @@ const make = Effect.gen(function* () {
     const stored = yield* load(threadId);
     if (!stored) return null;
     const { mainBranchBaseline: _mainBranchBaseline, ...batch } = stored;
+    const rates = evidence ? yield* pricing.cachedRates : undefined;
     const inspected = yield* Effect.forEach(
       batch.candidates,
       ({ retryRequestId: _retryRequestId, ...candidate }) =>
-        inspect(batch, candidate, evidence, current.usagePriceOverrides).pipe(
+        inspect(batch, candidate, evidence, current.usagePriceOverrides, rates).pipe(
           Effect.orElseSucceed(() => ({
             associated: false,
             candidate: unavailableCandidate(candidate),
@@ -506,6 +522,19 @@ const make = Effect.gen(function* () {
       ...batch,
       candidates,
       baselines: evidence ? batch.baselines : [],
+      reviewRates: Object.fromEntries(
+        evidence
+          ? [
+              current.textGenerationModelSelection,
+              current.reviewGuideModelSelection,
+              ...candidates.map((candidate) => candidate.selection),
+            ].flatMap((selection) => {
+              if (!selection) return [];
+              const rate = comparisonRate(selection.model, current.usagePriceOverrides, rates);
+              return rate ? [[selection.model, rateLabel(rate)]] : [];
+            })
+          : [],
+      ),
       review:
         evidence && !candidates.some((candidate) => candidate.status === "unavailable")
           ? batch.review?.status === "running" && !inFlight.has(batch.review.requestId)
@@ -527,9 +556,10 @@ const make = Effect.gen(function* () {
   const review = Effect.fn("ModelComparison.review")(function* (
     batch: ModelComparison,
     pending: ComparisonReview,
+    rate: UsageModelPriceOverride | undefined,
   ) {
     const start = yield* Clock.currentTimeMillis;
-    const result = yield* Effect.gen(function* () {
+    const run = Effect.gen(function* () {
       const current = yield* enabled;
       const model = pending.model;
       if (
@@ -574,7 +604,8 @@ const make = Effect.gen(function* () {
           }),
         ].join("\n"),
       });
-    }).pipe(Effect.scoped, Effect.timeout("4 minutes"), Effect.result);
+    }).pipe(Effect.scoped, Effect.timeout("4 minutes"));
+    const { result, usage, estimate } = yield* captureReviewUsage(run, pending.model.model, rate);
     const durationMs = (yield* Clock.currentTimeMillis) - start;
     yield* update(batch.id, (current) =>
       current.review?.requestId !== pending.requestId
@@ -583,6 +614,8 @@ const make = Effect.gen(function* () {
             ...current,
             review: {
               ...pending,
+              usage,
+              estimate,
               durationMs,
               status: result._tag === "Success" ? "completed" : "failed",
               report: result._tag === "Success" ? result.success.report.slice(0, 32000) : "",
@@ -617,21 +650,7 @@ const make = Effect.gen(function* () {
       ...check,
       durationMs,
       log: output ? [output.stdout, output.stderr].join("\n").trim() : "",
-      status: !output
-        ? "environment"
-        : output.timedOut
-          ? "timeout"
-          : output.cancelled || output.signal
-            ? "cancelled"
-            : output.code === 126 ||
-                output.code === 127 ||
-                /(?:command not found|cannot find module|modulenotfounderror|no such file or directory)/i.test(
-                  output.stderr,
-                )
-              ? "environment"
-              : output.code === 0
-                ? "passed"
-                : "failed",
+      status: verificationStatus(output),
     };
     yield* update(batch.id, (current) => ({
       ...current,
@@ -666,7 +685,14 @@ const make = Effect.gen(function* () {
         !batch.candidates.some((candidate) => candidate.version && candidate.status === "completed")
       )
         return yield* stale;
+      const current = yield* enabled;
+      const rate = comparisonRate(
+        input.model.model,
+        current.usagePriceOverrides,
+        yield* pricing.cachedRates,
+      );
       const pending: ComparisonReview = {
+        ...(rate ? { rate: rateLabel(rate) } : {}),
         requestId: input.requestId,
         model: input.model,
         version: batch.version,
@@ -683,7 +709,7 @@ const make = Effect.gen(function* () {
         input.requestId,
       );
       inFlight.add(input.requestId);
-      yield* review(batch, pending).pipe(
+      yield* review(batch, pending, rate).pipe(
         Effect.ensuring(Effect.sync(() => inFlight.delete(input.requestId))),
         Effect.forkIn(scope),
       );

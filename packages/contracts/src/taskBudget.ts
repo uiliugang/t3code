@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { NonNegativeInt, PositiveInt, ProjectId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, NonNegativeInt, PositiveInt, ProjectId, ThreadId } from "./baseSchemas.ts";
 
 export const taskBudgetMetrics = ["minutes", "tokens", "usd", "agents", "retries"] as const;
 export type TaskBudgetMetric = (typeof taskBudgetMetrics)[number];
@@ -38,6 +38,7 @@ export const LinkedTaskUsage = Schema.Struct({
   incompleteCost: Schema.Boolean,
   agents: Schema.optionalKey(NonNegativeInt),
   retries: Schema.optionalKey(NonNegativeInt),
+  agentGrantIds: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isUUID()))),
 });
 export type LinkedTaskUsage = typeof LinkedTaskUsage.Type;
 
@@ -53,6 +54,7 @@ export const TaskBudgetSnapshot = Schema.Struct({
   members: Schema.Array(
     Schema.Struct({
       threadId: ThreadId,
+      environmentId: Schema.optionalKey(EnvironmentId),
       tokens: NonNegativeInt,
       usd: Schema.Number,
     }),

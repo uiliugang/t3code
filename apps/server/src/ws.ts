@@ -5632,6 +5632,7 @@ const layerWsRpc = (
                   review.codeProvenance(
                     input,
                     currentSession.scopes.includes(AuthOrchestrationReadScope),
+                    currentSessionId,
                   ),
                 ),
               ),
