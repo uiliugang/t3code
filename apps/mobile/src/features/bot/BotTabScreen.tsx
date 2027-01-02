@@ -25,10 +25,8 @@ import { View } from "react-native";
 
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { AppBar } from "../../components/ui/AppBar";
-import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
-import type { AppSymbolName } from "../../components/ui/AppSymbol";
+import type { AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { Button } from "../../components/ui/Button";
-import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
@@ -65,21 +63,11 @@ import { BotQueueBanner, useBotQueueSummary } from "./BotQueueBanner";
 import {
   buildMobileCrossMachinePendingSummary,
   localizedBotName,
-  mobileWechatHeader,
   reconcilePinnedBotTarget,
   type ActiveBotTarget,
-  type MobileWechatStatus,
 } from "./bot.logic";
 
 const FALSE_PERMISSION_ATOM = Atom.make(false);
-
-const WECHAT_STATUS_ICONS: Readonly<Record<MobileWechatStatus, AppSymbolName>> = {
-  paused: "pause",
-  "not-bound": "link",
-  connected: "checkmark.circle.fill",
-  "awaiting-activation": "clock",
-  offline: "exclamationmark.triangle",
-};
 
 export function BotRouteScreen({
   route,
@@ -184,7 +172,6 @@ export function BotRouteScreen({
   const fallbackActivePendingCount = useActiveBotPendingCount(activeEnvironmentId);
   const activeEnvironment = useBotEnvironmentSnapshot(activeEnvironmentId);
   const activeConnectionState = activeEnvironment?.connectionState ?? null;
-  const wechatEnabled = activeTarget?.settings.botWechatEnabled === true;
   const retryEnvironment = useRetryEnvironment();
   const threadShells = useQuietThreadShells(!headerOnly);
   const overviewQuery = useEnvironmentQuery(
@@ -209,19 +196,8 @@ export function BotRouteScreen({
       ? FALSE_PERMISSION_ATOM
       : serverEnvironment.ensureBot.permissionAtom(activeEnvironmentId),
   );
-  const canMutateWechat = useAtomValue(
-    activeEnvironmentId === null
-      ? FALSE_PERMISSION_ATOM
-      : serverEnvironment.mutateWechat.permissionAtom(activeEnvironmentId),
-  );
 
   const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
-  const mutateWechat = useAtomCommand(serverEnvironment.mutateWechat, { reportFailure: false });
-  const wechatQuery = useEnvironmentQuery(
-    activeEnvironmentId !== null && wechatEnabled && canMutateWechat && !headerOnly
-      ? serverEnvironment.wechat({ environmentId: activeEnvironmentId, input: {} })
-      : null,
-  );
 
   const [ensuredState, setEnsuredState] = useState<{
     readonly environmentId: EnvironmentId;
@@ -233,7 +209,6 @@ export function BotRouteScreen({
     readonly error: string | null;
   } | null>(null);
   const ensuringEnvRef = useRef<EnvironmentId | null>(null);
-  const [wechatBusy, setWechatBusy] = useState(false);
   const [memoryTargetEnvId, setMemoryTargetEnvId] = useState<EnvironmentId | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
 
@@ -303,122 +278,12 @@ export function BotRouteScreen({
     runEnsure(activeEnvironmentId);
   }, [activeEnvironmentId, needsEnsure]);
 
-  const wechatState = wechatQuery.data;
-  const wechatPaired = Boolean(wechatState?.botId);
-  const wechatBoundToBot =
-    wechatPaired &&
-    (wechatState?.threadId === null ||
-      (activeThreadId !== null && wechatState?.threadId === activeThreadId));
-
-  const handleWechatPress = async () => {
-    if (activeEnvironmentId === null || wechatBusy) return;
-    if (!canMutateWechat || !wechatPaired || !wechatState?.botId) {
-      navigation.dispatch(
-        StackActions.push("SettingsSharingAccess", { environmentId: activeEnvironmentId }),
-      );
-      return;
-    }
-    if (wechatBoundToBot) {
-      navigation.dispatch(
-        StackActions.push("SettingsSharingAccess", { environmentId: activeEnvironmentId }),
-      );
-      return;
-    }
-    let targetThreadId = activeThreadId;
-    setWechatBusy(true);
-    if (targetThreadId === null) {
-      if (!canEnsureBot) {
-        setWechatBusy(false);
-        Dialog.alert(gt`Could not bind WeChat`, gt`Permission required to start the assistant.`);
-        return;
-      }
-      const ensured = await ensureBot({ environmentId: activeEnvironmentId, input: {} });
-      if (ensured._tag !== "Success") {
-        setWechatBusy(false);
-        if (!isAtomCommandInterrupted(ensured)) {
-          Dialog.alert(
-            gt`Could not bind WeChat`,
-            errorDisplayMessage(squashAtomCommandFailure(ensured), m) ??
-              m(msg("An error occurred.")),
-          );
-        }
-        return;
-      }
-      targetThreadId = ensured.value.threadId;
-      setEnsuredState({
-        environmentId: activeEnvironmentId,
-        forConfiguredId: configuredThreadId,
-        threadId: targetThreadId,
-      });
-    }
-    const result = await mutateWechat({
-      environmentId: activeEnvironmentId,
-      input: {
-        type: "configure",
-        threadId: targetThreadId,
-        pushEnabled: true,
-        pushAllThreads: wechatState.pushAllThreads,
-      },
-    });
-    setWechatBusy(false);
-    if (result._tag === "Success") {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Dialog.alert(gt`WeChat bound`, gt`WeChat is now bound to ${{ name: botName }}.`);
-      return;
-    }
-    if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(
-        gt`Could not bind WeChat`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
-    }
-  };
-
-  const handleToggleWechat = async () => {
-    if (activeEnvironmentId === null || wechatState === null || wechatBusy || !canMutateWechat) {
-      return;
-    }
-    setWechatBusy(true);
-    const result = await mutateWechat({
-      environmentId: activeEnvironmentId,
-      input: { type: "enabled", enabled: !wechatState.enabled },
-    });
-    setWechatBusy(false);
-    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
-      Dialog.alert(
-        gt`Could not update WeChat`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
-    }
-  };
-
   const handleOpenSettings = (targetEnvironmentId?: EnvironmentId) => {
     navigation.dispatch(
       StackActions.push("SettingsBot", {
         environmentId: targetEnvironmentId ?? activeEnvironmentId ?? undefined,
       }),
     );
-  };
-
-  const wechatHeader = mobileWechatHeader({
-    wechatEnabled,
-    canMutateWechat,
-    boundToBot: wechatBoundToBot,
-    state: wechatState,
-  });
-  const wechatStatus = (status: MobileWechatStatus): string => {
-    switch (status) {
-      case "paused":
-        return gt`WeChat paused`;
-      case "not-bound":
-        return gt`WeChat not bound`;
-      case "connected":
-        return gt`WeChat connected`;
-      case "awaiting-activation":
-        return gt`WeChat awaiting activation`;
-      case "offline":
-        return gt`WeChat offline`;
-    }
   };
 
   const menus: AppBarMenu[] = [];
@@ -494,48 +359,19 @@ export function BotRouteScreen({
     active: tabActive && !headerOnly,
     onSelectEnvironment: selectEnvironmentFromHeader,
   });
-  if (wechatHeader.kind === "status" && wechatState !== null && activeEnvironmentId !== null) {
-    menus.push({
-      title: gt`WeChat`,
-      icon: WECHAT_STATUS_ICONS[wechatHeader.status],
-      status: wechatStatus(wechatHeader.status),
-      items: [
-        ...(!wechatBoundToBot
-          ? [
-              {
-                id: "bind",
-                title: gt`Bind WeChat to ${{ name: botName }}`,
-                onPress: () => void handleWechatPress(),
-              },
-            ]
-          : []),
-        {
-          id: "enabled",
-          title: wechatState.enabled ? gt`Pause WeChat` : gt`Resume WeChat`,
-          onPress: () => void handleToggleWechat(),
-        },
-        {
-          id: "manage",
-          title: gt`Manage WeChat`,
-          onPress: () =>
-            navigation.dispatch(
-              StackActions.push("SettingsSharingAccess", {
-                environmentId: activeEnvironmentId,
-              }),
-            ),
-        },
-      ],
-    });
-  }
   const moreItems: AppBarMenuItem[] = [
-    ...(activeEnvironmentId !== null
+    ...(activeEnvironmentId !== null && (headerOnly || (shellReady && activeThreadId !== null))
       ? [
           {
-            id: "brief",
-            title: gt`Daily Brief`,
-            icon: "sun.max",
-            onPress: () => setBriefOpen(true),
+            id: "mission",
+            title: gt`Mission panel`,
+            icon: "checklist",
+            onPress: showInspector,
           } satisfies AppBarMenuItem,
+        ]
+      : []),
+    ...(activeEnvironmentId !== null
+      ? [
           {
             id: "memory",
             title: gt`Memory & instructions`,
@@ -557,39 +393,6 @@ export function BotRouteScreen({
     items: moreItems,
   });
 
-  const actions: AppBarAction[] = [
-    ...(wechatHeader.kind === "connect" && activeEnvironmentId !== null
-      ? [
-          {
-            accessibilityLabel: gt`Connect WeChat`,
-            icon: "qrcode.viewfinder" as const,
-            separateBackground: false,
-            onPress: () => void handleWechatPress(),
-          },
-        ]
-      : []),
-    ...(activeEnvironmentId !== null
-      ? [
-          {
-            accessibilityLabel: gt`Daily Brief`,
-            icon: "sun.max" as const,
-            separateBackground: false,
-            onPress: () => setBriefOpen(true),
-          },
-        ]
-      : []),
-    ...(activeEnvironmentId !== null && (headerOnly || (shellReady && activeThreadId !== null))
-      ? [
-          {
-            accessibilityLabel: gt`Mission panel`,
-            icon: "checklist" as const,
-            separateBackground: false,
-            onPress: showInspector,
-          },
-        ]
-      : []),
-  ];
-
   const pendingLabel =
     totalPendingCount > 0
       ? gt`${plural(
@@ -605,7 +408,7 @@ export function BotRouteScreen({
     subtitle: pendingLabel,
     renderTitleContent: headerChrome.renderTitleContent,
     pillMenu: headerChrome.pillMenu,
-    actions: headerChrome.actionsOverride ?? actions,
+    actions: headerChrome.actionsOverride ?? [],
     menus: headerChrome.menusOverride ?? menus,
   };
   const memoryTarget =

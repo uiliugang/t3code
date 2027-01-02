@@ -45,6 +45,10 @@
   "008aed57fa05dfe6": "Request ended",
   "00933e00ea3ba26b": "Could not save. Try again.",
   "009cca2f3dd7fb4d": "Chat",
+  "8a361de4f8a86dcd": "Key updates",
+  "8c617b57a1295168": "Quiet machines",
+  "9b6508414d225974": "Standing by",
+  "65fa0b1f44aaffa6": "Nothing waiting",
   "00a02d9f361fedee": "Font smoothing",
   "00a790e096f9fa31": [
     [
@@ -2143,6 +2147,10 @@
     ["number"]
   ],
   "1a3a682adce2dfc2": ["PR #", ["number"], " · Open"],
+  "60d9364d8a5a6678": ["Latest from ", ["name"]],
+  "2d40920f0a953173": "Continue chat",
+  "047e1b72b10a5c18": "Show fewer updates",
+  "b44da1e88f0af981": ["Show ", ["count"], " more updates"],
   "1a3f40c2574ecb68": "Stack auto-merge enabled",
   "1a4a339d41cca074": [
     "This checkout could not be confirmed at the ",
@@ -7863,6 +7871,7 @@
   "5e9c9a38a3605adb": "Checking which languages the model supports…",
   "5ea59c69eab27009": "Hourly processed tokens by provider",
   "5eb143fcfce2f9c5": "Milestone",
+  "4cdd32d86a0e9af1": "Briefing",
   "5eb5c4216a7d46be": "Sticker (WebP)",
   "5eb6589448823eff": "Run a dev script. Local servers this thread starts will show up here automatically.",
   "5eb790ca0f90e09a": "Allow the preview tunnel",
@@ -8504,7 +8513,6 @@
   "66c2203e8ec53f5e": "Could not add backend",
   "66c4ee40252d9dec": "Copy as HTML",
   "66c6ece3071da3ba": [["label"], ", error"],
-  "66cb6e2231059100": "None active",
   "66cfa2b205f47297": "Wait for the preview page",
   "66d57dda38bd60f6": "Not set up on this machine.",
   "66e4b3e778f6dc5b": ["Move to ", ["machine"]],
@@ -9433,7 +9441,6 @@
     ]
   ],
   "70e16db07d20f003": ["Conflicts with ", ["command"], "."],
-  "70e8f735504fe53d": "View & edit",
   "70ede01e8b33908a": "Paste the URL. Choose OAuth.",
   "70f2226cebb3a0b0": "Reset branch naming instructions to default",
   "71024f96eb80c293": [
@@ -10332,6 +10339,7 @@
       }
     ]
   ],
+  "05ab28878f288d39": "Only",
   "7a12d0cdae17179b": [
     [
       "count",
@@ -10613,16 +10621,6 @@
   "7dd0daae65d145de": "Default browser zoom",
   "7ddf4a6c388df5f9": "Single",
   "7de1163e87f29054": "Relay timed out while contacting the environment endpoint.",
-  "7de5e681d2cb7dc4": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " machine"],
-        "other": [["count"], " machines"]
-      }
-    ]
-  ],
   "7de91e99c8908488": "Open Settings -> Source control & issues to configure this provider.",
   "7de9d2f24736adbc": "Preview URL (optional)",
   "7df42b68a7c35187": ["Reconnecting: ", ["error"]],
@@ -10965,7 +10963,6 @@
   "82210c8dbe43da35": "Interface language",
   "822b2e379e3b5146": "High",
   "8235cb84aab88fdf": "Next chapter",
-  "8236b82e12043256": "Semantic check on",
   "823d3d690f50920d": "Could not start system audio sync. Check screen and system audio permissions.",
   "82410ee7e0b0a43f": "No address another machine can reach",
   "8244be81de37ed4b": ["Export ", ["label"]],
@@ -11222,7 +11219,6 @@
   "8692642720160391": ["Reset ", ["provider"], " provider settings to default"],
   "869abeccaab20e89": "File read approval",
   "86a2917f997a6e61": "Allow",
-  "86a99c2fdac34df7": "Manage",
   "86abc2f93a297307": "Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.",
   "86af4d522e5a12a2": ["Revoked bridge token for ", ["label"]],
   "86b5603ea9b67297": "Enter the gateway's origin, such as https://gateway.example.ts.net:4700.",
@@ -11358,6 +11354,16 @@
       {
         "one": [["count"], " pending"],
         "other": [["count"], " pending"]
+      }
+    ]
+  ],
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " update"],
+        "other": [["count"], " updates"]
       }
     ]
   ],
@@ -12876,7 +12882,6 @@
   "9b086ada248a0cfa": "T3 Connect linked",
   "9b0bc9933df21dd0": "Desktop network access is unavailable.",
   "9b1326a11cfe3308": "No terminal sessions for this thread yet.",
-  "9b20686f86e54e54": "Basic check",
   "9b207e808b17bba9": "Unlink pull requests by state",
   "9b20df3e21a3d401": "Rename",
   "9b2c37550a7641c3": "Upload could not start",
@@ -16629,7 +16634,6 @@
   "c88afa0588d3f7a7": "Open draft",
   "c88c197f21703ff3": "Web search",
   "c89526a757823139": "This server cannot install it for you. Install it in a terminal here.",
-  "c8a2c3a7d2405635": "WeChat & channels",
   "c8b06dca3b7a562b": [
     [
       "count",
@@ -17869,6 +17873,7 @@
     " no longer active; create or bind a replacement MCM plan, or skip release to finish."
   ],
   "d598a1175e9ee661": "Milestone ready for review",
+  "ec444f87f134f13d": "Key takeaway",
   "d59ba61b0c2d28ef": "Long-press and drag to reorder providers.",
   "d59edc0d2a9000c6": [
     "localhost:",
@@ -18311,7 +18316,6 @@
       }
     ]
   ],
-  "da783d68992e95e8": "Brain & autonomy boundaries",
   "da7dbb06eb0521bc": "Up to date",
   "da8a86d407f89058": "Expand all folders",
   "da8bd88d16c6e986": "Media library",
@@ -19721,7 +19725,6 @@
   "ea98529d84a23270": "Repository already added",
   "eaa192350a5a77de": "Fast worktree checkout",
   "eaa3e59bdbab5a0c": "Mo",
-  "eab3518a87ea573f": [["name"], " settings"],
   "eab3fd75efb1fbee": "Could not revoke bridge token",
   "eab743bce3abce63": "Draft not saved",
   "eac65cde738ddd07": "Enable Workflows in Automations settings for this server to start using automated runs.",
@@ -20983,7 +20986,6 @@
   ],
   "f9e672cf5df2d078": "Not connected, so its links are not shown.",
   "f9e808763f69d497": "Read a project",
-  "f9eb3067ae4bb2a8": "MEMORY.md",
   "f9ee0e9ca1025026": [["source"], " (Disabled)"],
   "f9f14ae9bdd4fb9c": "Leave empty to strip",
   "f9f538bd9cc68303": "Choose what sidebar thread cards show, and where.",

@@ -854,7 +854,7 @@ it("aggregates pending counts across all connected machines and keeps WeChat sta
   expect(container.querySelector('[data-testid="appbar-subtitle"]')?.textContent).not.toContain(
     "WeChat",
   );
-  expect(container.querySelector('[data-testid="menu-WeChat"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="menu-WeChat"]')).toBeNull();
   const pill = container.querySelector('[data-testid="appbar-pill-menu"]');
   expect(pill?.getAttribute("data-badge-count")).toBe("2");
   const briefBanner = container.querySelector<HTMLButtonElement>(
@@ -1489,7 +1489,7 @@ it("expands, centers, switches, handles hardware back, and resets on Android hea
   expect(container.querySelector('[role="tablist"]')).toBeNull();
 });
 
-it("opens the Daily Brief sheet from the header action, More menu, and cross-machine banner", () => {
+it("opens the Daily Brief sheet from the cross-machine banner without duplicating header entries", () => {
   mocks.environments = [
     { environmentId: "env-a", connectionState: "connected" },
     { environmentId: "env-b", connectionState: "connected" },
@@ -1519,13 +1519,7 @@ it("opens the Daily Brief sheet from the header action, More menu, and cross-mac
 
   renderScreen();
   expect(container.querySelector('[data-testid="bot-brief-sheet"]')).toBeNull();
-  act(() => menuItem("Daily Brief")!.click());
-  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).not.toBeNull();
-
-  act(() =>
-    container.querySelector<HTMLButtonElement>('[data-testid="bot-brief-sheet"] button')!.click(),
-  );
-  expect(container.querySelector('[data-testid="bot-brief-sheet"]')).toBeNull();
+  expect(menuItem("Daily Brief")).toBeUndefined();
 
   renderScreenContent("env-a");
   const briefBannerButton = container.querySelector<HTMLButtonElement>(

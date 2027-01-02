@@ -5213,7 +5213,6 @@ export default function ChatView(props: ChatViewProps) {
                         <BotEmptyWelcome
                           environmentId={environmentId}
                           botName={botDisplayName}
-                          globalSupervision={settings.botGlobalSupervision}
                           visualState={botPetVisualState}
                           activeTaskCount={botActiveTaskCount}
                           onSelectPrompt={selectBotEmptyPromptStable}

@@ -760,16 +760,15 @@ it("shows loading and error states in the inbox instead of a false empty state",
   expect(onRetry).toHaveBeenCalledTimes(1);
 });
 
-it("offers starter prompts and supervision scope in the empty Bot welcome", async () => {
+it("offers starter prompts in the empty Bot welcome without inline settings links", async () => {
   reset();
   const onSelectPrompt = vi.fn();
   await using _screen = await render(
-    <BotEmptyWelcome botName="Bot" globalSupervision={false} onSelectPrompt={onSelectPrompt} />,
+    <BotEmptyWelcome botName="Bot" onSelectPrompt={onSelectPrompt} />,
   );
 
-  await expect.element(page.getByText("Bot", { exact: true })).toBeVisible();
-  await expect.element(page.getByText("Mention supervision")).toBeVisible();
-  await expect.element(page.getByRole("link", { name: "Bot settings" })).toBeVisible();
+  await expect.element(page.getByText("Mention supervision")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("link", { name: "Bot settings" })).not.toBeInTheDocument();
 
   const prompt = page.getByRole("button", {
     name: "Check open pull requests and failing checks",
