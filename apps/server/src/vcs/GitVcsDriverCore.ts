@@ -5677,14 +5677,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             after = yield* readBlob(oid);
             if (after === null) return null;
           } else if (meta || (yield* fileSystem.exists(path.resolve(cwd, file.path)))) {
-            const bytes = yield* readWorkingTreeReviewBytes(
+            const read = yield* readWorkingTreeReviewBytesChecked(
               { cwd, newPath: file.path },
               cwd,
               Math.min(remaining, REVIEW_FILE_FINGERPRINT_MAX_BYTES),
               typeof confirmed === "object" ? confirmed : undefined,
             );
-            remaining -= bytes.length;
-            after = bytes.length === 0 ? "" : decodeUtf16(bytes);
+            if (!read.ok) return null;
+            remaining -= read.bytes.length;
+            after = read.bytes.length === 0 ? "" : decodeUtf16(read.bytes);
             if (after === null) return null;
           }
         }
@@ -10285,71 +10286,108 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return result.stdout;
   });
 
+  // Shared by readWorkingTreeReviewBytes and convertUtf16Files so skipped UTF-16 probes do not emit failure spans.
+  const readWorkingTreeReviewBytesChecked = Effect.fnUntraced(function* (
+    input: Pick<ReviewDiffFileContentsInput, "cwd" | "newPath">,
+    repositoryRoot: string,
+    limit = REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES,
+    confirmed?: Uint8Array,
+  ) {
+    const reject = (stage: string, detail: string, cause?: unknown) => ({
+      ok: false as const,
+      stage,
+      detail,
+      ...(cause === undefined ? {} : { cause }),
+    });
+    const requestedPath = path.resolve(repositoryRoot, input.newPath);
+    if (!isPathWithinRoot(repositoryRoot, requestedPath)) {
+      return reject(
+        "path.resolve",
+        `Diff file '${input.newPath}' resolves outside the review workspace.`,
+      );
+    }
+
+    const resolved = yield* Effect.all([
+      fileSystem.realPath(repositoryRoot),
+      fileSystem.realPath(requestedPath),
+    ]).pipe(
+      Effect.map(([realRepositoryRoot, realTarget]) => ({
+        ok: true as const,
+        realRepositoryRoot,
+        realTarget,
+      })),
+      Effect.catch((cause) =>
+        Effect.succeed(
+          reject("fs.realPath", `Could not resolve diff file '${input.newPath}'.`, cause),
+        ),
+      ),
+    );
+    if (!resolved.ok) return resolved;
+    const { realRepositoryRoot, realTarget } = resolved;
+    if (!isPathWithinRoot(realRepositoryRoot, realTarget)) {
+      return reject(
+        "fs.realPath",
+        `Diff file '${input.newPath}' resolves outside the review workspace.`,
+      );
+    }
+    if (yield* isServerInternalPath(realTarget)) {
+      return reject("fs.realPath", `Diff file '${input.newPath}' is not available.`);
+    }
+
+    const statResult = yield* fileSystem.stat(realTarget).pipe(
+      Effect.map((info) => ({ ok: true as const, info })),
+      Effect.catch((cause) =>
+        Effect.succeed(reject("fs.stat", `Could not inspect diff file '${input.newPath}'.`, cause)),
+      ),
+    );
+    if (!statResult.ok) return statResult;
+    const { info } = statResult;
+    if (info.type !== "File") {
+      return reject("fs.stat", `Diff path '${input.newPath}' is not a file.`);
+    }
+    const tooLarge = () =>
+      reject("fs.stat", `Diff file '${input.newPath}' exceeds the 1 MB expansion limit.`);
+    if (info.size > BigInt(limit) || (confirmed && confirmed.byteLength > limit)) {
+      return tooLarge();
+    }
+    if (confirmed) return { ok: true as const, bytes: confirmed };
+    const readResult = yield* Stream.runCollect(
+      fileSystem.stream(realTarget, { bytesToRead: limit + 1 }),
+    ).pipe(
+      Effect.map((chunks) => ({ ok: true as const, bytes: Buffer.concat(chunks) })),
+      Effect.catch((cause) =>
+        Effect.succeed(
+          reject("fs.readFile", `Could not read diff file '${input.newPath}'.`, cause),
+        ),
+      ),
+    );
+    if (!readResult.ok) return readResult;
+    if (readResult.bytes.length > limit) return tooLarge();
+    return readResult;
+  });
+
   const readWorkingTreeReviewBytes = Effect.fn("readWorkingTreeReviewBytes")(function* (
     input: Pick<ReviewDiffFileContentsInput, "cwd" | "newPath">,
     repositoryRoot: string,
     limit = REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES,
     confirmed?: Uint8Array,
   ) {
-    const fileError = (stage: string, detail: string, cause?: unknown) =>
-      new GitCommandError({
-        operation: `GitVcsDriver.getReviewDiffFileContents.workingTree.${stage}`,
-        command: stage,
+    const result = yield* readWorkingTreeReviewBytesChecked(
+      input,
+      repositoryRoot,
+      limit,
+      confirmed,
+    );
+    if (!result.ok) {
+      return yield* new GitCommandError({
+        operation: `GitVcsDriver.getReviewDiffFileContents.workingTree.${result.stage}`,
+        command: result.stage,
         cwd: input.cwd,
-        detail,
-        ...(cause === undefined ? {} : { cause }),
+        detail: result.detail,
+        ...(result.cause === undefined ? {} : { cause: result.cause }),
       });
-    const requestedPath = path.resolve(repositoryRoot, input.newPath);
-    if (!isPathWithinRoot(repositoryRoot, requestedPath)) {
-      return yield* fileError(
-        "path.resolve",
-        `Diff file '${input.newPath}' resolves outside the review workspace.`,
-      );
     }
-
-    const [realRepositoryRoot, realTarget] = yield* Effect.all([
-      fileSystem.realPath(repositoryRoot),
-      fileSystem.realPath(requestedPath),
-    ]).pipe(
-      Effect.mapError((cause) =>
-        fileError("fs.realPath", `Could not resolve diff file '${input.newPath}'.`, cause),
-      ),
-    );
-    if (!isPathWithinRoot(realRepositoryRoot, realTarget)) {
-      return yield* fileError(
-        "fs.realPath",
-        `Diff file '${input.newPath}' resolves outside the review workspace.`,
-      );
-    }
-    if (yield* isServerInternalPath(realTarget)) {
-      return yield* fileError("fs.realPath", `Diff file '${input.newPath}' is not available.`);
-    }
-
-    const info = yield* fileSystem
-      .stat(realTarget)
-      .pipe(
-        Effect.mapError((cause) =>
-          fileError("fs.stat", `Could not inspect diff file '${input.newPath}'.`, cause),
-        ),
-      );
-    if (info.type !== "File") {
-      return yield* fileError("fs.stat", `Diff path '${input.newPath}' is not a file.`);
-    }
-    const tooLarge = () =>
-      fileError("fs.stat", `Diff file '${input.newPath}' exceeds the 1 MB expansion limit.`);
-    if (info.size > BigInt(limit) || (confirmed && confirmed.byteLength > limit))
-      return yield* tooLarge();
-    if (confirmed) return confirmed;
-    const chunks = yield* Stream.runCollect(
-      fileSystem.stream(realTarget, { bytesToRead: limit + 1 }),
-    ).pipe(
-      Effect.mapError((cause) =>
-        fileError("fs.readFile", `Could not read diff file '${input.newPath}'.`, cause),
-      ),
-    );
-    const bytes = Buffer.concat(chunks);
-    if (bytes.length > limit) return yield* tooLarge();
-    return bytes;
+    return result.bytes;
   });
 
   const readWorkingTreeReviewFile = Effect.fn("readWorkingTreeReviewFile")(function* (

@@ -5498,6 +5498,54 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(source.files![0]!.additions, 1);
           assert.include(source.diff, "\n+xxx");
         }
+
+        // Oversized binary working-tree files probed for UTF-16 must skip cleanly without
+        // emitting readWorkingTreeReviewBytes failure spans, while explicit expansion still fails.
+        yield* fileSystem.writeFile(
+          NodePath.join(cwd, "liboversized.a"),
+          Buffer.alloc(1024 * 1024 + 64, 0),
+        );
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        yield* driver
+          .getReviewDiffPreview({
+            ...comparison,
+            files: [
+              {
+                path: "liboversized.a",
+                previousPath: null,
+                sourceKind,
+                changeType: "new",
+              },
+            ],
+          })
+          .pipe(Effect.withTracer(tracer));
+        assert.isEmpty(
+          spans.filter(
+            (span) =>
+              span.name === "readWorkingTreeReviewBytes" &&
+              span.status._tag === "Ended" &&
+              Exit.isFailure(span.status.exit),
+          ),
+        );
+        const expandError = yield* driver
+          .getReviewDiffFileContents({
+            cwd,
+            sourceKind,
+            changeType: "new",
+            baseRef: null,
+            headRef: null,
+            oldPath: "liboversized.a",
+            newPath: "liboversized.a",
+          })
+          .pipe(Effect.flip);
+        assert.include(expandError.detail, "exceeds the 1 MB expansion limit");
       }),
     );
 

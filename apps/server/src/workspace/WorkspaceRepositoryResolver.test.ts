@@ -315,6 +315,20 @@ it.live("inspects an ordinary checkout with one Git process and preserves newlin
     assert.equal(inspections, 1);
 
     const hasPosixUid = (yield* HostProcess.UserId) !== undefined;
+    inspections = 0;
+    assert.deepEqual(yield* resolver.inspect(cwd), identity);
+    assert.deepEqual(yield* resolver.inspectIfRepository(cwd), identity);
+    assert.equal(inspections, hasPosixUid ? 0 : 2);
+
+    inspections = 0;
+    yield* fs.writeFileString(
+      path.join(identity.gitDir, "config.worktree"),
+      "[user] [core] worktree\n",
+    );
+    assert.deepEqual(yield* resolver.inspect(cwd), identity);
+    assert.equal(inspections, 1);
+    yield* fs.remove(path.join(identity.gitDir, "config.worktree"));
+
     const standardWorktree = path.join(temp, "worktree-standard");
     yield* run(cwd, ["worktree", "add", "--detach", standardWorktree, "HEAD"]);
     inspections = 0;

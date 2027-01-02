@@ -118,12 +118,14 @@ const makeHarness = Effect.gen(function* () {
   return {
     fs,
     path,
+    repo,
     wtA: realWtA,
     wtB: realWtB,
     recorded,
     runGit,
     insertThread,
     scanOnce,
+    parallelEditsLayer,
   };
 });
 
@@ -166,7 +168,7 @@ it.live(
       );
       assert.lengthOf(
         peerReads.filter((call) => call.args.includes("config")),
-        1,
+        0,
       );
       assert.lengthOf(
         peerReads.filter((call) => call.args.includes("diff") || call.args.includes("ls-files")),
@@ -326,5 +328,102 @@ it.live(
           );
         }),
       );
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "skips ancestor probes when worktree start commits differ and uses shared start commits when they match",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, wtA, wtB, recorded, runGit, insertThread, scanOnce } = yield* makeHarness;
+      const baseSha = (yield* runGit(wtA, ["rev-parse", "HEAD"])).stdout.trim();
+
+      yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-a\nline3\nline4\n");
+      yield* runGit(wtA, ["add", "a.txt"]);
+      yield* runGit(wtA, ["commit", "-m", "commit a"]);
+      const headA = (yield* runGit(wtA, ["rev-parse", "HEAD"])).stdout.trim();
+
+      yield* fs.writeFileString(path.join(wtB, "a.txt"), "line1\npeer-b\nline3\nline4\n");
+      yield* runGit(wtB, ["add", "a.txt"]);
+      yield* runGit(wtB, ["commit", "-m", "commit b"]);
+
+      yield* runGit(wtA, ["config", "--local", "branch.branch-a.t3-worktree-start-sha", headA]);
+      yield* runGit(wtB, ["config", "--local", "branch.branch-b.t3-worktree-start-sha", baseSha]);
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-b", "Thread B", "branch-b", wtB);
+
+      recorded.length = 0;
+      const mismatched = yield* scanOnce(ThreadId.make("thread-a"));
+      assert.isFalse(mismatched.limited);
+      assert.equal(mismatched.edits[0]?.base, baseSha);
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--is-ancestor")),
+        0,
+      );
+
+      yield* runGit(wtA, ["config", "--local", "branch.branch-a.t3-worktree-start-sha", baseSha]);
+      recorded.length = 0;
+      const matched = yield* scanOnce(ThreadId.make("thread-a"));
+      assert.isFalse(matched.limited);
+      assert.equal(matched.edits[0]?.base, baseSha);
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--is-ancestor")),
+        2,
+      );
+      assert.lengthOf(
+        recorded.filter((call) => call.args.includes("--all")),
+        0,
+      );
+    }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
+);
+
+it.live(
+  "caches non-repository peer directories across scans and invalidates immediately once .git appears",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, repo, wtA, recorded, runGit, insertThread, parallelEditsLayer } =
+        yield* makeHarness;
+      const scratchDir = yield* fs.makeTempDirectoryScoped({ prefix: "parallel-edits-scratch-" });
+      const realScratchDir = yield* fs.realPath(scratchDir);
+      yield* insertThread("thread-a", "Thread A", "branch-a", wtA);
+      yield* insertThread("thread-scratch", "Scratch", "main", realScratchDir);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ParallelEdits.ParallelEdits;
+        const watchOnce = () =>
+          service
+            .watch({ threadId: ThreadId.make("thread-a") }, session)
+            .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+
+        recorded.length = 0;
+        const first = yield* watchOnce();
+        assert.deepEqual(first.edits, []);
+        assert.isAbove(recorded.filter((call) => call.cwd === realScratchDir).length, 0);
+
+        recorded.length = 0;
+        const second = yield* watchOnce();
+        assert.deepEqual(second.edits, []);
+        assert.lengthOf(
+          recorded.filter((call) => call.cwd === realScratchDir),
+          0,
+        );
+
+        // Replacing the scratch directory with a real linked worktree creates `.git`, which must
+        // invalidate the negative cache on the next scan without waiting for TTL expiry.
+        yield* fs.remove(realScratchDir, { recursive: true });
+        yield* runGit(repo, ["worktree", "add", "-b", "branch-c", realScratchDir, "HEAD"]);
+        yield* fs.writeFileString(path.join(wtA, "a.txt"), "line1\nlocal-edit\nline3\nline4\n");
+        yield* fs.writeFileString(
+          path.join(realScratchDir, "a.txt"),
+          "line1\nscratch-edit\nline3\nline4\n",
+        );
+
+        const third = yield* watchOnce();
+        assert.isFalse(third.limited);
+        const overlap = third.edits.find((edit) => edit.peer === ThreadId.make("thread-scratch"));
+        assert.isDefined(overlap);
+        assert.equal(overlap?.original, "a.txt");
+        assert.isNotNull(overlap?.overlap);
+      }).pipe(Effect.provide(parallelEditsLayer));
     }).pipe(Effect.scoped, Effect.provide(baseTestLayer)),
 );
