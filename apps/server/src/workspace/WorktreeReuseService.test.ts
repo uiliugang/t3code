@@ -1231,6 +1231,100 @@ describe("WorktreeReuseService", () => {
             1,
           );
 
+          // Shorthand `u <ref>` in `git-rebase-todo`, empty/malformed `update-refs`, and
+          // symbolic target refs must all fail closed without deleting branches.
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          yield* fs.remove(path.join(rebasingIdentity.gitDir, "rebase-merge", "update-refs"));
+          yield* fs.writeFileString(
+            path.join(rebasingIdentity.gitDir, "rebase-merge", "git-rebase-todo"),
+            "u refs/heads/t3/todo-u-branch\n",
+          );
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["branch", "t3/todo-u-branch", firstCommit],
+          });
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-branch-todo-u', ${oldThreadId}, 'new3', ${canonicalOld}, ${missingTarget},
+              't3/rec-old', ${firstCommit}, 't3/todo-u-branch', ${firstCommit},
+              ${canonicalOldIdentity.commonDir}, ${canonicalOldIdentity.gitDir},
+              ${JSON.stringify(canonicalOldIdentity.commonDirIdentity)},
+              ${JSON.stringify(canonicalOldIdentity.gitDirIdentity)},
+              NULL, NULL, 'rolling_back', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: harness.repoDir,
+              args: ["show-ref", "--verify", "--quiet", "refs/heads/t3/todo-u-branch"],
+              allowNonZeroExit: true,
+            })).exitCode,
+            0,
+          );
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-branch-todo-u'`)
+              .length,
+            1,
+          );
+
+          yield* sql`DELETE FROM worktree_reuse_transfers`;
+          yield* fs.remove(path.join(rebasingIdentity.gitDir, "rebase-merge"), { recursive: true });
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["symbolic-ref", "refs/heads/t3/sym-target", "refs/heads/main"],
+          });
+          const mainHeadSha = (yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["rev-parse", "refs/heads/main"],
+          })).stdout.trim();
+          yield* sql`
+            INSERT INTO worktree_reuse_transfers (
+              transfer_id, source_thread_id, target_thread_id, source_path, target_path,
+              source_branch, source_head_sha, target_branch, target_base_commit,
+              expected_common_dir, expected_git_dir,
+              expected_common_dir_identity_json, expected_git_dir_identity_json,
+              recovery_group_id, recovery_ref, stage, created_at
+            ) VALUES (
+              'tx-branch-symbolic', ${oldThreadId}, 'new4', ${canonicalOld}, ${missingTarget},
+              't3/rec-old', ${firstCommit}, 't3/sym-target', ${mainHeadSha},
+              ${canonicalOldIdentity.commonDir}, ${canonicalOldIdentity.gitDir},
+              ${JSON.stringify(canonicalOldIdentity.commonDirIdentity)},
+              ${JSON.stringify(canonicalOldIdentity.gitDirIdentity)},
+              NULL, NULL, 'rolling_back', '2027-01-01T00:00:00.000Z'
+            )
+          `;
+          yield* reuse.recoverInterruptedTransfers();
+          assert.equal(
+            (yield* git.execute({
+              operation: "test",
+              cwd: harness.repoDir,
+              args: ["show-ref", "--verify", "--quiet", "refs/heads/main"],
+              allowNonZeroExit: true,
+            })).exitCode,
+            0,
+          );
+          assert.equal(
+            (yield* sql`SELECT transfer_id FROM worktree_reuse_transfers WHERE transfer_id = 'tx-branch-symbolic'`)
+              .length,
+            1,
+          );
+          yield* git.execute({
+            operation: "test",
+            cwd: harness.repoDir,
+            args: ["update-ref", "--no-deref", "-d", "refs/heads/t3/sym-target"],
+          });
+
           // Verify retried `cleaning_metadata` stage refuses to delete a newly recreated branch.
           yield* sql`DELETE FROM worktree_reuse_transfers`;
           yield* git.execute({

@@ -621,22 +621,43 @@ const make = Effect.gen(function* () {
                       path.join(adminDir, state, "update-refs"),
                     );
                     if (!updateRefs.ok) return true;
-                    if (updateRefs.value !== null && updateRefs.value.length > 0) {
+                    if (updateRefs.value !== null) {
+                      const expectedOidLength = expectedCommit.length;
+                      if (
+                        updateRefs.value.length === 0 ||
+                        (expectedOidLength !== 40 && expectedOidLength !== 64)
+                      ) {
+                        return true;
+                      }
                       const raw = updateRefs.value.replace(/\r?\n$/, "");
                       const lines = raw.split(/\r?\n/);
-                      if (lines.length % 3 !== 0) return true;
+                      if (lines.length === 0 || lines.length % 3 !== 0) return true;
                       for (let i = 0; i < lines.length; i += 3) {
-                        const refLine = lines[i]!.trim();
-                        const beforeOid = lines[i + 1]!.trim();
-                        const afterOid = lines[i + 2]!.trim();
+                        const refLine = lines[i]!;
+                        const beforeOid = lines[i + 1]!;
+                        const afterOid = lines[i + 2]!;
                         if (
                           !refLine.startsWith("refs/") ||
-                          !/^[0-9a-f]{40,64}$/i.test(beforeOid) ||
-                          !/^[0-9a-f]{40,64}$/i.test(afterOid)
+                          beforeOid.length !== expectedOidLength ||
+                          afterOid.length !== expectedOidLength ||
+                          !/^[0-9a-f]+$/i.test(beforeOid) ||
+                          !/^[0-9a-f]+$/i.test(afterOid)
                         ) {
                           return true;
                         }
-                        if (refLine === fullRef) return true;
+                        const validRef = yield* git
+                          .execute({
+                            operation: "WorktreeReuseService.checkUpdateRefFormat",
+                            cwd: commonDir,
+                            args: ["check-ref-format", refLine],
+                            allowNonZeroExit: true,
+                            routine: true,
+                          })
+                          .pipe(
+                            Effect.map((res) => res.exitCode === 0),
+                            Effect.orElseSucceed(() => false),
+                          );
+                        if (!validRef || refLine === fullRef) return true;
                       }
                     }
                     const todo = yield* readOptionalFile(
@@ -645,7 +666,7 @@ const make = Effect.gen(function* () {
                     if (!todo.ok) return true;
                     if (todo.value !== null) {
                       for (const line of todo.value.split(/\r?\n/)) {
-                        const match = /^\s*update-ref\s+(\S+)/.exec(line);
+                        const match = /^\s*(?:update-ref|u)\s+(\S+)/.exec(line);
                         if (match && (match[1] === fullRef || match[1] === branch)) {
                           return true;
                         }
@@ -723,6 +744,28 @@ const make = Effect.gen(function* () {
                   return false;
                 }
               }
+              // Refuse symbolic refs so deletion can never dereference onto another branch.
+              const symbolicRefState = yield* git
+                .execute({
+                  operation: "WorktreeReuseService.checkSymbolicRefBeforeDelete",
+                  cwd: commonDir,
+                  args: ["--git-dir", commonDir, "symbolic-ref", "--quiet", fullRef],
+                  allowNonZeroExit: true,
+                  routine: true,
+                })
+                .pipe(
+                  Effect.map((res) =>
+                    res.exitCode === 1
+                      ? ("non_symbolic" as const)
+                      : res.exitCode === 0
+                        ? ("symbolic" as const)
+                        : ("error" as const),
+                  ),
+                  Effect.orElseSucceed(() => "error" as const),
+                );
+              if (symbolicRefState !== "non_symbolic") {
+                return false;
+              }
               // Persist deletion intent BEFORE mutating Git refs so an interrupted delete never
               // deletes a subsequently recreated branch on restart.
               if (!(yield* markCleaningMetadata())) {
@@ -732,7 +775,15 @@ const make = Effect.gen(function* () {
                 .execute({
                   operation: "WorktreeReuseService.deleteCreatedBranch",
                   cwd: commonDir,
-                  args: ["--git-dir", commonDir, "update-ref", "-d", fullRef, expectedCommit],
+                  args: [
+                    "--git-dir",
+                    commonDir,
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    fullRef,
+                    expectedCommit,
+                  ],
                   allowNonZeroExit: true,
                 })
                 .pipe(
@@ -777,6 +828,7 @@ const make = Effect.gen(function* () {
               "--git-dir",
               input.commonDir,
               "update-ref",
+              "--no-deref",
               "-d",
               input.recoveryRef,
               input.sourceHeadSha,
