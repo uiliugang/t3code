@@ -21,8 +21,11 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  type RepositoryIdentity,
   type RunId,
   type ServerSettings as ServerSettingsValue,
+  type ServerProviderSkill,
+  type ServerProviderWorkspaceSnapshot,
   type SkillDigest,
   type SkillId,
   type TagRegistrySnapshot,
@@ -710,10 +713,51 @@ export const layerWithOptions = (
         readonly plan: McpProviderManagedSkillsPlan;
         readonly scope: Scope.Closeable;
       }
+      interface PreparedSkillsState {
+        readonly providerInstanceId: ProviderInstanceId;
+        readonly skillsRevision: number;
+        readonly baseToolsFingerprint: string;
+        readonly skillsInputKey: string;
+        readonly activeLeasedKey: string;
+        readonly providerSkillsRef: ReadonlyArray<ServerProviderSkill> | undefined;
+        readonly providerWorkspaceSnapshotsRef:
+          | ReadonlyArray<ServerProviderWorkspaceSnapshot>
+          | undefined;
+        readonly projectWorkspaceRoot: string | undefined;
+        readonly projectRepoIdentityKey: string;
+        readonly hasNativeLease: boolean;
+        readonly plan: McpProviderManagedSkillsPlan;
+      }
       type ResolvedThreadManagedSkills =
-        | { readonly _tag: "unchanged"; readonly plan: McpProviderManagedSkillsPlan | undefined }
-        | { readonly _tag: "leased"; readonly lease: ThreadManagedSkillLease };
+        | {
+            readonly _tag: "unchanged";
+            readonly plan: McpProviderManagedSkillsPlan | undefined;
+            readonly preparedSkills?: PreparedSkillsState | undefined;
+          }
+        | {
+            readonly _tag: "leased";
+            readonly lease: ThreadManagedSkillLease;
+            readonly preparedSkills?: PreparedSkillsState | undefined;
+          };
       const threadSkillLeases = new Map<ThreadId, ThreadManagedSkillLease>();
+      const preparedSkillsStateByThread = new Map<ThreadId, PreparedSkillsState>();
+      const activeLeasedVersionsKey = (versions: ReadonlySet<string>): string =>
+        Array.from(versions).toSorted().join("\0");
+      const repositoryIdentityKey = (identity: RepositoryIdentity | null | undefined): string =>
+        identity == null ? "" : JSON.stringify(identity);
+      const planHasNativeLease = (plan: McpProviderManagedSkillsPlan): boolean =>
+        plan.claudePluginDir !== undefined ||
+        plan.piProjectionDir !== undefined ||
+        (plan.codexExtraRoots !== undefined && plan.codexExtraRoots.length > 0);
+      const recordPreparedSkillsState = Effect.fnUntraced(function* (
+        threadId: ThreadId,
+        state: PreparedSkillsState | undefined,
+      ) {
+        if (state === undefined) return;
+        const session = yield* mcpSessions.read(threadId);
+        if (session?.tools?.managedSkills !== state.plan) return;
+        preparedSkillsStateByThread.set(threadId, state);
+      });
       // Old scopes retired while a live session may still run on them (e.g. Claude background work).
       const retiredSkillScopesByThread = new Map<ThreadId, Set<Scope.Closeable>>();
       const discardUncommittedSkillLease = (resolved: ResolvedThreadManagedSkills | undefined) =>
@@ -734,6 +778,7 @@ export const layerWithOptions = (
       });
       const releaseThreadSkillLease = Effect.fn("ProviderSessionManagerV2.releaseThreadSkillLease")(
         function* (threadId: ThreadId) {
+          preparedSkillsStateByThread.delete(threadId);
           const lease = threadSkillLeases.get(threadId);
           if (lease !== undefined) {
             threadSkillLeases.delete(threadId);
@@ -743,6 +788,7 @@ export const layerWithOptions = (
         },
       );
       const releaseAllThreadSkillLeases = Effect.gen(function* () {
+        preparedSkillsStateByThread.clear();
         const scopes: Array<Scope.Closeable> = [];
         for (const lease of threadSkillLeases.values()) scopes.push(lease.scope);
         threadSkillLeases.clear();
@@ -796,6 +842,7 @@ export const layerWithOptions = (
         readonly settings: ServerSettingsValue;
         readonly thread: OrchestrationV2AppThread;
         readonly preserveWarmLease: boolean;
+        readonly baseToolsFingerprint: string;
       }): Effect.fn.Return<ResolvedThreadManagedSkills> {
         if (
           Option.isNone(skillManager) ||
@@ -809,6 +856,68 @@ export const layerWithOptions = (
           .get(input.providerInstanceId)
           .pipe(Effect.orElseSucceed(() => undefined));
         if (adapter === undefined) return { _tag: "unchanged", plan: undefined } as const;
+
+        const skillsRevision = yield* Ref.get(skillsDependencyRevision);
+        const skillsInputKey = managedSkillsInputKey(input.settings, input.thread);
+        const existingSession = input.preserveWarmLease
+          ? yield* mcpSessions.read(input.threadId)
+          : undefined;
+        const cachedSkillsState = input.preserveWarmLease
+          ? preparedSkillsStateByThread.get(input.threadId)
+          : undefined;
+        if (cachedSkillsState !== undefined && existingSession !== undefined) {
+        }
+        if (
+          cachedSkillsState !== undefined &&
+          existingSession !== undefined &&
+          cachedSkillsState.providerInstanceId === input.providerInstanceId &&
+          cachedSkillsState.skillsRevision === skillsRevision &&
+          cachedSkillsState.baseToolsFingerprint === input.baseToolsFingerprint &&
+          cachedSkillsState.skillsInputKey === skillsInputKey &&
+          existingSession.tools?.managedSkills === cachedSkillsState.plan &&
+          (!cachedSkillsState.hasNativeLease ||
+            threadSkillLeases.get(input.threadId)?.providerInstanceId === input.providerInstanceId)
+        ) {
+          const currentActiveLeasedVersions =
+            yield* skillProjectionRegistry.value.activeLeasedVersions;
+          if (
+            activeLeasedVersionsKey(currentActiveLeasedVersions) ===
+            cachedSkillsState.activeLeasedKey
+          ) {
+            const currentProviders = Option.isSome(providerRegistry)
+              ? yield* providerRegistry.value.getProviders.pipe(
+                  Effect.orElseSucceed(() => undefined),
+                )
+              : undefined;
+            const currentProvider = currentProviders?.find(
+              (entry) => entry.instanceId === input.providerInstanceId,
+            );
+            if (
+              currentProvider?.skills === cachedSkillsState.providerSkillsRef &&
+              currentProvider?.workspaceSnapshots ===
+                cachedSkillsState.providerWorkspaceSnapshotsRef
+            ) {
+              const currentProject = Option.isSome(projectService)
+                ? Option.getOrUndefined(
+                    yield* projectService.value
+                      .getById(input.thread.projectId)
+                      .pipe(Effect.orElseSucceed(() => Option.none())),
+                  )
+                : undefined;
+              if (
+                currentProject?.workspaceRoot === cachedSkillsState.projectWorkspaceRoot &&
+                repositoryIdentityKey(currentProject?.repositoryIdentity) ===
+                  cachedSkillsState.projectRepoIdentityKey
+              ) {
+                return {
+                  _tag: "unchanged",
+                  plan: cachedSkillsState.plan,
+                  preparedSkills: cachedSkillsState,
+                } as const;
+              }
+            }
+          }
+        }
 
         const syncedState = yield* skillManager.value.listSyncedState.pipe(
           Effect.catch((cause) =>
@@ -865,6 +974,26 @@ export const layerWithOptions = (
           ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
         const activeLeasedVersions = yield* skillProjectionRegistry.value.activeLeasedVersions;
+        const provider = providers?.find((entry) => entry.instanceId === input.providerInstanceId);
+        const projectWorkspaceRoot = project?.workspaceRoot;
+        const projectRepoIdentityKey = repositoryIdentityKey(project?.repositoryIdentity);
+        const activeLeasedKey = activeLeasedVersionsKey(activeLeasedVersions);
+        const buildPreparedSkillsState = (
+          plan: McpProviderManagedSkillsPlan,
+          activeLeasedKeyForState: string,
+        ): PreparedSkillsState => ({
+          providerInstanceId: input.providerInstanceId,
+          skillsRevision,
+          baseToolsFingerprint: input.baseToolsFingerprint,
+          skillsInputKey,
+          activeLeasedKey: activeLeasedKeyForState,
+          providerSkillsRef: provider?.skills,
+          providerWorkspaceSnapshotsRef: provider?.workspaceSnapshots,
+          projectWorkspaceRoot,
+          projectRepoIdentityKey,
+          hasNativeLease: planHasNativeLease(plan),
+          plan,
+        });
         const evaluated = yield* evaluateManagedSkillsForSession({
           environmentId,
           providerInstanceId: input.providerInstanceId,
@@ -894,7 +1023,11 @@ export const layerWithOptions = (
           existingLease.warmKey === evaluated.warmKey
         ) {
           // Pure digest upgrades keep the warm session's existing native projection/version lease intact.
-          return { _tag: "unchanged", plan: existingLease.plan } as const;
+          return {
+            _tag: "unchanged",
+            plan: existingLease.plan,
+            preparedSkills: buildPreparedSkillsState(existingLease.plan, activeLeasedKey),
+          } as const;
         }
 
         const nextScope = yield* Scope.make();
@@ -905,6 +1038,17 @@ export const layerWithOptions = (
                 Effect.provideService(Scope.Scope, nextScope),
                 Effect.onError(() => Scope.close(nextScope, Exit.void).pipe(Effect.ignore)),
               );
+        // leaseManagedSkillsPlan adds this thread's native versions to the registry after the
+        // pre-evaluation snapshot; fold only those own versions in so a concurrent third-party
+        // lease still invalidates the cached state on the next prepare.
+        const postLeaseActiveLeasedVersions = new Set(activeLeasedVersions);
+        if (planHasNativeLease(leasedPlan)) {
+          for (const skill of leasedPlan.enabledManaged) {
+            if (skill.deliveryMode === "native-projection" && skill.digest !== null) {
+              postLeaseActiveLeasedVersions.add(`${skill.skillId}/${skill.digest}`);
+            }
+          }
+        }
         return {
           _tag: "leased",
           lease: {
@@ -913,6 +1057,10 @@ export const layerWithOptions = (
             plan: leasedPlan,
             scope: nextScope,
           },
+          preparedSkills: buildPreparedSkillsState(
+            leasedPlan,
+            activeLeasedVersionsKey(postLeaseActiveLeasedVersions),
+          ),
         } as const;
       });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
@@ -935,6 +1083,7 @@ export const layerWithOptions = (
                       settings: DEFAULT_SERVER_SETTINGS,
                       thread,
                       preserveWarmLease,
+                      baseToolsFingerprint: EMPTY_MCP_PROVIDER_SESSION_TOOLS.fingerprint,
                     });
               const managedSkills =
                 skillLease._tag === "leased" ? skillLease.lease.plan : skillLease.plan;
@@ -980,6 +1129,7 @@ export const layerWithOptions = (
                     settings,
                     thread,
                     preserveWarmLease,
+                    baseToolsFingerprint: baseTools.fingerprint,
                   });
             pendingSkillLease = skillLease;
             const managedSkills =
@@ -1316,29 +1466,39 @@ export const layerWithOptions = (
       );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
-        mcpCredentialId === undefined
-          ? mcpSessionRegistry.revokeThread(threadId).pipe(
-              Effect.tap(() => mcpSessions.clear(threadId)),
-              Effect.tap(() => releaseThreadSkillLease(threadId)),
-              Effect.tap(() =>
-                Option.isSome(mcpGateway) ? mcpGateway.value.forgetThread(threadId) : Effect.void,
-              ),
-            )
-          : mcpSessionRegistry.revokeProviderSession(mcpCredentialId).pipe(
-              Effect.tap(() =>
-                Option.isSome(mcpGateway)
-                  ? mcpGateway.value.revokeCredential(mcpCredentialId)
-                  : Effect.void,
-              ),
-              Effect.tap(() =>
-                Effect.gen(function* () {
-                  if ((yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId) {
-                    yield* mcpSessions.clear(threadId);
-                    yield* releaseThreadSkillLease(threadId);
-                  }
-                }),
-              ),
-            );
+        Effect.sync(() => {
+          preparedSkillsStateByThread.delete(threadId);
+        }).pipe(
+          Effect.andThen(
+            mcpCredentialId === undefined
+              ? mcpSessionRegistry.revokeThread(threadId).pipe(
+                  Effect.tap(() => mcpSessions.clear(threadId)),
+                  Effect.tap(() => releaseThreadSkillLease(threadId)),
+                  Effect.tap(() =>
+                    Option.isSome(mcpGateway)
+                      ? mcpGateway.value.forgetThread(threadId)
+                      : Effect.void,
+                  ),
+                )
+              : mcpSessionRegistry.revokeProviderSession(mcpCredentialId).pipe(
+                  Effect.tap(() =>
+                    Option.isSome(mcpGateway)
+                      ? mcpGateway.value.revokeCredential(mcpCredentialId)
+                      : Effect.void,
+                  ),
+                  Effect.tap(() =>
+                    Effect.gen(function* () {
+                      if (
+                        (yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId
+                      ) {
+                        yield* mcpSessions.clear(threadId);
+                        yield* releaseThreadSkillLease(threadId);
+                      }
+                    }),
+                  ),
+                ),
+          ),
+        );
       const gatewayHooks = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
@@ -1387,6 +1547,7 @@ export const layerWithOptions = (
                     settings,
                     thread,
                     preserveWarmLease: true,
+                    baseToolsFingerprint: baseConfigured.fingerprint,
                   })
                 : { _tag: "unchanged", plan: session.tools?.managedSkills };
               pendingSkillLease = resolvedManaged;
@@ -1451,6 +1612,7 @@ export const layerWithOptions = (
                       ),
                     ),
                   );
+                  yield* recordPreparedSkillsState(threadId, resolvedManaged.preparedSkills);
                   return updated;
                 }
                 const updated = { ...session, ...nextHooks };
@@ -1474,6 +1636,7 @@ export const layerWithOptions = (
                         ),
                       ),
                 );
+                yield* recordPreparedSkillsState(threadId, resolvedManaged.preparedSkills);
                 return updated;
               }
               const tools = yield* withEnvironmentReferences(threadId, configured);
@@ -1500,6 +1663,7 @@ export const layerWithOptions = (
                   ),
                 ),
               );
+              yield* recordPreparedSkillsState(threadId, resolvedManaged.preparedSkills);
               return updated;
             }).pipe(
               Effect.onExit((exit) =>
@@ -1655,6 +1819,7 @@ export const layerWithOptions = (
                         ),
                       ),
                     );
+                    yield* recordPreparedSkillsState(threadId, pendingSkillLease?.preparedSkills);
                   }).pipe(
                     Effect.onInterrupt(() =>
                       Effect.sync(() =>
@@ -1788,6 +1953,7 @@ export const layerWithOptions = (
                   ),
                 ),
               );
+              yield* recordPreparedSkillsState(threadId, pendingSkillLease?.preparedSkills);
               return { mcpCredentialId: issuedCredentialId, issued: true };
             }).pipe(
               Effect.onExit((exit) =>
