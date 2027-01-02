@@ -74,11 +74,20 @@ export function fileChangeInspectorPaths(
   };
 }
 
-/** The row label is the file's path or its workspace-relative tail, so the row names the file. */
+/** The row label is the file's path or ends with its workspace-relative tail, so the row already names the file. */
 export function labelNamesFile(label: string, filePath: string): boolean {
   const text = label.trim().replaceAll("\\", "/");
   const path = filePath.replaceAll("\\", "/");
-  return text.length > 0 && (path === text || path.endsWith(`/${text}`));
+  return (
+    text.length > 0 &&
+    path.length > 0 &&
+    (path === text ||
+      path.endsWith(`/${text}`) ||
+      text.endsWith(`/${path}`) ||
+      text.endsWith(` ${path}`) ||
+      text.endsWith(`· ${path}`) ||
+      text.endsWith(`·${path}`))
+  );
 }
 
 export function inspectorRepeatsLabel(item: OrchestrationV2TurnItem, label: string): boolean {

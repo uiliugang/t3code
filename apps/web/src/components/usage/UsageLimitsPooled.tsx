@@ -36,9 +36,11 @@ import {
   ChevronUpIcon,
   EllipsisIcon,
   ExternalLinkIcon,
+  GaugeIcon,
   InfoIcon,
   TicketIcon,
 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import {
   createContext,
   Fragment,
@@ -1016,6 +1018,7 @@ export function UsageLimitsPooled({
   readonly presentations: UsageLimitsPooledPresentations;
   readonly now: number;
 }) {
+  const gt = useGT();
   const t = useUiTranslation();
   const language = useUiLanguage();
   const m = useMessages();
@@ -1062,9 +1065,15 @@ export function UsageLimitsPooled({
       notices.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          {t("No provider on the selected environments reports subscription limits.")}
-        </p>
+        <div className="flex min-h-72 flex-col items-center justify-center gap-3 px-4 py-12 text-center">
+          <GaugeIcon aria-hidden="true" className="size-8 text-muted-foreground/60" />
+          <p className="max-w-sm text-sm text-muted-foreground">
+            {t("No provider on the selected environments reports subscription limits.")}
+          </p>
+          <Button size="sm" variant="outline" render={<Link to="/settings/providers" />}>
+            {gt`Manage providers & usage sources`}
+          </Button>
+        </div>
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
         {pools.map((pool) => (

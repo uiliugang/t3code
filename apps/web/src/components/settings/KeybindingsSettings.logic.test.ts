@@ -62,16 +62,21 @@ describe("KeybindingsSettings.logic", () => {
   });
 
   it("lists back and forward under Navigation", () => {
-    const groups = groupKeybindingRows(
-      buildKeybindingRows(
-        compileResolvedKeybindingsConfig([
-          { command: "navigation.back", key: "mod+[" },
-          { command: "navigation.forward", key: "mod+]" },
-        ]),
-        "MacIntel",
-      ).filter((row) => row.binding !== null),
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([
+        { command: "navigation.back", key: "mod+arrowleft" },
+        { command: "navigation.forward", key: "mod+arrowright" },
+      ]),
+      "MacIntel",
     );
+    const groups = groupKeybindingRows(rows.filter((row) => row.binding !== null));
     expect(groups.map((group) => group.id)).toEqual(["navigation"]);
+    expect(
+      filterKeybindingRows(rows, "cmd+left", undefined, "MacIntel").map((row) => row.command),
+    ).toContain("navigation.back");
+    expect(
+      filterKeybindingRows(rows, "⌘←", undefined, "MacIntel").map((row) => row.command),
+    ).toContain("navigation.back");
     expect(commandLabel("bot.panel.toggle")).toBe("Bot: Toggle Floating Panel");
     expect(commandLabel("bot.brief.open")).toBe("Bot: Open Daily Brief");
   });

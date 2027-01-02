@@ -58,6 +58,8 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { GlobalEnvironmentPill } from "../../components/GlobalEnvironmentPickerSheet";
+import { useGlobalEnvironmentFilter } from "../../state/global-environment-filter";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
@@ -471,17 +473,60 @@ export function SettingsScheduledTasksRouteScreen() {
       subscription.remove();
     };
   });
-  const { availableTargets, selectedTargets, selectedProjectKey, projectGroups } =
+  const { availableTargets, selectedTargets, selectedProjectKey, projectGroups, selectProject } =
     useSettingsEnvironmentFilter();
+  const isAndroid = Platform.OS === "android";
+  const globalEnvFilter = useGlobalEnvironmentFilter(
+    availableTargets.map((entry) => entry.environmentId),
+  );
+  const scopedTargets = isAndroid
+    ? availableTargets.filter(
+        (entry) => !globalEnvFilter.excludedEnvironmentIds.has(entry.environmentId),
+      )
+    : selectedTargets;
   const selectedGroup = projectGroups.find((group) => group.key === selectedProjectKey);
   const visibleEnvironments = settingsTargetsForProject(
-    selectedTargets,
+    scopedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   );
   const { startEditor, resetEditor, draftForEnvironment } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
+  const androidSelectableProjectGroups = projectGroups.filter(
+    (group) =>
+      group.key === selectedProjectKey ||
+      group.members.some((member) =>
+        scopedTargets.some((target) => target.environmentId === member.project.environmentId),
+      ),
+  );
+  const androidProjectMenu =
+    androidSelectableProjectGroups.length > 0 || selectedProjectKey !== null
+      ? {
+          title: gt`Projects`,
+          icon:
+            selectedProjectKey !== null
+              ? ("line.3.horizontal.decrease.circle.fill" as const)
+              : ("line.3.horizontal.decrease" as const),
+          items: [
+            {
+              id: "project:all",
+              title: gt`All projects`,
+              icon: "folder" as const,
+              selected: selectedProjectKey === null,
+              onPress: () => selectProject(null),
+            },
+            ...androidSelectableProjectGroups.map((group) => ({
+              id: `project:${group.key}`,
+              title: group.label,
+              icon: group.archived ? ("archivebox" as const) : ("folder" as const),
+              subtitle: group.archived ? gt`Archived` : undefined,
+              selected: selectedProjectKey === group.key,
+              onPress: () => selectProject(group.key),
+            })),
+          ],
+        }
+      : undefined;
   const newTask = () => {
     if (visibleEnvironments.length === 0) return;
     resetEditor();
@@ -491,6 +536,23 @@ export function SettingsScheduledTasksRouteScreen() {
   return (
     <SettingsScreen
       title={t("Scheduled tasks")}
+      titleContent={
+        isAndroid ? (
+          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            <Text
+              textRole="title"
+              numberOfLines={1}
+              className="shrink font-t3-semibold text-foreground"
+            >
+              {t("Scheduled tasks")}
+            </Text>
+            <GlobalEnvironmentPill
+              compact
+              onManageEnvironments={() => navigation.navigate("SettingsEnvironments" as never)}
+            />
+          </View>
+        ) : undefined
+      }
       actions={[
         {
           accessibilityLabel: t("New task"),
@@ -499,7 +561,9 @@ export function SettingsScheduledTasksRouteScreen() {
           onPress: newTask,
         },
       ]}
-      menus={[environmentMenu]}
+      menus={
+        isAndroid ? (androidProjectMenu ? [androidProjectMenu] : undefined) : [environmentMenu]
+      }
     >
       <ScrollView
         keyboardShouldPersistTaps="handled"

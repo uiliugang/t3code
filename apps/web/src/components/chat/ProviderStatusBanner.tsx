@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
+import { providerStatusMessageLabel } from "@t3tools/client-runtime/contract-labels";
 import { msg, useGT, useMessages, mSource } from "gt-react";
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { InfoIcon, XIcon } from "lucide-react";
@@ -132,7 +133,7 @@ export function getProviderStatusMessage(
   ) {
     return status.compatibilityAdvisory.message;
   }
-  if (status.message) return status.message;
+  if (status.message) return providerStatusMessageLabel(status.message, resolve);
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
   if (!status.installed && hasProviderSetup(status)) {
     return resolve(
