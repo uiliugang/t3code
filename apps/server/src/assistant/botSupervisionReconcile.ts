@@ -546,6 +546,27 @@ export function isCompletedThreadShellDeliveryEligible(
 }
 
 /**
+ * Allows clean workspaces, plan mode, and proposed plans to be inspected for user decision
+ * handoffs while still skipping live requests, user-stopped runs, quiet runs, and background wakes.
+ */
+export function isCompletedThreadDecisionEligible(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    | "pendingRuntimeRequest"
+    | "latestRunStopRequested"
+    | "latestRunQuiet"
+    | "latestRunBackgroundWake"
+  >,
+): boolean {
+  return (
+    shell.pendingRuntimeRequest === null &&
+    shell.latestRunStopRequested !== true &&
+    shell.latestRunQuiet !== true &&
+    shell.latestRunBackgroundWake !== true
+  );
+}
+
+/**
  * Evaluates local Git checkouts of a completed thread without an open PR.
  * Returns null when no remote-backed repository has uncommitted edits, unpushed commits, or
  * (for an isolated worktree with no prior PRs) pushed commits ahead of the default branch.

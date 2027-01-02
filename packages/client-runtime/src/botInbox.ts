@@ -28,6 +28,9 @@ export const BOT_ROUTER_INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKin
   {
     approval: msg`Approval`,
     user_input: msg`Question`,
+    decision_needed: msg({
+      context: "bot inbox label for a thread awaiting user decision",
+    })`Needs decision`,
     milestone_ready: msg`Milestone`,
     briefing: msg({ context: "bot inbox label for a structured key takeaway" })`Briefing`,
     watchdog_circuit_open: msg`Auto-retry paused`,
@@ -650,8 +653,24 @@ function formatPrFaultPhrase(
   return null;
 }
 
-/** Context-specific kind label for cards, giving `lane_attention` concrete categories. */
+/** Context-specific kind label for cards, giving `lane_attention` and `decision_needed` concrete categories. */
 export function formatBotInboxKindLabel(item: BotRouterInboxItem, resolve: M = mSource): string {
+  if (item.kind === "decision_needed") {
+    if (item.decision?.source === "proposed_plan") {
+      return resolve(
+        msg({
+          context: "bot inbox label for a proposed plan awaiting confirmation",
+        })`Plan confirmation`,
+      );
+    }
+    if (item.decision?.hasRenderedArtifact === true) {
+      return resolve(
+        msg({
+          context: "bot inbox label for a design preview awaiting user decision",
+        })`Design decision`,
+      );
+    }
+  }
   if (item.kind === "lane_attention") {
     const attention = resolveBotLaneAttention(item);
     switch (attention?.reason) {
@@ -681,6 +700,17 @@ export function formatBotInboxHeadline(item: BotRouterInboxItem, resolve: M = mS
         : resolve(msg`Allow this command to run?`);
     case "user_input":
       return resolve(msg`Answer this agent question to continue`);
+    case "decision_needed": {
+      if (item.decision?.source === "proposed_plan") {
+        return resolve(msg`Review and confirm this implementation plan`);
+      }
+      const summary = item.summary.trim();
+      if (summary.length > 0) return summary;
+      if (item.decision?.hasRenderedArtifact === true) {
+        return resolve(msg`Review the design preview and choose how to proceed`);
+      }
+      return resolve(msg`Confirm how to proceed in this thread`);
+    }
     case "watchdog_circuit_open":
       return resolve(msg`Automatic retries paused. Resume and retry?`);
     case "watchdog_confirmation":
@@ -926,6 +956,21 @@ export function formatBotInboxSummary(item: BotRouterInboxItem, resolve: M = mSo
       return question !== undefined && question.length > 0
         ? question
         : resolve(msg`Waiting for your answer to continue.`);
+    }
+    case "decision_needed": {
+      if (item.decision?.source === "proposed_plan") {
+        const summary = item.summary.trim();
+        return summary.length > 0 && !OPAQUE_RUN_ID_RE.test(summary)
+          ? summary
+          : resolve(
+              msg`An implementation plan is ready and waiting for your confirmation before starting.`,
+            );
+      }
+      const detail = item.detail?.trim() ?? "";
+      if (detail.length > 0 && !OPAQUE_RUN_ID_RE.test(detail) && detail !== item.summary.trim()) {
+        return detail;
+      }
+      return "";
     }
     case "triage_proposal": {
       const problemSummary = item.triage?.problemSummary?.trim();
@@ -1254,6 +1299,7 @@ const SUPERVISION_INBOX_KINDS: ReadonlySet<BotRouterInboxItemKind> = new Set([
   "milestone_ready",
   "approval",
   "user_input",
+  "decision_needed",
   "watchdog_circuit_open",
   "watchdog_confirmation",
   "lane_attention",

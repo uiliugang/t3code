@@ -537,4 +537,85 @@ describe("BotDecisionItem safety and multi-machine guardrails", () => {
     await userEvent.click(screen.getByText("修复矩阵边界单测"));
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
+
+  it("renders decision_needed design and plan cards with focused CTAs, dismiss, and no supervision log button", async () => {
+    const designItem: ScopedBotRouterInboxItem = {
+      key: scopedInboxKey(ENV_A, "decision-design"),
+      environmentId: ENV_A,
+      environmentLabel: "Mac Studio",
+      item: {
+        id: "decision-design",
+        kind: "decision_needed",
+        targetThreadId: THREAD_A1,
+        targetTitle: "会话切换时突出显示上一条会话的界面方案与实验开关",
+        laneThreadId: ThreadId.make("bot-lane:thread-a1"),
+        summary: "请选择高亮样式方案并确认是否适配移动端",
+        detail: "确认后即可开始实现",
+        requestId: null,
+        createdAt: "2026-12-27T01:00:00.000Z",
+        resolvedAt: null,
+        decision: {
+          source: "assistant_message",
+          hasRenderedArtifact: true,
+        },
+      },
+    };
+    const planItem: ScopedBotRouterInboxItem = {
+      key: scopedInboxKey(ENV_A, "decision-plan"),
+      environmentId: ENV_A,
+      environmentLabel: "Mac Studio",
+      item: {
+        id: "decision-plan",
+        kind: "decision_needed",
+        targetThreadId: THREAD_A2,
+        targetTitle: "优化侧边栏性能",
+        laneThreadId: null,
+        summary: "侧边栏虚拟列表优化方案",
+        detail: null,
+        requestId: null,
+        createdAt: "2026-12-27T01:00:00.000Z",
+        resolvedAt: null,
+        decision: {
+          source: "proposed_plan",
+        },
+      },
+    };
+    const actions = makeActions();
+
+    await using screen = await render(
+      <div>
+        <BotDecisionItem
+          scopedItem={designItem}
+          actions={actions}
+          existingLaneKeys={new Set([`${ENV_A}:bot-lane:thread-a1`])}
+          projectTitle="t3code"
+          showEnvironment
+          density="compact"
+        />
+        <BotDecisionItem
+          scopedItem={planItem}
+          actions={actions}
+          existingLaneKeys={new Set()}
+          projectTitle="t3code"
+          showEnvironment
+          density="compact"
+        />
+      </div>,
+      { locale: "zh" },
+    );
+
+    expect(screen.container.textContent).toContain("设计拍板");
+    expect(screen.container.textContent).toContain("计划确认");
+    expect(screen.container.textContent).not.toContain("监督日志");
+
+    await userEvent.click(screen.getByRole("button", { name: "查看设计稿并回复" }));
+    expect(actions.openThread).toHaveBeenCalledWith(ENV_A, THREAD_A1);
+
+    await userEvent.click(screen.getByRole("button", { name: "查看计划" }));
+    expect(actions.openThread).toHaveBeenCalledWith(ENV_A, THREAD_A2);
+
+    const dismissButtons = screen.getByRole("button", { name: "忽略" }).all();
+    await userEvent.click(dismissButtons[0]!);
+    expect(actions.dismiss).toHaveBeenCalledWith(designItem);
+  });
 });
