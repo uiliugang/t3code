@@ -4818,7 +4818,19 @@ describe("AntigravityAdapter fork customizations", () => {
         "delayed current step after sync catch-up",
       );
       yield* agy.send(u.cmdDone(agy.command));
+      const beforeDuplicateUsageThreads = agy.harness.eventsOf("provider_thread.updated").length;
       yield* agy.send({ sessionUpdate: "usage_update", used: 18_000, size: 1_048_576 });
+      insertGenOutput(3, 70);
+      yield* TestClock.adjust("150 millis");
+      yield* agy.harness.awaitEventOf(
+        "provider_turn.updated",
+        (event) => event.providerTurn.tokenUsage?.turnOutputTokens === 520,
+        "delayed retry still runs on duplicate usage_update",
+      );
+      assert.equal(
+        agy.harness.eventsOf("provider_thread.updated").length,
+        beforeDuplicateUsageThreads,
+      );
       yield* TestClock.adjust("3 seconds");
       yield* turn.awaitTerminal();
 
@@ -4839,6 +4851,7 @@ describe("AntigravityAdapter fork customizations", () => {
           { usedTokens: 12_000, maxTokens: 1_048_576, turnOutputTokens: 180 },
           { usedTokens: 18_000, maxTokens: 1_048_576, turnOutputTokens: 400 },
           { usedTokens: 18_000, maxTokens: 1_048_576, turnOutputTokens: 450 },
+          { usedTokens: 18_000, maxTokens: 1_048_576, turnOutputTokens: 520 },
         ],
       );
     }).pipe(Effect.provide(layerSession)),
@@ -5132,5 +5145,250 @@ describe("AntigravityAdapter managed skills MCP fallback", () => {
         assert.equal(seenPrompts[5], "/compact");
         assert.notInclude(seenPrompts[5]!, "<t3_invoked_skill");
       }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter transient pending coalescing", () => {
+  it.effect(
+    "coalesces transient running -> pending -> running tool bounces within 50ms while preserving real pending, approvals, edit diffs, and turn teardown",
+    () =>
+      Effect.gen(function* () {
+        const promptOpen = yield* Deferred.make<void>();
+        const releasePrompt = yield* Deferred.make<void>();
+        const agy = yield* openAgyHarness({
+          runtime: {
+            onPrompt: Effect.fn("transientPending.onPrompt")(function* () {
+              yield* Deferred.succeed(promptOpen, undefined);
+              yield* Deferred.await(releasePrompt);
+              return END_TURN;
+            }),
+          },
+        });
+        const statusesFor = (toolCallId: string) =>
+          agy.harness
+            .eventsOf("turn_item.updated")
+            .filter((e) => e.turnItem.nativeItemRef?.nativeId === toolCallId)
+            .map((e) => e.turnItem.status);
+
+        const awaitToolStatus = (toolCallId: string, status: string) =>
+          agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) =>
+              e.turnItem.nativeItemRef?.nativeId === toolCallId && e.turnItem.status === status,
+          );
+
+        const turn = yield* agy.thread.startTurn("run checks");
+        yield* Deferred.await(promptOpen);
+
+        // 1. Auto-approved bounce within 50ms (including immediate requestPermission) suppresses both pending and bounce-back running.
+        yield* agy.send(
+          u.tc("call_bounce", "git status", "execute", "in_progress", {
+            CommandLine: "git status",
+          }),
+        );
+        yield* awaitToolStatus("call_bounce", "running");
+        yield* agy.send(u.tcu("call_bounce", "pending"));
+        const autoDecision = yield* agy.controller().requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: {
+            toolCallId: "call_bounce",
+            kind: "execute",
+            title: "git status",
+            status: "pending",
+          },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        assert.deepEqual(autoDecision, { outcome: { outcome: "selected", optionId: "allow" } });
+        yield* TestClock.adjust("5 millis");
+        assert.deepEqual(statusesFor("call_bounce"), ["running"]);
+        yield* agy.send(u.tcu("call_bounce", "in_progress"));
+        yield* TestClock.adjust("60 millis");
+        assert.deepEqual(statusesFor("call_bounce"), ["running"]);
+        yield* agy.send(u.tcu("call_bounce", "completed", { rawOutput: { exitCode: 0 } }));
+        yield* awaitToolStatus("call_bounce", "completed");
+        assert.deepEqual(statusesFor("call_bounce"), ["running", "completed"]);
+
+        // 2. Concurrent held pending regressions (including async search stat projection) flush in deadline order without self-interrupting.
+        yield* agy.send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_search_pending",
+          title: "find_by_name",
+          kind: "search",
+          status: "in_progress",
+          locations: [{ path: "a.ts" }],
+        });
+        yield* awaitToolStatus("call_search_pending", "running");
+        yield* agy.send(u.tcu("call_search_pending", "pending"));
+        yield* TestClock.adjust("20 millis");
+        yield* agy.send(
+          u.tc("call_real_pending", "npm test", "execute", "in_progress", {
+            CommandLine: "npm test",
+          }),
+        );
+        yield* awaitToolStatus("call_real_pending", "running");
+        yield* agy.send(u.tcu("call_real_pending", "pending"));
+        yield* TestClock.adjust("29 millis");
+        assert.deepEqual(statusesFor("call_search_pending"), ["running"]);
+        assert.deepEqual(statusesFor("call_real_pending"), ["running"]);
+        yield* TestClock.adjust("1 millis");
+        yield* awaitToolStatus("call_search_pending", "pending");
+        assert.deepEqual(statusesFor("call_search_pending"), ["running", "pending"]);
+        assert.deepEqual(statusesFor("call_real_pending"), ["running"]);
+        yield* TestClock.adjust("20 millis");
+        yield* awaitToolStatus("call_real_pending", "pending");
+        assert.deepEqual(statusesFor("call_real_pending"), ["running", "pending"]);
+        yield* agy.send(u.tcu("call_search_pending", "completed"));
+        yield* awaitToolStatus("call_search_pending", "completed");
+        yield* agy.send(u.tcu("call_real_pending", "in_progress"));
+        yield* agy.send(u.tcu("call_real_pending", "completed", { rawOutput: { exitCode: 0 } }));
+        yield* awaitToolStatus("call_real_pending", "completed");
+        assert.deepEqual(statusesFor("call_real_pending"), [
+          "running",
+          "pending",
+          "running",
+          "completed",
+        ]);
+
+        // 3. Substantive content change (edit diff arriving directly on pending, or on a second pending update after an empty held pending) projects immediately.
+        yield* agy.send(u.tc("call_edit_diff", "Edit a.ts", "edit", "in_progress"));
+        yield* awaitToolStatus("call_edit_diff", "running");
+        yield* agy.send(
+          u.tcu("call_edit_diff", "pending", {
+            content: [{ type: "diff", path: "a.ts", oldText: "old\n", newText: "new\n" }],
+          }),
+        );
+        const editPending = yield* awaitToolStatus("call_edit_diff", "pending");
+        assert.deepEqual(statusesFor("call_edit_diff"), ["running", "pending"]);
+        assert.equal(editPending.turnItem.type, "file_change");
+        assert.include(
+          editPending.turnItem.type === "file_change" ? (editPending.turnItem.diffStr ?? "") : "",
+          "+new",
+        );
+        yield* agy.send(u.tcu("call_edit_diff", "completed"));
+        yield* awaitToolStatus("call_edit_diff", "completed");
+
+        yield* agy.send(u.tc("call_edit_two_step", "Edit b.ts", "edit", "in_progress"));
+        yield* awaitToolStatus("call_edit_two_step", "running");
+        yield* agy.send(u.tcu("call_edit_two_step", "pending"));
+        yield* TestClock.adjust("5 millis");
+        assert.deepEqual(statusesFor("call_edit_two_step"), ["running"]);
+        yield* agy.send(
+          u.tcu("call_edit_two_step", "pending", {
+            content: [{ type: "diff", path: "b.ts", oldText: "before\n", newText: "after\n" }],
+          }),
+        );
+        const twoStepPending = yield* awaitToolStatus("call_edit_two_step", "pending");
+        assert.deepEqual(statusesFor("call_edit_two_step"), ["running", "pending"]);
+        assert.equal(twoStepPending.turnItem.type, "file_change");
+        assert.include(
+          twoStepPending.turnItem.type === "file_change"
+            ? (twoStepPending.turnItem.diffStr ?? "")
+            : "",
+          "+after",
+        );
+        yield* agy.send(u.tcu("call_edit_two_step", "completed"));
+        yield* awaitToolStatus("call_edit_two_step", "completed");
+
+        // 4. Turn completion while pending is held cancels the timer and never reopens the tool.
+        yield* agy.send(
+          u.tc("call_teardown", "ls", "execute", "in_progress", { CommandLine: "ls" }),
+        );
+        yield* awaitToolStatus("call_teardown", "running");
+        yield* agy.send(u.tcu("call_teardown", "pending"));
+        yield* TestClock.adjust("10 millis");
+        assert.deepEqual(statusesFor("call_teardown"), ["running"]);
+        yield* Deferred.succeed(releasePrompt, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        yield* TestClock.adjust("100 millis");
+        assert.deepEqual(statusesFor("call_teardown"), ["running", "completed"]);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("immediately flushes a held pending regression when human approval is requested", () =>
+    Effect.gen(function* () {
+      const promptOpen = yield* Deferred.make<void>();
+      const releasePrompt = yield* Deferred.make<void>();
+      const agy = yield* openAgyHarness({
+        runtimeMode: "approval-required",
+        runtime: {
+          onPrompt: Effect.fn("transientPendingApproval.onPrompt")(function* () {
+            yield* Deferred.succeed(promptOpen, undefined);
+            yield* Deferred.await(releasePrompt);
+            return END_TURN;
+          }),
+        },
+      });
+      const turn = yield* agy.thread.startTurn("deploy");
+      yield* Deferred.await(promptOpen);
+
+      const toolCall = {
+        toolCallId: "call_needs_approval",
+        kind: "execute",
+        title: "rm -rf build",
+      } as const;
+      yield* agy.send(
+        u.tc(toolCall.toolCallId, toolCall.title, "execute", "in_progress", {
+          CommandLine: toolCall.title,
+        }),
+      );
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) =>
+          e.turnItem.nativeItemRef?.nativeId === toolCall.toolCallId &&
+          e.turnItem.status === "running",
+      );
+      yield* agy.send(u.tcu(toolCall.toolCallId, "pending"));
+      yield* TestClock.adjust("5 millis");
+      const statuses = () =>
+        agy.harness
+          .eventsOf("turn_item.updated")
+          .filter(
+            (e) =>
+              e.turnItem.type !== "approval_request" &&
+              e.turnItem.nativeItemRef?.nativeId === toolCall.toolCallId,
+          )
+          .map((e) => e.turnItem.status);
+      assert.deepEqual(statuses(), ["running"]);
+
+      const permFiber = yield* agy
+        .controller()
+        .requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: { ...toolCall, status: "pending" },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      const req = yield* turn.awaitRequest();
+      // No 50ms clock advance needed: human approval immediately flushed pending.
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) =>
+          e.turnItem.nativeItemRef?.nativeId === toolCall.toolCallId &&
+          e.turnItem.status === "pending",
+      );
+      assert.deepEqual(statuses(), ["running", "pending"]);
+
+      yield* turn.respond({ requestId: req.id, decision: "accept" });
+      assert.deepEqual(yield* Fiber.join(permFiber), {
+        outcome: { outcome: "selected", optionId: "allow" },
+      });
+      yield* agy.send(u.tcu(toolCall.toolCallId, "in_progress"));
+      yield* agy.send(u.tcu(toolCall.toolCallId, "completed", { rawOutput: { exitCode: 0 } }));
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) =>
+          e.turnItem.nativeItemRef?.nativeId === toolCall.toolCallId &&
+          e.turnItem.status === "completed",
+      );
+      yield* Deferred.succeed(releasePrompt, undefined);
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.deepEqual(statuses(), ["running", "pending", "running", "completed"]);
+    }).pipe(Effect.provide(layerSession)),
   );
 });

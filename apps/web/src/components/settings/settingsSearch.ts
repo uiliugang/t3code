@@ -731,9 +731,10 @@ const SETTINGS_ROWS = [
   {
     id: "incremental-pr-review",
     title: msg("Incremental PR review"),
-    to: "/settings/labs",
+    to: "/settings/diffs",
     searchTerms: [msg("pull request compare commits since last review")],
     environmentOnly: true,
+    scope: "environment-defaults",
   },
   {
     id: "terminal-command-blocks",
@@ -762,14 +763,21 @@ const SETTINGS_ROWS = [
   {
     id: "previous-thread-highlight",
     title: msg("Highlight previous thread"),
-    to: "/settings/labs",
+    to: "/settings/appearance",
     searchTerms: [msg("previous thread last visited sidebar switch return icon trail anchor")],
+  },
+  {
+    id: "previous-thread-highlight-style",
+    title: msg("Previous thread highlight style"),
+    to: "/settings/appearance",
+    targetId: "previous-thread-highlight",
+    searchTerms: [msg("previous thread highlight style return icon trail anchor sidebar")],
   },
   {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
-    to: "/settings/labs",
-    searchTerms: [msg("beta popout pop out detach floating standalone thread window")],
+    to: "/settings/appearance",
+    searchTerms: [msg("popout pop out detach floating standalone thread window")],
     desktopOnly: true,
   },
 
@@ -966,9 +974,9 @@ const SETTINGS_ROWS = [
     botOnly: true,
     searchTerms: [
       msg(
-        "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks context machine load",
+        "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks machine load",
       ),
-      "详情 卡片 右侧 待办 交付 监督会话 子智能体 派生关系 定时任务 当前计划 上下文 机器负载",
+      "详情 卡片 右侧 待办 交付 监督会话 子智能体 派生关系 定时任务 当前计划 机器负载",
     ],
   },
   {
@@ -2482,6 +2490,10 @@ const SETTINGS_SUBSECTIONS = {
       "source-control-writer-model",
     ],
   },
+  "pull-requests": {
+    title: msg("Pull requests"),
+    rows: ["incremental-pr-review", "pull-request-links-open-in-app", "git-fetch-interval"],
+  },
   "source-control-defaults": {
     title: msg("Repositories"),
     rows: ["automatic-pull", "remove-agent-credits-on-merge", "pull-request-merge-method"],
@@ -2517,11 +2529,30 @@ const SETTINGS_SUBSECTIONS = {
       "html-preview-width",
       "thread-details-items",
       "sidebar-row-layout",
+      "thread-popout-windows",
       "effort-display",
       "math-rendering",
       "panel-animations",
       "environment-identification",
       "composer-context",
+    ],
+  },
+  sidebar: {
+    title: msg("Sidebar"),
+    rows: [
+      "navigation-entries",
+      "project-grouping",
+      "project-order",
+      "working-shelf",
+      "repository-icons",
+      "capitalize-project-names",
+      "boring-sidebar",
+      "sidebar-tag-membership",
+      "boring-sidebar-multiline",
+      "sidebar-hover-card-timeline",
+      "repository-terminal-button",
+      "previous-thread-highlight",
+      "previous-thread-highlight-style",
     ],
   },
   typography: {
@@ -2563,14 +2594,11 @@ const SETTINGS_SUBSECTIONS = {
     title: msg("Labs"),
     rows: [
       "model-comparison",
-      "incremental-pr-review",
-      "thread-popout-windows",
       "task-budgets",
       "terminal-command-blocks",
       "terminal-command-notifications",
       "message-bookmarks",
       "development-presets",
-      "previous-thread-highlight",
       "remote-browsing",
       "selective-undo",
       "browser-tests",

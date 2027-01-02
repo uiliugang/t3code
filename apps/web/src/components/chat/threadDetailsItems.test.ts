@@ -119,21 +119,29 @@ describe("bot details items", () => {
   });
 
   it("orders Bot blocks independently and saves default order as empty", () => {
+    expect(resolveBotDetailsOrder({ botDetailsOrder: [] })).toEqual([
+      "supervisedThreads",
+      "lineage",
+      "automations",
+      "tasks",
+      "machineLoad",
+      "inbox",
+    ]);
     expect(
       resolveBotDetailsOrder({
         botDetailsOrder: ["machineLoad", "retired", "lineage", "machineLoad"],
       }),
-    ).toEqual(["supervisedThreads", "inbox", "machineLoad", "lineage", "automations", "tasks"]);
+    ).toEqual(["supervisedThreads", "machineLoad", "inbox", "lineage", "automations", "tasks"]);
 
     const order = resolveBotDetailsOrder({ botDetailsOrder: [] });
     const moved = moveBotDetailsBlock(order, "machineLoad", "lineage");
     expect(moved).toEqual([
       "supervisedThreads",
-      "inbox",
       "machineLoad",
       "lineage",
       "automations",
       "tasks",
+      "inbox",
     ]);
     expect(
       moveBotDetailsBlock(

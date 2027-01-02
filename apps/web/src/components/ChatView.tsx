@@ -5724,7 +5724,6 @@ export default function ChatView(props: ChatViewProps) {
                     details={botMissionDetails}
                     taskList={detailsTaskList}
                     backgroundWork={backgroundWork}
-                    contextWindow={contextWindowIsSelectedProviders ? activeContextWindow : null}
                     onHandoffStarted={
                       threadPanelPresentation === "popover"
                         ? closePopoverAfterBotHandoffStable
@@ -5739,7 +5738,6 @@ export default function ChatView(props: ChatViewProps) {
                     threadId={detailsThreadId}
                     taskList={detailsTaskList}
                     backgroundWork={backgroundWork}
-                    contextWindow={contextWindowIsSelectedProviders ? activeContextWindow : null}
                     onHandoffStarted={
                       threadPanelPresentation === "popover"
                         ? closePopoverAfterBotHandoffStable

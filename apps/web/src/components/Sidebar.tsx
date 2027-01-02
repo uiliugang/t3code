@@ -519,8 +519,10 @@ function SidebarGroupedSortableContext({
   const strategy: SortingStrategy = (args) => {
     // Keep sibling rows stationary while hovering an appended tag-group header drop target,
     // without letting overIndex become -1 (which would snap the dragged row back home).
-    if (args.overIndex >= rowCount || args.index >= rowCount) return null;
-    return verticalListSortingStrategy(args);
+    if (args.activeIndex < 0 || args.overIndex >= rowCount || args.index >= rowCount) return null;
+    return verticalListSortingStrategy(
+      args.rects.length > rowCount ? { ...args, rects: args.rects.slice(0, rowCount) } : args,
+    );
   };
   return (
     <SortableContext items={items} strategy={dragging ? strategy : IDLE_SORTING_STRATEGY}>
@@ -3121,7 +3123,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     for (const section of groupedProjection.sections) {
       const occurrenceIds = section.visibleEntries.map((entry) => entry.occurrenceKey);
       const occurrenceIdSet = new Set(occurrenceIds);
-      const threadKeys = section.visibleEntries.map((entry) => entry.threadKey);
+      const threadKeys = section.entries.map((entry) => entry.threadKey);
       const occurrenceToThreadKey = new Map(
         section.visibleEntries.map((entry) => [entry.occurrenceKey, entry.threadKey] as const),
       );
@@ -3149,8 +3151,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       dragState !== null &&
       (dragState.reorderMode !== currentReorderMode ||
         (groupedReorderEnabled &&
-          !groupedContainerByItemId.has(dragState.activeKey) &&
-          !displayedPinnedKeySet.has(dragState.activeKey)) ||
+          (dragState.activeSection === "active"
+            ? !groupedContainerByItemId.has(dragState.activeKey)
+            : dragState.activeSection === "pinned" &&
+              !displayedPinnedKeySet.has(dragState.activeKey))) ||
         !sidebarListItems.some(
           (item) => item.kind !== "marker" && item.key === dragState.activeThreadKey,
         ))
@@ -3311,6 +3315,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             String(hit.id).startsWith(TAG_GROUP_DROP_PREFIX),
           );
           if (pointerHits.length > 0) return pointerHits;
+          return [];
         }
         return baseDndCollisionDetection(nextArgs);
       },
@@ -3318,10 +3323,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleThreadDragEnd = (event: DragEndEvent) => {
     // dnd-kit publishes `over` one commit behind `collisions`; read both tag-drop and reorder from the same collision target.
     const topCollision = event.collisions?.[0];
+    const resolvedOverId = event.collisions != null ? topCollision?.id : event.over?.id;
     const overData = (
-      topCollision !== undefined
+      event.collisions != null
         ? (
-            topCollision.data as
+            topCollision?.data as
               | { readonly droppableContainer?: { readonly data?: { readonly current?: unknown } } }
               | undefined
           )?.droppableContainer?.data?.current
@@ -3395,9 +3401,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (isTagGrouped) {
       if (!groupedReorderEnabled) return;
       const activeId = String(event.active.id);
-      const overId = event.collisions?.[0]?.id ?? event.over?.id;
-      if (overId === undefined || String(overId) === activeId) return;
-      const overIdStr = String(overId);
+      if (resolvedOverId === undefined || String(resolvedOverId) === activeId) return;
+      const overIdStr = String(resolvedOverId);
       const isPinnedReorder =
         displayedPinnedKeySet.has(activeId) && displayedPinnedKeySet.has(overIdStr);
       const activeGroup = isPinnedReorder ? undefined : groupedContainerByItemId.get(activeId);
@@ -3480,9 +3485,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return;
     }
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
-    const overId = event.collisions?.[0]?.id ?? event.over?.id;
-    if (overId === undefined || String(overId) === String(event.active.id)) return;
-    const planned = planDrop(String(event.active.id), String(overId));
+    if (resolvedOverId === undefined || String(resolvedOverId) === String(event.active.id)) return;
+    const planned = planDrop(String(event.active.id), String(resolvedOverId));
     if (planned === null) return;
     const { plan, target, thread: activeThread } = planned;
     const activeKey = threadShellKey(activeThread);
@@ -4137,7 +4141,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     true && (thread.workspace?.bindings.length ?? 0) === 0,
                 canRename: !fromSearch,
                 canOpenInRightPanel,
-                // With Labs off, an open window still offers its way back.
+                // With pop-out windows off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
                 ...(threadKey === routeThreadKey

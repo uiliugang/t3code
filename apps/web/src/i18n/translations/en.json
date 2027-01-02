@@ -361,7 +361,6 @@
   "03f05e395eb0ecad": "proactive automatically open subagents agents diff pull request pr right panel agent completion",
   "0408f69f10dfe816": "This machine could not look up the latest version. A newer one may be out.",
   "040f1a995e264cab": "Resize browser viewport from bottom-right corner",
-  "0419a86dcbff1088": "beta popout pop out detach floating standalone thread window",
   "041b79d69a47936f": "Steer with a queued message",
   "041ee8b4635da2e2": ["Every connected machine is already on ", ["label"], "."],
   "0424f7ef1bbd30f8": "Limits",
@@ -4314,7 +4313,7 @@
   "3260726e13a6882b": "Install T3 Code on your phone and sign in to T3 Connect to get push notifications and Live Activities.",
   "3265f726f24d1ffb": "Generating 5 pet states…",
   "3270625758a66be6": "bot entry position placement composer pet topbar capsule corner pet above chat",
-  "e59c50191bada67f": "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks context machine load",
+  "48bf28fb69e2609f": "bot details card panel customize show hide todos deliveries supervised threads subagents lineage automations agent tasks machine load",
   "32714b603fb8d007": [
     "Running: ",
     {
@@ -14598,7 +14597,7 @@
   "adf8e2dbc54514c4": ["Encrypted media transport on ", ["host"], " is not ready yet."],
   "adfb1defad348daa": "Allow this command to run?",
   "ae019410a77801db": "Agent tasks",
-  "dfbde4d7089c5906": "Context & machine load",
+  "6ac22767b61347eb": "Machine load",
   "ae211d5b43d0bd29": "Hides the project from project pickers. Threads and files are kept.",
   "ae26a6644424c579": "Preparing image download…",
   "ae26cde57e70ff51": [["source"], ": No accounts reported."],
@@ -21605,5 +21604,7 @@
   "544d8e2fecce4e33": "Open Labs",
   "dc985a3755d55dd4": "Reuse idle worktrees for Bot & scheduled tasks (experimental)",
   "6a860b9168b606f8": "bot scheduled task worktree reuse recycle disk space patrol log inspection",
-  "866b9efab0276a90": "Prefer reusing clean, settled automation worktrees from the same repository instead of creating new ones for Bot and scheduled tasks. Each task still gets its own directory path and fresh branch, and pure read-only patrols avoid creating worktrees."
+  "866b9efab0276a90": "Prefer reusing clean, settled automation worktrees from the same repository instead of creating new ones for Bot and scheduled tasks. Each task still gets its own directory path and fresh branch, and pure read-only patrols avoid creating worktrees.",
+  "433177f68d0a7245": "popout pop out detach floating standalone thread window",
+  "b3f9704b27135733": "previous thread highlight style return icon trail anchor sidebar"
 }

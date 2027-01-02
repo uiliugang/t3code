@@ -10,13 +10,6 @@ export const BOT_DETAILS_ITEMS = [
     defaultVisible: true,
   },
   {
-    id: "inbox",
-    label: msg({
-      context: "bot details item: todos and active deliveries",
-    })`Todos & deliveries`,
-    defaultVisible: true,
-  },
-  {
     id: "lineage",
     label: msg({
       context: "bot details item: subagents and derived threads",
@@ -36,9 +29,16 @@ export const BOT_DETAILS_ITEMS = [
   {
     id: "machineLoad",
     label: msg({
-      context: "bot details item: context window and host resource usage",
-    })`Context & machine load`,
+      context: "bot details item: CPU, memory and disk use",
+    })`Machine load`,
     defaultVisible: false,
+  },
+  {
+    id: "inbox",
+    label: msg({
+      context: "bot details item: todos and active deliveries",
+    })`Todos & deliveries`,
+    defaultVisible: true,
   },
 ] as const;
 

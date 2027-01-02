@@ -1906,10 +1906,9 @@ const make = Effect.gen(function* () {
     }
     let restorable = saved !== undefined && liveThreads.length > 0 && restoreIdleReason === null;
     if (restorable && saved) {
-      const hasRecoveryRef = Effect.fn("ManagedWorktrees.hasRecoveryRef")(function* (
-        commonDir: string,
-        refName: string,
-      ) {
+      const hasRecoveryRef = Effect.fn("ManagedWorktrees.hasRecoveryRef", {
+        attributes: routineSpan,
+      })(function* (commonDir: string, refName: string) {
         const prefetchedRefs = context.commitRefsByCommonDir.get(commonDir);
         const coveredByPrefetch =
           refName.startsWith("refs/heads/") || refName.startsWith("refs/t3/worktree-cleanup/");

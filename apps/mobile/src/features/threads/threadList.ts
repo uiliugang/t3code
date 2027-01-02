@@ -67,7 +67,7 @@ import type {
 import type { EnvironmentId, ProjectId, TagEntity, TagId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 
-import type { ThreadMoveAvailability } from "./threadOrder";
+import type { ThreadMoveAvailability, ThreadMoveDestination } from "./threadOrder";
 
 import { relativeTime } from "../../lib/time";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
@@ -483,6 +483,8 @@ export interface ThreadListThreadRow {
   readonly reorderSupported: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly moveUpDestination?: ThreadMoveDestination;
+  readonly moveDownDestination?: ThreadMoveDestination;
 }
 
 export interface ThreadListPendingListItem {
@@ -566,6 +568,26 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
   );
 }
 
+function threadMoveDestinationsEqual(
+  left: ThreadMoveDestination | undefined,
+  right: ThreadMoveDestination | undefined,
+): boolean {
+  if (left === right) return true;
+  if (
+    left === undefined ||
+    right === undefined ||
+    typeof left === "string" ||
+    typeof right === "string"
+  ) {
+    return false;
+  }
+  return (
+    left.section === right.section &&
+    left.targetId === right.targetId &&
+    left.placement === right.placement
+  );
+}
+
 /** Compare rebuilt items by content so minute ticks and partition runs do not re-render every mounted row. */
 export function threadListRowsAreEqual(
   previous: ThreadListRowItem,
@@ -590,7 +612,9 @@ export function threadListRowsAreEqual(
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.reorderSupported === item.reorderSupported &&
         previous.canMoveUp === item.canMoveUp &&
-        previous.canMoveDown === item.canMoveDown
+        previous.canMoveDown === item.canMoveDown &&
+        threadMoveDestinationsEqual(previous.moveUpDestination, item.moveUpDestination) &&
+        threadMoveDestinationsEqual(previous.moveDownDestination, item.moveDownDestination)
       );
     case "list-pending":
       return (
@@ -694,6 +718,13 @@ export function buildThreadListRowItems(input: {
   readonly workingShelfEnabled?: boolean;
   readonly queuedThreadKeys?: ReadonlySet<string>;
   readonly moveAvailability?: ReadonlyMap<string, ThreadMoveAvailability>;
+  readonly moveTargets?: ReadonlyMap<
+    string,
+    {
+      readonly up: ThreadMoveDestination | null;
+      readonly down: ThreadMoveDestination | null;
+    }
+  >;
   readonly shelfPreferencesLoading?: boolean;
   readonly resolve?: MessageResolver;
 }): ThreadListRowItem[] {
@@ -712,10 +743,15 @@ export function buildThreadListRowItems(input: {
       canSnooze(item.thread, { now: input.snoozeLabelNow })
         ? input.snoozeLabelNow
         : undefined;
-    const move =
-      item.variant === "card"
-        ? input.moveAvailability?.get(`${item.thread.environmentId}:${item.thread.id}`)
-        : undefined;
+    const threadKey = `${item.thread.environmentId}:${item.thread.id}`;
+    const canLookupMove =
+      item.variant === "card" || (item.variant === "folder" && item.occurrenceKey !== undefined);
+    const move = canLookupMove
+      ? ((item.occurrenceKey ? input.moveAvailability?.get(item.occurrenceKey) : undefined) ??
+        input.moveAvailability?.get(threadKey))
+      : undefined;
+    const moveTarget =
+      canLookupMove && item.occurrenceKey ? input.moveTargets?.get(item.occurrenceKey) : undefined;
     const reorderSupported =
       !item.snoozed &&
       (item.pinned
@@ -730,11 +766,12 @@ export function buildThreadListRowItems(input: {
       timeLabel: resolveThreadListItemTimeLabel(item, snoozeWakeLabelText !== undefined, resolve),
       snoozePresetMinute,
       showTrailingDivider: false,
-      hasQueuedMessages:
-        queuedThreadKeys?.has(`${item.thread.environmentId}:${item.thread.id}`) === true,
+      hasQueuedMessages: queuedThreadKeys?.has(threadKey) === true,
       reorderSupported,
       canMoveUp: move?.canMoveUp === true,
       canMoveDown: move?.canMoveDown === true,
+      ...(moveTarget?.up ? { moveUpDestination: moveTarget.up } : {}),
+      ...(moveTarget?.down ? { moveDownDestination: moveTarget.down } : {}),
     };
   });
   const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListRowItem => ({

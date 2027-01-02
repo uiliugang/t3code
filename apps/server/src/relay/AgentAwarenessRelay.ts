@@ -2569,14 +2569,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     return "published" as const;
   });
 
-  // Many environments never link, so while unlinked the retry backs off from 5
-  // s to 60 s. A linked environment keeps the 5 s retry, because `t3 connect
-  // publish` can turn publishing on from another process. Keep this untraced:
-  // an unlinked environment can retry for the lifetime of the process.
+  // Both unlinked and publishing-disabled environments can remain steady for the lifetime
+  // of the process, so back off from 5 s to 60 s instead of polling secret files every 5 s.
+  // Local config updates wake immediately via `catchUpRequests`, while backoff still picks up
+  // cross-process `t3 connect publish` within a minute. Keep this untraced for the same reason.
   const publishActiveThreadsWhenConfigured = Effect.fnUntraced(function* (
     logEnabledWhenReady: boolean,
   ) {
-    let unlinkedRetryDelayMs = 5_000;
+    let idleRetryDelayMs = 5_000;
     while (true) {
       const result = yield* catchUpIdle.close.pipe(
         Effect.andThen(publishing.withPermit(publishActiveThreadsUnsafe)),
@@ -2597,14 +2597,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       );
       if (result === "published") {
         logEnabledWhenReady = false;
-        unlinkedRetryDelayMs = 5_000;
+        idleRetryDelayMs = 5_000;
         yield* Queue.take(catchUpRequests);
         continue;
       }
-      const retryDelayMs = result === "unlinked" ? unlinkedRetryDelayMs : 5_000;
+      const isIdleState = result === "unlinked" || result === "disabled";
+      const retryDelayMs = isIdleState ? idleRetryDelayMs : 5_000;
       yield* Effect.race(Effect.sleep(retryDelayMs), Queue.take(catchUpRequests));
-      if (result === "unlinked") {
-        unlinkedRetryDelayMs = Math.min(unlinkedRetryDelayMs * 2, 60_000);
+      if (isIdleState) {
+        idleRetryDelayMs = Math.min(idleRetryDelayMs * 2, 60_000);
+      } else {
+        idleRetryDelayMs = 5_000;
       }
     }
   });

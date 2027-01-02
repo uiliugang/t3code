@@ -1,8 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
+  type AuthEnvironmentScope,
+  type AuthSessionState,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentAuthorizationError,
   EnvironmentId,
   RequirementIssueError,
   type RequirementIssueListInput,
@@ -16,6 +21,7 @@ import {
   type TerminalAttachStreamEvent,
   type TerminalMetadataStreamEvent,
   type TerminalSummary,
+  ThreadId,
   VerificationRunId,
   VerificationAttemptId,
   type VerificationGetAttemptLogInput,
@@ -65,6 +71,7 @@ import {
   createAtomCommandScheduler,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
   selectEnvironmentQueryData,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
@@ -79,6 +86,8 @@ const QUERY_ENVIRONMENT = new PrimaryConnectionTarget({
   httpBaseUrl: "https://query.example.test",
   wsBaseUrl: "wss://query.example.test",
 });
+
+const isEnvironmentAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 
 const QUERY_RPC_SESSION = {} as RpcSession.RpcSession;
 
@@ -117,6 +126,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     idleTtlMs,
     persistence,
     initialState,
+    prepared,
     rpcSession,
     isFinal,
     onAnswer,
@@ -131,6 +141,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     readonly idleTtlMs?: number;
     readonly persistence?: QueryPersistence<A>;
     readonly initialState?: SupervisorConnectionState;
+    readonly prepared?: PreparedConnection;
     readonly rpcSession?: RpcSession.RpcSession;
     readonly queryStore?: typeof EnvironmentQueryStore.Service;
     readonly entries?: SubscriptionRef.SubscriptionRef<
@@ -155,7 +166,9 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     target: QUERY_ENVIRONMENT,
     state: supervisorState,
     session: supervisorSession,
-    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+      Option.fromNullishOr(prepared),
+    ),
     connect: Effect.void,
     disconnect: Effect.void,
     retryNow: Effect.void,
@@ -3719,6 +3732,100 @@ describe("persisted environment queries", () => {
         yield* Effect.yieldNow;
         expect(yield* readEnvironmentQuery(registry, restarted.atom)).toBe("updated");
         expect(yield* Queue.take(saves)).toBe("updated");
+      }),
+  );
+
+  it.effect(
+    "authorizes scoped RPC queries from the environment session and stops interval polling on authorization failure",
+    () =>
+      Effect.gen(function* () {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        const authSession = (scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState => ({
+          authenticated: true,
+          auth: {
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: [],
+            sessionCookieName: "session",
+          },
+          scopes,
+          permissions: scopes,
+        });
+        const noisePrepared = {
+          transport: "noise",
+          target: QUERY_ENVIRONMENT,
+        } as unknown as PreparedConnection;
+
+        let allowedCalls = 0;
+        const allowedHarness = yield* makeEnvironmentQueryHarness(Effect.void, {
+          prepared: noisePrepared,
+          rpcSession: {
+            transport: "noise",
+            authSessionState: authSession([AuthOrchestrationReadScope, AuthFilesystemReadScope]),
+            client: {
+              [WS_METHODS.modelComparisonGet]: () =>
+                Effect.sync(() => {
+                  allowedCalls += 1;
+                  return null;
+                }),
+            },
+          } as unknown as RpcSession.RpcSession,
+        });
+        const allowedQuery = createEnvironmentRpcQueryAtomFamily(allowedHarness.runtime, {
+          label: "test.model-comparison.allowed",
+          tag: WS_METHODS.modelComparisonGet,
+          refreshIntervalMs: 4_000,
+          isFinal: (value) => value === null,
+        })({
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { threadId: ThreadId.make("thread-1"), evidence: true },
+        });
+        const allowedRegistry = yield* mountEnvironmentQuery(allowedQuery);
+        expect(yield* readEnvironmentQuery(allowedRegistry, allowedQuery)).toBeNull();
+        expect(allowedCalls).toBe(1);
+
+        let deniedCalls = 0;
+        let deniedSettlements = 0;
+        const deniedHarness = yield* makeEnvironmentQueryHarness(Effect.void, {
+          prepared: noisePrepared,
+          rpcSession: {
+            transport: "noise",
+            authSessionState: authSession([AuthOrchestrationReadScope]),
+            client: {
+              [WS_METHODS.modelComparisonGet]: () =>
+                Effect.sync(() => {
+                  deniedCalls += 1;
+                  return null;
+                }),
+            },
+          } as unknown as RpcSession.RpcSession,
+        });
+        const deniedQuery = createEnvironmentRpcQueryAtomFamily(deniedHarness.runtime, {
+          label: "test.model-comparison.denied",
+          tag: WS_METHODS.modelComparisonGet,
+          refreshIntervalMs: 4_000,
+          isFinal: (value) => value === null,
+        })({
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { threadId: ThreadId.make("thread-1"), evidence: true },
+        });
+        const deniedRegistry = yield* mountEnvironmentQuery(deniedQuery);
+        const unsubscribe = deniedRegistry.subscribe(deniedQuery, (result) => {
+          if (result._tag === "Failure" && !result.waiting) {
+            deniedSettlements += 1;
+          }
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+        const failure = yield* Effect.flip(readEnvironmentQuery(deniedRegistry, deniedQuery));
+        expect(isEnvironmentAuthorizationError(failure)).toBe(true);
+        expect(deniedCalls).toBe(0);
+        const settlementsAfterInitial = deniedSettlements;
+
+        vi.advanceTimersByTime(12_000);
+        yield* flushQueryUpdates;
+        expect(deniedCalls).toBe(0);
+        expect(deniedSettlements).toBe(settlementsAfterInitial);
       }),
   );
 });

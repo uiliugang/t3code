@@ -2,6 +2,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 import type { CSSProperties } from "react";
 import { useState } from "react";
 import { isElectron } from "~/env";
+import { threadPopoutsSupported } from "~/threadPopoutStore";
 import { useMinimapAudioSync } from "../chat/minimapAudioSync";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
@@ -27,10 +28,15 @@ import {
 } from "../SidebarStageBackdrop";
 import { useCustomThemes } from "../../hooks/useCustomThemes";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import {
+  usePreviousThreadHighlightEnabled,
+  usePreviousThreadHighlightStyle,
+} from "../../hooks/usePreviousThreadHighlight";
 import { useTheme } from "../../hooks/useTheme";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { ThemeLibrary } from "./ThemeSettings";
 import {
   SettingResetButton,
@@ -384,6 +390,7 @@ export function AppearanceSettingsPanel() {
         />
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
+        {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <SettingsRow
           {...searchableSetting("effort-display")}
           description={t(
@@ -592,7 +599,7 @@ export function AppearanceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
 
-      <SettingsSection id="sidebar" title={gt`Sidebar`}>
+      <SettingsSection {...subsection("sidebar")}>
         <SidebarGeneralSettingsRows />
         <SettingsRow
           {...searchableSetting("repository-icons")}
@@ -651,6 +658,7 @@ export function AppearanceSettingsPanel() {
             />
           }
         />
+        <PreviousThreadHighlightRows />
       </SettingsSection>
 
       <TypographySection />
@@ -761,5 +769,77 @@ function BoringSidebarMultilineRow() {
         />
       }
     />
+  );
+}
+
+function ThreadPopoutWindowsRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("thread-popout-windows")}
+      devicePreference
+      description={gt`Open a thread in its own window, from its title or right-click menu.`}
+      control={
+        <Switch
+          checked={settings.threadPopoutWindowsEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ threadPopoutWindowsEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Thread pop-out windows`}
+        />
+      }
+    />
+  );
+}
+
+function PreviousThreadHighlightRows() {
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
+  const [enabled, setEnabled] = usePreviousThreadHighlightEnabled();
+  const [style, setStyle] = usePreviousThreadHighlightStyle();
+  const highlightSetting = searchableSetting("previous-thread-highlight");
+  const styleSetting = searchableSetting("previous-thread-highlight-style");
+  return (
+    <>
+      <SettingsRow
+        {...highlightSetting}
+        devicePreference
+        description={gt`Highlight the thread you just switched away from in the sidebar so you can jump back quickly.`}
+        control={
+          <Switch
+            checked={enabled}
+            aria-label={highlightSetting.title}
+            onCheckedChange={(checked) => setEnabled(Boolean(checked))}
+          />
+        }
+      />
+      {enabled ? (
+        <SettingsRow
+          {...styleSetting}
+          devicePreference
+          description={gt`Choose how the previous thread is marked in the sidebar.`}
+          control={
+            <ToggleGroup
+              aria-label={styleSetting.title}
+              value={[style]}
+              onValueChange={(next) => {
+                const value = next[0];
+                if (value === "glyph" || value === "trail") setStyle(value);
+              }}
+            >
+              <Toggle value="glyph">
+                {gt({ context: "previous thread highlight style" })`Return icon`}
+              </Toggle>
+              <Toggle value="trail">
+                {gt({ context: "previous thread highlight style" })`Trail anchor`}
+              </Toggle>
+            </ToggleGroup>
+          }
+        />
+      ) : null}
+    </>
   );
 }

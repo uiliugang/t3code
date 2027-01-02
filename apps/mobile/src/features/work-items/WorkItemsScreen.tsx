@@ -282,7 +282,8 @@ export function TaskEditor(props: {
     if (item) props.onSaved(item);
   };
   return (
-    <Section title={t(props.item ? "Edit task" : "New task")}>
+    <View className="gap-3">
+      <Text className="text-sm font-t3-semibold">{t(props.item ? "Edit task" : "New task")}</Text>
       <DraftFillButton
         environmentId={props.environmentId}
         projectId={props.projectId}
@@ -356,7 +357,7 @@ export function TaskEditor(props: {
         />
         <Button label={t("Cancel")} disabled={disabled} onPress={props.onCancel} />
       </View>
-    </Section>
+    </View>
   );
 }
 

@@ -8,6 +8,9 @@ import { UNKNOWN_SOURCE_CONTROL_CLIENT } from "@t3tools/client-runtime/source-co
 import * as Schema from "effect/Schema";
 import { mSource, type Msg } from "gt-react";
 
+import enCatalog from "../../i18n/translations/en.json";
+import zhCatalog from "../../i18n/translations/zh.json";
+
 import {
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
@@ -606,6 +609,19 @@ describe("settings search targets", () => {
         expect(isSettingsSearchScopeAvailable(target.scope, scope)).toBe(true);
       }
     }
+    const incrementalReview = getSettingsSearchTargetScope("incremental-pr-review")!;
+    expect(incrementalReview.scope).toBe("environment-defaults");
+    expect(isSettingsSearchScopeAvailable(incrementalReview.scope, "environment")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(incrementalReview.scope, "all")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(incrementalReview.scope, "project")).toBe(false);
+    const noEnvironmentItems = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: false,
+      hasProviderSettingsEnvironment: false,
+      canManageLocalBackend: false,
+      hasThreadAutoSettlement: false,
+    });
+    expect(noEnvironmentItems.some((item) => item.id === "incremental-pr-review")).toBe(false);
   });
 });
 
@@ -766,6 +782,13 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/labs", "guest-links")).toBe("/settings/access");
     expect(movedSettingsPath("/settings/labs", "workflows-beta")).toBe("/settings/scheduled-tasks");
     expect(movedSettingsPath("/settings/labs", "bot-beta")).toBe("/settings/bot");
+    expect(movedSettingsPath("/settings/labs", "incremental-pr-review")).toBe("/settings/diffs");
+    expect(movedSettingsPath("/settings/labs", "previous-thread-highlight")).toBe(
+      "/settings/appearance",
+    );
+    expect(movedSettingsPath("/settings/labs", "thread-popout-windows")).toBe(
+      "/settings/appearance",
+    );
     expect(movedSettingsPath("/settings/skills", "skills-in-slash-menu")).toBe("/settings/threads");
     expect(movedSettingsPath("/settings/skills", "skills-composer")).toBe("/settings/threads");
     expect(movedSettingsPath("/settings/beta", "toString")).toBe("/settings/labs");
@@ -830,6 +853,79 @@ describe("localized settings search", () => {
       ["自动清理已合并的分支和工作树", "auto-delete-merged-branches"],
     ] as const) {
       expect(searchSettings(query).find((item) => item.id === id)?.to).toBe("/settings/worktrees");
+    }
+    const zhByEn = new Map<string, string>();
+    for (const [key, value] of Object.entries(enCatalog)) {
+      const zhValue = (zhCatalog as Record<string, unknown>)[key];
+      if (typeof value === "string" && typeof zhValue === "string") {
+        zhByEn.set(value, zhValue);
+      }
+    }
+    const zhTranslate = (message: string | Msg) => {
+      const source = mSource(message);
+      return zhByEn.get(source) ?? source;
+    };
+    for (const query of ["Incremental PR review", "PR 增量审阅", "Pull requests"]) {
+      expect(
+        searchSettings(query, SETTINGS_SEARCH_ITEMS, zhTranslate).find(
+          (item) => item.id === "incremental-pr-review",
+        ),
+        query,
+      ).toMatchObject({
+        to: "/settings/diffs",
+        scope: "environment-defaults",
+      });
+    }
+    for (const query of ["Highlight previous thread", "高亮上一条会话", "Sidebar"]) {
+      expect(
+        searchSettings(query, SETTINGS_SEARCH_ITEMS, zhTranslate).find(
+          (item) => item.id === "previous-thread-highlight",
+        ),
+        query,
+      ).toMatchObject({
+        to: "/settings/appearance",
+      });
+    }
+    for (const query of ["Previous thread highlight style", "上一条会话高亮样式", "Sidebar"]) {
+      expect(
+        searchSettings(query, SETTINGS_SEARCH_ITEMS, zhTranslate).find(
+          (item) => item.id === "previous-thread-highlight-style",
+        ),
+        query,
+      ).toMatchObject({
+        to: "/settings/appearance",
+        targetId: "previous-thread-highlight",
+      });
+    }
+    const popoutItem = SETTINGS_SEARCH_ITEMS.find((item) => item.id === "thread-popout-windows");
+    expect(popoutItem).toMatchObject({
+      to: "/settings/appearance",
+      desktopOnly: true,
+    });
+    expect(popoutItem?.searchTerms?.map((term) => mSource(term))).toContain("Interface");
+    expect(
+      popoutItem?.searchTerms
+        ?.map((term) => mSource(term))
+        .join(" ")
+        .toLowerCase(),
+    ).not.toContain("beta");
+    const labsIds = new Set(
+      SETTINGS_SEARCH_ITEMS.filter((item) => item.to === "/settings/labs").map((item) => item.id),
+    );
+    const graduatedIds = [
+      "incremental-pr-review",
+      "previous-thread-highlight",
+      "previous-thread-highlight-style",
+      "thread-popout-windows",
+    ];
+    for (const id of graduatedIds) {
+      expect(labsIds.has(id)).toBe(false);
+    }
+    const zhLabsResults = new Set(
+      searchSettings("实验功能", SETTINGS_SEARCH_ITEMS, zhTranslate).map((item) => item.id),
+    );
+    for (const id of graduatedIds) {
+      expect(zhLabsResults.has(id)).toBe(false);
     }
   });
 });

@@ -1633,4 +1633,111 @@ describe("buildThreadListItems actionableOnly filter", () => {
     });
     expect(layout.items.map((item) => item.thread.id)).toEqual(["first", "second"]);
   });
+
+  it("populates move availability and destinations on grouped folder rows by occurrenceKey", () => {
+    const first = makeThread({ id: ThreadId.make("first"), title: "First" });
+    const second = makeThread({ id: ThreadId.make("second"), title: "Second" });
+    const firstOcc = `tag:t1::${environmentId}:first`;
+    const secondOcc = `tag:t1::${environmentId}:second`;
+    const items = [
+      {
+        thread: first,
+        variant: "folder" as const,
+        snoozed: false,
+        pinned: false,
+        wokeAt: null,
+        isLast: false,
+        occurrenceKey: firstOcc,
+      },
+      {
+        thread: second,
+        variant: "folder" as const,
+        snoozed: false,
+        pinned: false,
+        wokeAt: null,
+        isLast: true,
+        occurrenceKey: secondOcc,
+      },
+    ];
+    const moveAvailability = new Map([
+      [firstOcc, { canMoveUp: false, canMoveDown: true }],
+      [secondOcc, { canMoveUp: true, canMoveDown: false }],
+    ]);
+    const moveTargets = new Map([
+      [
+        firstOcc,
+        {
+          up: null,
+          down: {
+            section: "active" as const,
+            targetId: `${environmentId}:second`,
+            placement: "after" as const,
+          },
+        },
+      ],
+      [
+        secondOcc,
+        {
+          up: {
+            section: "active" as const,
+            targetId: `${environmentId}:first`,
+            placement: "before" as const,
+          },
+          down: null,
+        },
+      ],
+    ]);
+
+    const rows = buildThreadListRowItems({
+      items,
+      pendingTasks: [],
+      activeReorderEnvironmentIds: new Set([environmentId]),
+      moveAvailability,
+      moveTargets,
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      type: "list-thread",
+      reorderSupported: true,
+      canMoveUp: false,
+      canMoveDown: true,
+      moveDownDestination: {
+        section: "active",
+        targetId: `${environmentId}:second`,
+        placement: "after",
+      },
+    });
+    expect(rows[1]).toMatchObject({
+      type: "list-thread",
+      reorderSupported: true,
+      canMoveUp: true,
+      canMoveDown: false,
+      moveUpDestination: {
+        section: "active",
+        targetId: `${environmentId}:first`,
+        placement: "before",
+      },
+    });
+
+    const updatedRows = buildThreadListRowItems({
+      items,
+      pendingTasks: [],
+      activeReorderEnvironmentIds: new Set([environmentId]),
+      moveAvailability,
+      moveTargets: new Map([
+        [
+          firstOcc,
+          {
+            up: null,
+            down: {
+              section: "active" as const,
+              targetId: `${environmentId}:other`,
+              placement: "after" as const,
+            },
+          },
+        ],
+      ]),
+    });
+    expect(threadListRowsAreEqual(rows[0]!, updatedRows[0]!)).toBe(false);
+  });
 });

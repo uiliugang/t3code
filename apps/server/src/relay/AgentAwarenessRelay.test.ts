@@ -6158,3 +6158,36 @@ describe("phone alert hold", () => {
       }),
   );
 });
+
+it.effect(
+  "backs off startup catch-up polling while linked publishing is disabled and wakes on requestCatchUp",
+  () =>
+    Effect.gen(function* () {
+      const { relay, secrets, secretReads, catchUp, publications } = yield* makeTestRelay({
+        catchUpThreads: [shell()],
+      });
+      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
+      yield* relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 0);
+
+      // Advance past the ramp (5 s + 10 s + 20 s + 40 s) so the disabled loop settles at 60 s.
+      for (const step of ["5 seconds", "10 seconds", "20 seconds", "40 seconds"] as const) {
+        yield* TestClock.adjust(step);
+        yield* relay.drain;
+      }
+      const readsAtBackoff = secretReads.length;
+      yield* TestClock.adjust("50 seconds");
+      yield* relay.drain;
+      assert.equal(secretReads.length, readsAtBackoff);
+
+      // Enabling publishing locally wakes the backed-off loop immediately via requestCatchUp.
+      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+      yield* relay.requestCatchUp();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(catchUp.activitySnapshotReads, 1);
+      assert.equal(publications.length, 1);
+    }),
+);

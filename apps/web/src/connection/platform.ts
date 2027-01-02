@@ -203,10 +203,18 @@ const layerWakeups = Layer.effect(
           typeof window === "undefined" || typeof document === "undefined"
             ? true
             : isPageInView(window),
-        onChange: (listener: (visible: boolean) => void) =>
-          typeof window === "undefined" || typeof document === "undefined"
-            ? () => {}
-            : subscribePageInView(() => listener(isPageInView(window)), window),
+        onChange: (listener: (visible: boolean) => void) => {
+          if (typeof window === "undefined" || typeof document === "undefined") {
+            return () => {};
+          }
+          let lastVisible = isPageInView(window);
+          return subscribePageInView(() => {
+            const nextVisible = isPageInView(window);
+            if (nextVisible === lastVisible) return;
+            lastVisible = nextVisible;
+            listener(nextVisible);
+          }, window);
+        },
       },
     })),
   ),

@@ -4487,7 +4487,6 @@
       }
     ]
   ],
-  "5261e23d30fab800": "Refresh limits",
   "5266106ddeaa19ff": [
     [
       "count",
@@ -8418,7 +8417,6 @@
   "9549028c19657d3b": "Workflow",
   "956651298f452ba0": "Your message waits and runs after the current turn finishes.",
   "95690dfe04bff138": ["Relay encountered an internal error (", ["reason"], ")."],
-  "956bbf714c7aa12a": "Refresh usage",
   "9570b80e9d58c1e2": [
     [
       "status",

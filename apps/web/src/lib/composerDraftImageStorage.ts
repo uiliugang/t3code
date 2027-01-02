@@ -68,19 +68,25 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
       );
       return { state: { ...state, draftsByThreadKey }, images };
     },
-    /** Saves the drafts text and the pictures it names, or throws and leaves storage as it was. */
-    write: (name: string, text: string, images: ImagesByKey): void => {
+    /** Saves the drafts text and the pictures it names, or throws and leaves storage as it was. Returns whether any entry changed. */
+    write: (name: string, text: string, images: ImagesByKey): boolean => {
       const previousText = storage.getItem(name);
       // What shrinks goes first: moving pictures out of an old, nearly full value must fit.
       const changes: Array<readonly [key: string, previous: string | null, next: string | null]> = [
         ...[...saved].flatMap(([key, dataUrl]) =>
           images.has(key) ? [] : [[key, dataUrl, null] as const],
         ),
-        [name, typeof previousText === "string" ? previousText : null, text],
+        ...(previousText === text
+          ? []
+          : ([[name, typeof previousText === "string" ? previousText : null, text]] as const)),
         ...[...images].flatMap(([key, dataUrl]) =>
           saved.has(key) ? [] : [[key, null, dataUrl] as const],
         ),
       ];
+      if (changes.length === 0) {
+        saved = images;
+        return false;
+      }
       let applied = 0;
       try {
         for (const [key, , next] of changes) {
@@ -92,6 +98,7 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
         throw cause;
       }
       saved = images;
+      return true;
     },
     /** Drops entries the drafts just read do not name, such as those an older version left behind. */
     removeUnused: (): void => {
