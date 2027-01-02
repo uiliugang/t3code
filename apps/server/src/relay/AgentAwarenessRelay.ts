@@ -16,7 +16,7 @@ import {
   RelayAuthInvalidError,
   type RelayAgentActivityPublishProofPayload,
   type RelayAgentActivityWakeProofPayload,
-  type RelayAgentActivityState,
+  RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
 import {
   type SubagentRequestAwareness,
@@ -270,19 +270,51 @@ function waitIdentity(
   return agentAwarenessPublishIdentity({ ...state, projectTitle: "" }, subagentRequest);
 }
 
+const PersistedHeldCompletion = Schema.Struct({
+  threadId: ThreadId,
+  runId: Schema.NullOr(RunId),
+  resultAtMs: Schema.Number,
+  projectId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  state: Schema.optionalKey(RelayAgentActivityState),
+  read: Schema.optionalKey(Schema.Boolean),
+});
+type PersistedHeldCompletionEntry = Omit<typeof PersistedHeldCompletion.Type, "threadId">;
+
+function toPersistedHeldFields(entry: PersistedHeldCompletionEntry): PersistedHeldCompletionEntry {
+  return {
+    runId: entry.runId,
+    resultAtMs: entry.resultAtMs,
+    ...(entry.projectId !== undefined ? { projectId: entry.projectId } : {}),
+    ...(entry.state !== undefined ? { state: entry.state } : {}),
+    ...(entry.read !== undefined ? { read: entry.read } : {}),
+  };
+}
+
+function sameRelayAgentActivityState(
+  a: RelayAgentActivityState | undefined,
+  b: RelayAgentActivityState | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.environmentId === b.environmentId &&
+    a.threadId === b.threadId &&
+    a.projectTitle === b.projectTitle &&
+    a.threadTitle === b.threadTitle &&
+    a.phase === b.phase &&
+    a.headline === b.headline &&
+    a.detail === b.detail &&
+    a.modelTitle === b.modelTitle &&
+    a.updatedAt === b.updatedAt &&
+    a.deepLink === b.deepLink
+  );
+}
+
 const PendingRemovalsJson = Schema.fromJsonString(
   Schema.Struct({
     source: Schema.String,
     threads: Schema.Array(ThreadId),
-    heldCompletions: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({
-          threadId: ThreadId,
-          runId: Schema.NullOr(RunId),
-          resultAtMs: Schema.Number,
-        }),
-      ),
-    ),
+    heldCompletions: Schema.optionalKey(Schema.Array(PersistedHeldCompletion)),
   }),
 );
 const decodePendingRemovals = Schema.decodeUnknownOption(PendingRemovalsJson);
@@ -670,10 +702,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // Removals the relay has not confirmed. Persisted because a restart loses the hold and retry
   // timers, and nothing else re-sends a removal; the relay would show the row until its 24 h TTL.
   const pendingRemovals = new Set<ThreadId>();
-  const persistedHeldCompletions = new Map<
-    ThreadId,
-    { readonly runId: AgentAwarenessThread["latestRunId"]; readonly resultAtMs: number }
-  >();
+  const persistedHeldCompletions = new Map<ThreadId, PersistedHeldCompletionEntry>();
   let savedRemovals = yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
     Effect.map(Option.flatMap((bytes) => decodePendingRemovals(new TextDecoder().decode(bytes)))),
     Effect.orElseSucceed(() => Option.none()),
@@ -686,8 +715,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         ? {
             heldCompletions: [...persistedHeldCompletions].map(([threadId, entry]) => ({
               threadId,
-              runId: entry.runId,
-              resultAtMs: entry.resultAtMs,
+              ...toPersistedHeldFields(entry),
             })),
           }
         : {}),
@@ -702,10 +730,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   );
   const setPersistedHeldCompletion = (
     threadId: ThreadId,
-    entry: {
-      readonly runId: AgentAwarenessThread["latestRunId"];
-      readonly resultAtMs: number;
-    } | null,
+    entry: PersistedHeldCompletionEntry | null,
   ) =>
     Effect.suspend(() => {
       const current = persistedHeldCompletions.get(threadId);
@@ -715,20 +740,24 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         return savePendingRemovals;
       }
       if (
-        current?.runId === entry.runId &&
+        current !== undefined &&
+        current.runId === entry.runId &&
         current.resultAtMs === entry.resultAtMs &&
+        current.projectId === entry.projectId &&
+        current.read === entry.read &&
+        sameRelayAgentActivityState(current.state, entry.state) &&
         pendingRemovals.has(threadId)
       ) {
         return Effect.void;
       }
-      persistedHeldCompletions.set(threadId, entry);
+      persistedHeldCompletions.set(threadId, toPersistedHeldFields(entry));
       pendingRemovals.add(threadId);
       return savePendingRemovals;
     });
-  const setPendingRemoval = (threadId: ThreadId, pending: boolean) =>
+  const setPendingRemoval = (threadId: ThreadId, pending: boolean, keepPersistedHeld = false) =>
     Effect.suspend(() => {
       const hadRemoval = pendingRemovals.has(threadId);
-      const hadHeld = !pending && persistedHeldCompletions.delete(threadId);
+      const hadHeld = !pending && !keepPersistedHeld && persistedHeldCompletions.delete(threadId);
       if (hadRemoval === pending && !hadHeld) return Effect.void;
       if (pending) pendingRemovals.add(threadId);
       else pendingRemovals.delete(threadId);
@@ -934,10 +963,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (Option.isSome(savedRemovals) && savedRemovals.value.source === source) {
       for (const id of savedRemovals.value.threads) pendingRemovals.add(id);
       for (const entry of savedRemovals.value.heldCompletions ?? []) {
-        persistedHeldCompletions.set(entry.threadId, {
-          runId: entry.runId,
-          resultAtMs: entry.resultAtMs,
-        });
+        persistedHeldCompletions.set(entry.threadId, toPersistedHeldFields(entry));
         pendingRemovals.add(entry.threadId);
       }
     }
@@ -1235,8 +1261,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       backgroundRuns.delete(threadId);
     }
     const persistedHeld = persistedHeldCompletions.get(threadId);
-    if (persistedHeld !== undefined && persistedHeld.runId !== latestRunId) {
-      yield* setPersistedHeldCompletion(threadId, null);
+    if (persistedHeld?.read === true && persistedHeld.runId === latestRunId) {
+      readRuns.set(threadId, latestRunId);
     }
     const thread =
       threadShell === null || threadShell.archivedAt !== null
@@ -1254,6 +1280,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (readRuns.has(threadId)) {
       if (readRuns.get(threadId) !== latestRunId) readRuns.delete(threadId);
       else if (snapshot.state?.phase === "completed") snapshot = { ...snapshot, state: null };
+    }
+    const keepsPersistedForQuietFollowUp =
+      persistedHeld !== undefined &&
+      persistedHeld.read !== true &&
+      persistedHeld.state !== undefined &&
+      threadShell !== null &&
+      threadShell.archivedAt === null &&
+      (threadShell.latestRunQuiet === true || isHeartbeatPhase(snapshot.state?.phase));
+    if (
+      persistedHeld !== undefined &&
+      persistedHeld.runId !== latestRunId &&
+      !keepsPersistedForQuietFollowUp
+    ) {
+      yield* setPersistedHeldCompletion(threadId, null);
     }
     // A timer or queued event can be the first to observe a switch. It cannot
     // remove a row the new publisher has never created.
@@ -1306,12 +1346,21 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       !unconfirmedWakes.has(threadId) &&
       !heartbeatDue &&
       // A held completion settled after an earlier clear still has to alert.
-      !(snapshot.state === null && (heldCompletions.has(threadId) || pendingRemovals.has(threadId)))
+      !(
+        snapshot.state === null &&
+        (heldCompletions.has(threadId) ||
+          pendingRemovals.has(threadId) ||
+          persistedHeldCompletions.has(threadId))
+      )
     ) {
       // Clear moot deadlines so later transient nulls cannot skip their deferral window.
       endConfirmation();
       clearFinishedBackgroundRun(snapshot.state);
-      yield* setPendingRemoval(threadId, false);
+      yield* setPendingRemoval(
+        threadId,
+        false,
+        heldCompletions.has(threadId) || keepsPersistedForQuietFollowUp,
+      );
       yield* Effect.logDebug("agent activity publish skipped; projected state unchanged", {
         environmentId,
         threadId,
@@ -1348,34 +1397,56 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         held === undefined &&
         Option.isSome(thread) &&
         persisted !== undefined &&
-        persisted.runId === latestRunId &&
-        thread.value.settledOverride === "settled"
+        persisted.read !== true
       ) {
-        if (resultReadSince(thread.value, persisted.resultAtMs)) {
-          readRuns.set(threadId, latestRunId);
-          backgroundRuns.delete(threadId);
-          yield* setPersistedHeldCompletion(threadId, null);
-        } else if (nowMs - persisted.resultAtMs >= RESTARTED_ALERT_MAX_AGE_MS) {
-          yield* setPersistedHeldCompletion(threadId, null);
-        } else {
-          const unsettled = resolveAgentAwarenessRelayPublishSnapshot({
-            environmentId,
-            thread: Option.some({ ...thread.value, settledOverride: null }),
-            project,
-            pendingSubagentRequest: null,
-          });
-          if (unsettled.state?.phase === "completed") {
+        const sameRunSettled =
+          persisted.runId === latestRunId && thread.value.settledOverride === "settled";
+        const quietFollowUp =
+          persisted.runId !== latestRunId &&
+          thread.value.latestRunQuiet === true &&
+          persisted.state !== undefined;
+        if (sameRunSettled || quietFollowUp) {
+          if (
+            resultReadSince(thread.value, persisted.resultAtMs) ||
+            nowMs - persisted.resultAtMs >= RESTARTED_ALERT_MAX_AGE_MS
+          ) {
+            readRuns.set(threadId, latestRunId);
+            backgroundRuns.delete(threadId);
+            yield* setPersistedHeldCompletion(threadId, {
+              runId: latestRunId,
+              resultAtMs: persisted.resultAtMs,
+              read: true,
+            });
+          } else if (sameRunSettled) {
+            const unsettled = resolveAgentAwarenessRelayPublishSnapshot({
+              environmentId,
+              thread: Option.some({ ...thread.value, settledOverride: null }),
+              project,
+              pendingSubagentRequest: null,
+            });
+            if (unsettled.state?.phase === "completed") {
+              held = {
+                runId: persisted.runId,
+                projectId: unsettled.projectId,
+                state: unsettled.state,
+                resultAtMs: persisted.resultAtMs,
+                restarted: true,
+                dueMs: null,
+              };
+              heldCompletions.set(threadId, held);
+            } else {
+              yield* setPersistedHeldCompletion(threadId, null);
+            }
+          } else if (persisted.state !== undefined) {
             held = {
               runId: persisted.runId,
-              projectId: unsettled.projectId,
-              state: unsettled.state,
+              projectId: persisted.projectId ?? thread.value.projectId,
+              state: persisted.state,
               resultAtMs: persisted.resultAtMs,
               restarted: true,
               dueMs: null,
             };
             heldCompletions.set(threadId, held);
-          } else {
-            yield* setPersistedHeldCompletion(threadId, null);
           }
         }
       }
@@ -1385,7 +1456,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       const hidden =
         snapshot.state !== null || held === undefined || Option.isNone(thread)
           ? null
-          : held.holdUntilMs !== undefined &&
+          : (held.holdUntilMs !== undefined || held.restarted) &&
               held.runId !== latestRunId &&
               thread.value.latestRunQuiet === true
             ? held.state
@@ -1413,7 +1484,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       if (completion === null || held?.holdUntilMs === undefined) {
         const deadline = publishConfirmDeadlines.get(threadId);
         if (deadline === undefined) {
-          if (completion !== null) hidePendingCompletion();
+          if (completion !== null && held !== undefined) {
+            hidePendingCompletion();
+            yield* setPersistedHeldCompletion(threadId, {
+              runId: held.runId,
+              resultAtMs: held.resultAtMs,
+              projectId: held.projectId,
+              state: held.state,
+            });
+          } else if (completion !== null) {
+            hidePendingCompletion();
+          }
           publishConfirmDeadlines.set(threadId, nowMs + 5_000);
           yield* Effect.logInfo("agent activity publish deferred pending confirmation", {
             environmentId,
@@ -1426,7 +1507,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           return false;
         }
         if (nowMs < deadline) {
-          if (completion !== null) hidePendingCompletion();
+          if (completion !== null && held !== undefined) {
+            hidePendingCompletion();
+            yield* setPersistedHeldCompletion(threadId, {
+              runId: held.runId,
+              resultAtMs: held.resultAtMs,
+              projectId: held.projectId,
+              state: held.state,
+            });
+          } else if (completion !== null) {
+            hidePendingCompletion();
+          }
           return false;
         }
         yield* Effect.logInfo("agent activity deferred publish confirmed", {
@@ -1446,7 +1537,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           backgroundRuns.delete(threadId);
           heldCompletions.delete(threadId);
           publishConfirmDeadlines.set(threadId, nowMs);
-          yield* setPersistedHeldCompletion(threadId, null);
+          yield* setPersistedHeldCompletion(threadId, {
+            runId: latestRunId,
+            resultAtMs: held.resultAtMs,
+            read: true,
+          });
           yield* setPendingRemoval(threadId, true);
           yield* enqueueTopLevelPublish(threadId);
           return false;
@@ -1458,6 +1553,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           yield* setPersistedHeldCompletion(threadId, {
             runId: held.runId,
             resultAtMs: held.resultAtMs,
+            projectId: held.projectId,
+            state: held.state,
           });
           yield* setPendingRemoval(threadId, true);
           return false;
@@ -1476,7 +1573,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           });
           if (keepRetry) return true;
           heldCompletions.delete(threadId);
-          yield* setPersistedHeldCompletion(threadId, null);
+          yield* setPersistedHeldCompletion(threadId, {
+            runId: latestRunId,
+            resultAtMs: held.resultAtMs,
+            read: true,
+          });
           if (backgroundRuns.get(threadId) === held.runId) backgroundRuns.delete(threadId);
           workingThreadHeartbeats.delete(threadId);
           publishedWaitByThread.delete(threadId);
@@ -1558,7 +1659,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
       new Map(publishedStates).set(threadId, publishIdentity),
     );
-    yield* setPendingRemoval(threadId, false);
+    yield* setPendingRemoval(
+      threadId,
+      false,
+      heldCompletions.has(threadId) || keepsPersistedForQuietFollowUp,
+    );
     return false;
   });
 

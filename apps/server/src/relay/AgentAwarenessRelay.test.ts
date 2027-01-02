@@ -3017,6 +3017,251 @@ describe("phone alert hold", () => {
       }),
   );
 
+  it.effect(
+    "sends an unread completion settled during the initial 5s confirmation after a restart",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let resultAt = yield* DateTime.now;
+        const result = (overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+          finished("run-1", resultAt, { updatedAt: resultAt, ...overrides });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            resultAt = yield* DateTime.now;
+            yield* before.show(result());
+            yield* before.pass("2 seconds");
+            yield* before.show(result({ settledOverride: "settled" }));
+            yield* before.pass("1 second");
+            assert.deepEqual(before.phases(), ["running"]);
+          }),
+        );
+
+        yield* TestClock.adjust("30 seconds");
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(after.currentShell, result({ settledOverride: "settled" }));
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          ["completed", null],
+        );
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
+  it.effect.each([
+    { case: "unread", mode: "unread" as const, waitBeforeStart: "30 seconds" as const },
+    { case: "read", mode: "read" as const, waitBeforeStart: "30 seconds" as const },
+    { case: "expired", mode: "expired" as const, waitBeforeStart: "245 seconds" as const },
+    { case: "archived", mode: "archived" as const, waitBeforeStart: "30 seconds" as const },
+    { case: "deleted", mode: "deleted" as const, waitBeforeStart: "30 seconds" as const },
+    { case: "switched", mode: "switched" as const, waitBeforeStart: "30 seconds" as const },
+  ])(
+    "handles a held completion superseded by a quiet follow-up run after a restart ($case)",
+    ({ mode, waitBeforeStart }) =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let resultAt = yield* DateTime.now;
+        let quiet: OrchestrationV2ThreadShell = finished("run-2", resultAt);
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* atDesk({ sharedSecrets });
+            resultAt = yield* DateTime.now;
+            yield* before.show(
+              finished("run-1", resultAt, { title: "First result", updatedAt: resultAt }),
+            );
+            yield* before.pass("30 seconds");
+            yield* before.show(shell({ latestRunId: RunId.make("run-2"), title: "Checking" }));
+            yield* before.pass("10 seconds");
+            quiet = finished("run-2", yield* DateTime.now, {
+              title: "Checking",
+              latestRunQuiet: true,
+            });
+            yield* before.show(quiet);
+            yield* before.pass("1 second");
+            yield* before.show({ ...quiet, settledOverride: "settled" });
+            yield* before.pass("19 seconds");
+            assert.deepEqual(before.phases(), ["running", "running"]);
+          }),
+        );
+
+        yield* TestClock.adjust(waitBeforeStart);
+        if (mode === "switched") {
+          yield* sharedSecrets.set(
+            RELAY_URL_SECRET,
+            new TextEncoder().encode("https://other.relay.test"),
+          );
+          yield* sharedSecrets.set(
+            RELAY_ISSUER_SECRET,
+            new TextEncoder().encode("https://other.relay.test"),
+          );
+        }
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(
+          after.currentShell,
+          mode === "deleted"
+            ? null
+            : mode === "archived"
+              ? {
+                  ...quiet,
+                  settledOverride: "settled",
+                  archivedAt: DateTime.add(resultAt, { seconds: 65 }),
+                }
+              : mode === "read"
+                ? { ...quiet, settledOverride: "settled", lastVisitedAt: resultAt }
+                : { ...quiet, settledOverride: "settled" },
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        if (mode === "unread") {
+          assert.deepEqual(
+            after.publications.map((publication) => publication.state?.phase ?? null),
+            ["completed", null],
+          );
+          assert.equal(after.publications[0]?.state?.threadTitle, "First result");
+          assert.equal(
+            after.publications[0]?.state?.updatedAt,
+            DateTime.formatIso(DateTime.add(resultAt, { seconds: 96 })),
+          );
+        } else {
+          assert.equal(
+            after.publications.filter((publication) => publication.state?.phase === "completed")
+              .length,
+            0,
+          );
+          if (mode !== "switched") {
+            assert.deepEqual(
+              after.publications.map((publication) => publication.state?.phase ?? null),
+              [null],
+            );
+          }
+        }
+        if (mode !== "switched") {
+          const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+          if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+          const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+            threads: string[];
+            heldCompletions?: unknown[];
+          };
+          assert.deepStrictEqual(decoded.threads, []);
+          assert.isUndefined(decoded.heldCompletions);
+        }
+      }),
+  );
+
+  it.effect(
+    "does not re-alert a read completion when clearing fails, rename bumps updatedAt, and server restarts",
+    () =>
+      Effect.gen(function* () {
+        const sharedSecrets = yield* makeSharedSecrets();
+        let resultAt = yield* DateTime.now;
+        let failRelay = false;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const leases = yield* Ref.make<ReadonlyArray<ClientActivityLease>>([
+              computer(yield* DateTime.now),
+            ]);
+            const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+            const pulls = yield* Queue.unbounded<void>();
+            const before = yield* makeTestRelay({
+              sharedSecrets,
+              holdPhoneAlerts: true,
+              leases,
+              respond: () =>
+                failRelay
+                  ? new Response("unavailable", { status: 503 })
+                  : Response.json({ ok: true, deliveries: [] }),
+              domainEvents: Stream.fromEffectRepeat(
+                Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+              ),
+            });
+            yield* before.relay.start();
+            yield* Queue.take(pulls);
+            yield* Ref.set(before.currentShell, shell({ latestRunId: RunId.make("run-1") }));
+            yield* before.relay.publishThread(THREAD_ID);
+            yield* TestClock.adjust("1 second");
+            resultAt = yield* DateTime.now;
+            yield* Ref.set(
+              before.currentShell,
+              finished("run-1", resultAt, { updatedAt: resultAt }),
+            );
+            yield* before.relay.publishThread(THREAD_ID);
+            yield* TestClock.adjust("30 seconds");
+            yield* before.relay.drain;
+
+            failRelay = true;
+            yield* Ref.set(
+              before.currentShell,
+              finished("run-1", resultAt, { updatedAt: resultAt, lastVisitedAt: resultAt }),
+            );
+            yield* Queue.offer(events, visit(resultAt));
+            yield* Queue.take(pulls);
+            yield* before.relay.drain;
+            assert.deepEqual(
+              before.publications.map((publication) => publication.state?.phase ?? null),
+              ["running", null],
+            );
+
+            yield* TestClock.adjust("10 seconds");
+            yield* Ref.set(
+              before.currentShell,
+              finished("run-1", resultAt, {
+                title: "Renamed",
+                updatedAt: DateTime.add(resultAt, { seconds: 40 }),
+                lastVisitedAt: resultAt,
+              }),
+            );
+            yield* before.relay.publishThread(THREAD_ID);
+          }),
+        );
+
+        yield* TestClock.adjust("30 seconds");
+        const after = yield* makeTestRelay({ sharedSecrets });
+        yield* Ref.set(
+          after.currentShell,
+          finished("run-1", resultAt, {
+            title: "Renamed",
+            updatedAt: DateTime.add(resultAt, { seconds: 40 }),
+            lastVisitedAt: resultAt,
+          }),
+        );
+        yield* after.relay.start();
+        for (const step of ["1 second", "5 seconds", "5 seconds", "5 minutes"] as const) {
+          yield* TestClock.adjust(step);
+          yield* after.relay.drain;
+        }
+        assert.deepEqual(
+          after.publications.map((publication) => publication.state?.phase ?? null),
+          [null],
+        );
+        const savedPending = yield* sharedSecrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET);
+        if (Option.isNone(savedPending)) assert.fail("Expected saved pending removals secret");
+        const decoded = JSON.parse(new TextDecoder().decode(savedPending.value)) as {
+          threads: string[];
+          heldCompletions?: unknown[];
+        };
+        assert.deepStrictEqual(decoded.threads, []);
+        assert.isUndefined(decoded.heldCompletions);
+      }),
+  );
+
   it.effect.each([
     { reason: "archived before restart", mode: "archived" as const },
     { reason: "deleted before restart", mode: "deleted" as const },
