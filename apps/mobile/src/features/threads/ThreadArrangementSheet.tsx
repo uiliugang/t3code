@@ -10,6 +10,7 @@ import {
   sortWorkingThreadsBySend,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
+import { buildSidebarGroupedSections } from "@t3tools/client-runtime/state/sidebar-tag-projection";
 import { msg, useGT, useMessages, plural, part } from "gt-react-native";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Animated, Modal, Pressable, useWindowDimensions, View } from "react-native";
@@ -23,6 +24,8 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { deriveThreadArrangementSizing } from "../../lib/layout";
 import { environmentServerConfigsAtom } from "../../state/server";
+import { useProjects } from "../../state/entities";
+import { useMergedTagRegistry } from "../../state/tags";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
   steadyNavigationThreadShellsAtom,
@@ -62,11 +65,17 @@ import {
 } from "../../state/sidebarTriage";
 
 const keyOf = (thread: EnvironmentThreadShell) => scopedThreadKey(thread.environmentId, thread.id);
+const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
 type Section = "pinned" | "active" | "snoozed" | "settled";
-type Destination = Exclude<ThreadMoveDestination, string>;
+type Destination = Exclude<ThreadMoveDestination, string> & {
+  readonly targetRowKey?: string;
+};
 type Row = {
   key: string;
   section: Section;
+  groupKey?: string;
+  groupLabel?: string;
+  groupCount?: number;
   thread?: EnvironmentThreadShell;
   /** The Settled section's "Show more" row. */
   more?: true;
@@ -76,6 +85,8 @@ type Row = {
 type Drag = {
   orderVersion: string;
   sourceSection: Section;
+  sourceRowKey: string;
+  sourceGroupKey?: string;
   thread: EnvironmentThreadShell;
   startY: number;
   translation: number;
@@ -212,11 +223,15 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   useLiveThreadRows();
   const holdingRows = useAtomValue(steadyShellsHoldingAtom);
   const { moveThread } = useThreadListActions();
-  const { workingShelfEnabled, sidebarGroupBy } = useThreadListShelfPreferences();
+  const projects = useProjects();
+  const tagRegistry = useMergedTagRegistry();
+  const { workingShelfEnabled, sidebarGroupBy, sidebarTagMembershipMode, tagGroupSortOrder } =
+    useThreadListShelfPreferences();
   const triageEnabled = useMobileSidebarTriageEnabled();
   const actionableFilterActive = useMobileActionableFilterActive();
   const actionableOnly = triageEnabled && actionableFilterActive;
   const isGrouped = sidebarGroupBy !== "none";
+  const groupedActive = isGrouped && actionableOnly;
   const effectiveWorkingShelf = actionableOnly
     ? isGrouped || workingShelfEnabled
     : workingShelfEnabled && !isGrouped;
@@ -303,11 +318,93 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     isGrouped,
     inboxVersion,
   ]);
+  const groupedActiveSections = useMemo(() => {
+    if (!groupedActive) return null;
+    return buildSidebarGroupedSections({
+      threads: sections.active,
+      projects,
+      tagRegistry,
+      groupBy: sidebarGroupBy,
+      membershipMode: sidebarTagMembershipMode,
+      tagGroupSortOrder,
+      collapsedKeys: EMPTY_KEY_SET,
+      showAllKeys: EMPTY_KEY_SET,
+      selectedThreadKey: null,
+      hideEmptyPinnedTags: true,
+      preserveThreadOrder: true,
+      resolveMessage: m,
+    }).sections;
+  }, [
+    groupedActive,
+    sidebarGroupBy,
+    sections.active,
+    projects,
+    tagRegistry,
+    sidebarTagMembershipMode,
+    tagGroupSortOrder,
+    m,
+  ]);
+  const groupedStepTargets = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        readonly up: ThreadMoveDestination | null;
+        readonly down: ThreadMoveDestination | null;
+      }
+    >();
+    if (!groupedActiveSections) return map;
+    for (const groupSection of groupedActiveSections) {
+      const entries = groupSection.entries;
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (!entry) continue;
+        const prev = index > 0 ? entries[index - 1] : undefined;
+        const next = index + 1 < entries.length ? entries[index + 1] : undefined;
+        map.set(entry.occurrenceKey, {
+          up:
+            prev && prev.threadKey !== entry.threadKey
+              ? { section: "active", targetId: prev.threadKey, placement: "before" }
+              : null,
+          down:
+            next && next.threadKey !== entry.threadKey
+              ? { section: "active", targetId: next.threadKey, placement: "after" }
+              : null,
+        });
+      }
+    }
+    return map;
+  }, [groupedActiveSections]);
   const rows = useMemo(() => {
     const result: Row[] = [];
     let offset = 0;
     for (const section of ["pinned", "active", "snoozed", "settled"] as const) {
       if (section === "snoozed" && sections[section].length === 0) continue;
+      if (section === "active" && groupedActiveSections && groupedActiveSections.length > 0) {
+        for (const groupSection of groupedActiveSections) {
+          result.push({
+            key: `active-group:${groupSection.key}`,
+            section: "active",
+            groupKey: groupSection.key,
+            groupLabel: groupSection.label,
+            groupCount: groupSection.totalCount,
+            offset,
+            height: headerHeight,
+          });
+          offset += headerHeight;
+          for (const entry of groupSection.entries) {
+            result.push({
+              key: entry.occurrenceKey,
+              section: "active",
+              groupKey: groupSection.key,
+              thread: entry.thread,
+              offset,
+              height: rowHeight,
+            });
+            offset += rowHeight;
+          }
+        }
+        continue;
+      }
       result.push({ key: section, section, offset, height: headerHeight });
       offset += headerHeight;
       if ((section === "snoozed" || section === "settled") && !expanded[section]) continue;
@@ -321,7 +418,15 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       }
     }
     return result;
-  }, [sections, expanded, visibleSettled, settledCount, rowHeight, headerHeight]);
+  }, [
+    sections,
+    groupedActiveSections,
+    expanded,
+    visibleSettled,
+    settledCount,
+    rowHeight,
+    headerHeight,
+  ]);
   const list = useRef<LegendListRef>(null);
   const geometry = useRef({ height: 0, offset: 0 });
   const drag = useRef<Drag | null>(null);
@@ -338,6 +443,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     actionableOnly,
     effectiveWorkingShelf,
     isGrouped,
+    groupedActive,
   });
   latest.current = {
     rows,
@@ -348,6 +454,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     actionableOnly,
     effectiveWorkingShelf,
     isGrouped,
+    groupedActive,
   };
 
   function stop() {
@@ -392,12 +499,6 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       y <= height &&
       (target.section === "pinned" || target.section === "active" || target.section === "settled")
     ) {
-      const candidate: Destination = {
-        section: target.section,
-        targetId: target.thread ? target.key : null,
-        placement:
-          !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
-      };
       if (
         target.section === "settled" ||
         (target.section === "active" && latest.current.activeAutoSorted)
@@ -406,12 +507,78 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
           current.sourceSection !== target.section &&
           latest.current.configs.has(current.thread.environmentId)
         )
-          destination = { section: target.section, targetId: null, placement: "before" };
-      } else if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
-        destination = candidate;
+          destination = {
+            section: target.section,
+            targetId: null,
+            placement: "before",
+          };
+      } else if (
+        target.section === "active" &&
+        latest.current.groupedActive &&
+        target.groupKey !== undefined
+      ) {
+        if (current.sourceSection === "active") {
+          if (target.groupKey === current.sourceGroupKey) {
+            const firstGroupRow = !target.thread
+              ? latest.current.rows.find(
+                  (row) =>
+                    row.section === "active" &&
+                    row.groupKey === target.groupKey &&
+                    row.thread !== undefined,
+                )
+              : undefined;
+            const targetThread = target.thread ?? firstGroupRow?.thread;
+            const sourceRow = latest.current.rows.find((row) => row.key === current.sourceRowKey);
+            if (targetThread && sourceRow) {
+              const placement: "before" | "after" =
+                !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after";
+              const candidateInsertionOffset =
+                target.offset + (!target.thread || placement === "after" ? target.height : 0);
+              const movesWithinGroup =
+                candidateInsertionOffset !== sourceRow.offset &&
+                candidateInsertionOffset !== sourceRow.offset + sourceRow.height;
+              if (movesWithinGroup) {
+                const candidate: Destination = {
+                  section: "active",
+                  targetId: keyOf(targetThread),
+                  placement,
+                  targetRowKey: target.key,
+                };
+                if (latest.current.planners.active(keyOf(current.thread), candidate) !== null) {
+                  destination = candidate;
+                }
+              }
+            }
+          }
+        } else {
+          const firstActiveHeader = latest.current.rows.find(
+            (row) => row.section === "active" && !row.thread,
+          );
+          const candidate: Destination = {
+            section: "active",
+            targetId: null,
+            placement: "before",
+            ...(firstActiveHeader ? { targetRowKey: firstActiveHeader.key } : {}),
+          };
+          if (latest.current.planners.active(keyOf(current.thread), candidate) !== null) {
+            destination = candidate;
+          }
+        }
+      } else {
+        const candidate: Destination = {
+          section: target.section,
+          targetId: target.thread ? keyOf(target.thread) : null,
+          placement:
+            !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
+          targetRowKey: target.key,
+        };
+        if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
+          destination = candidate;
+      }
     }
     if (
       current.destination?.targetId !== destination?.targetId ||
+      current.destination?.targetRowKey !== destination?.targetRowKey ||
       current.destination?.section !== destination?.section ||
       current.destination?.placement !== destination?.placement
     ) {
@@ -463,6 +630,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     drag.current = {
       orderVersion,
       sourceSection: row.section,
+      sourceRowKey: row.key,
+      ...(row.groupKey !== undefined ? { sourceGroupKey: row.groupKey } : {}),
       thread: row.thread,
       startY: row.offset + row.height / 2 - geometry.current.offset,
       translation: 0,
@@ -473,15 +642,17 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   }
   const visiblePreview = preview?.orderVersion === orderVersion ? preview : null;
   const sourceRow = visiblePreview
-    ? rows.find((row) => row.key === keyOf(visiblePreview.thread))
+    ? rows.find((row) => row.key === visiblePreview.sourceRowKey)
     : undefined;
   const destination = visiblePreview?.destination;
   const targetRow = destination
-    ? rows.find(
-        (row) =>
-          row.section === destination.section &&
-          row.key === (destination.targetId ?? destination.section),
-      )
+    ? destination.targetRowKey !== undefined
+      ? rows.find((row) => row.key === destination.targetRowKey)
+      : rows.find(
+          (row) =>
+            row.section === destination.section &&
+            row.key === (destination.targetId ?? destination.section),
+        )
     : undefined;
   const insertionOffset = targetRow
     ? targetRow.offset +
@@ -531,6 +702,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                     planners,
                     configs,
                     activeAutoSorted,
+                    groupedActive,
+                    groupedStepTargets,
                   }}
                   // Rows hold their drag gesture, so each keeps its own view.
                   recycleItems={false}
@@ -547,6 +720,15 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                       item.section === "pinned" || item.section === "active"
                         ? planners[item.section]
                         : null;
+                    const threadKey = thread ? keyOf(thread) : null;
+                    const groupedStep =
+                      item.section === "active" && groupedActive
+                        ? groupedStepTargets.get(item.key)
+                        : undefined;
+                    const stepUpDestination =
+                      groupedStep !== undefined ? groupedStep.up : ("up" as const);
+                    const stepDownDestination =
+                      groupedStep !== undefined ? groupedStep.down : ("down" as const);
                     const configLoaded = thread ? configs.has(thread.environmentId) : false;
                     const sectionActions = thread
                       ? (["pinned", "active", "settled"] as const).flatMap<{
@@ -564,7 +746,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                             (section === "active" && item.section === "snoozed" && !configLoaded)
                           )
                             return [];
-                          return planners[section](item.key, {
+                          return planners[section](threadKey!, {
                             section,
                             targetId: null,
                             placement: "before",
@@ -626,10 +808,21 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                   },
                                 );
                               }}
-                              canMoveUp={planner?.(item.key, "up") != null}
-                              canMoveDown={planner?.(item.key, "down") != null}
+                              canMoveUp={
+                                threadKey !== null &&
+                                stepUpDestination !== null &&
+                                planner?.(threadKey, stepUpDestination) != null
+                              }
+                              canMoveDown={
+                                threadKey !== null &&
+                                stepDownDestination !== null &&
+                                planner?.(threadKey, stepDownDestination) != null
+                              }
                               onStep={(direction) => {
-                                void moveThread(thread, direction, {
+                                const target =
+                                  direction === "up" ? stepUpDestination : stepDownDestination;
+                                if (target === null) return;
+                                void moveThread(thread, target, {
                                   actionableOnly,
                                   workingShelfEnabled: effectiveWorkingShelf,
                                   ignoreInboxReturns: isGrouped,
@@ -646,7 +839,12 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                 if (frame.current !== null) cancelAnimationFrame(frame.current);
                                 frame.current = null;
                                 drag.current = null;
-                                void moveThread(current.thread, current.destination, {
+                                const moveDestination: ThreadMoveDestination = {
+                                  section: current.destination.section,
+                                  targetId: current.destination.targetId,
+                                  placement: current.destination.placement,
+                                };
+                                void moveThread(current.thread, moveDestination, {
                                   ...(current.destination.section === "active" &&
                                   latest.current.activeAutoSorted
                                     ? { skipActiveReorder: true }
@@ -695,12 +893,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                             }}
                           >
                             <Text className="text-sm font-t3-semibold text-foreground-muted">
-                              {gt`${{ section: m(SECTION_LABELS[item.section]) }} (${{
-                                count:
-                                  item.section === "settled"
-                                    ? settledCount
-                                    : sections[item.section].length,
-                              }})`}
+                              {item.groupLabel !== undefined
+                                ? `${item.groupLabel} (${item.groupCount ?? 0})`
+                                : gt`${{ section: m(SECTION_LABELS[item.section]) }} (${{
+                                    count:
+                                      item.section === "settled"
+                                        ? settledCount
+                                        : sections[item.section].length,
+                                  }})`}
                             </Text>
                           </Pressable>
                         )}
